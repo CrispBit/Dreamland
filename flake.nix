@@ -1,0 +1,101 @@
+{
+  description = "Dreamland, a 3D fighter";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    rust-overlay.url = "github:oxalica/rust-overlay";
+    rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
+    # Puts the game's level parts on objects in Blender.
+    skein = { url = "github:rust-adventure/skein/06467a790024ba3e3e6050f9ab2761944de4fb01"; flake = false; };
+  };
+
+  outputs = { self, nixpkgs, rust-overlay, skein }:
+    let
+      system = "x86_64-linux";
+      pkgs = import nixpkgs { inherit system; overlays = [ (import rust-overlay) ]; };
+      inherit (pkgs) lib;
+
+      toolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+      rust = pkgs.makeRustPlatform { cargo = toolchain; rustc = toolchain; };
+
+      # Bevy opens these at run time.
+      runtime = with pkgs; [ alsa-lib udev vulkan-loader libxkbcommon wayland libx11 libxcursor libxi libxrandr ];
+
+      source = lib.fileset.toSource {
+        root = ./.;
+        fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./.cargo ./rustfmt.toml ./crates ./assets/levels ./assets/fonts ./assets/music ];
+      };
+
+      crate = args: rust.buildRustPackage ({
+        version = "0.1.0";
+        src = source;
+        cargoLock.lockFile = ./Cargo.lock;
+        nativeBuildInputs = with pkgs; [ pkg-config clang mold makeWrapper ];
+        buildInputs = runtime;
+      } // args);
+
+      dreamland = crate {
+        pname = "dreamland";
+        cargoBuildFlags = [ "-p" "dreamland" ];
+        doCheck = false; # `checks` runs the tests
+        postInstall = ''
+          mkdir -p $out/share/dreamland
+          cp -r ${./assets} $out/share/dreamland/assets
+          wrapProgram $out/bin/dreamland \
+            --set BEVY_ASSET_ROOT $out/share/dreamland \
+            --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtime}
+        '';
+        meta.mainProgram = "dreamland";
+      };
+
+      # The novel and the storyboard as PDFs.
+      story = pkgs.runCommand "dreamland-story" { nativeBuildInputs = [ pkgs.typst ]; } ''
+        mkdir -p $out
+        for f in dreamland storyboard; do
+          typst compile --ignore-system-fonts --root ${storySource} ${storySource}/story/$f.typ $out/$f.pdf
+        done
+      '';
+
+      # Blender and Skein, for `./level`. Our own add-on is used straight from tools/level.
+      level-tools = pkgs.runCommand "dreamland-level-tools" { } ''
+        mkdir -p $out/bin
+        ln -s ${pkgs.blender}/bin/blender $out/bin/blender
+        cp -r ${skein}/extension $out/skein
+      '';
+      storySource = lib.fileset.toSource { root = ./.; fileset = lib.fileset.unions [ ./story ./art/previews ]; };
+    in {
+      packages.${system} = { default = dreamland; inherit dreamland story level-tools; };
+
+      checks.${system} = {
+        # The fight rules, headless.
+        sim = crate {
+          pname = "dreamland-sim-tests";
+          buildPhase = "cargo test --offline -p dreamland-sim --no-run";
+          checkPhase = "cargo test --offline -p dreamland-sim";
+          installPhase = "touch $out";
+        };
+        # The engine, the game, and mistakes in any level.
+        game = crate {
+          pname = "dreamland-game-tests";
+          buildPhase = "cargo test --offline -p dreamland-engine -p dreamland --no-run";
+          checkPhase = "BEVY_ASSET_ROOT=$PWD cargo test --offline -p dreamland-engine -p dreamland";
+          installPhase = "touch $out";
+        };
+        fmt = pkgs.runCommand "fmt" { nativeBuildInputs = [ toolchain ]; } ''
+          cd ${source} && cargo fmt --all --check && touch $out
+        '';
+      };
+
+      devShells.${system} = {
+        default = pkgs.mkShell {
+          nativeBuildInputs = with pkgs; [ toolchain pkg-config clang mold typst ];
+          buildInputs = runtime;
+          LD_LIBRARY_PATH = lib.makeLibraryPath runtime;
+        };
+        # For remaking the sound effects: ./dev nix develop .#sound -c python art/sound/make.py
+        sound = pkgs.mkShell {
+          packages = [ (pkgs.python3.withPackages (p: [ p.numpy ])) pkgs.ffmpeg-headless ];
+        };
+      };
+    };
+}

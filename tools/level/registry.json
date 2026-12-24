@@ -1,0 +1,528 @@
+{
+  "alloc::string::String": {
+    "crateName": "alloc",
+    "kind": "Value",
+    "modulePath": "alloc::string",
+    "reflectTypes": [
+      "Deserialize",
+      "Serialize",
+      "Default"
+    ],
+    "shortPath": "String",
+    "type": "string",
+    "typePath": "alloc::string::String"
+  },
+  "bool": {
+    "kind": "Value",
+    "reflectTypes": [
+      "Deserialize",
+      "Serialize",
+      "Default"
+    ],
+    "shortPath": "bool",
+    "type": "boolean",
+    "typePath": "bool"
+  },
+  "dreamland::part::Foe": {
+    "additionalProperties": false,
+    "crateName": "dreamland",
+    "kind": "Struct",
+    "modulePath": "dreamland::part",
+    "properties": {
+      "skill": {
+        "type": {
+          "$ref": "#/$defs/dreamland::part::Skill"
+        }
+      },
+      "who": {
+        "type": {
+          "$ref": "#/$defs/dreamland::part::Who"
+        }
+      }
+    },
+    "reflectTypes": [
+      "Default",
+      "Component"
+    ],
+    "required": [
+      "who",
+      "skill"
+    ],
+    "shortPath": "Foe",
+    "type": "object",
+    "typePath": "dreamland::part::Foe"
+  },
+  "dreamland::part::Skill": {
+    "crateName": "dreamland",
+    "kind": "Enum",
+    "modulePath": "dreamland::part",
+    "oneOf": [
+      "Dummy",
+      "Easy",
+      "Normal",
+      "Hard"
+    ],
+    "reflectTypes": [
+      "Default"
+    ],
+    "shortPath": "Skill",
+    "type": "string",
+    "typePath": "dreamland::part::Skill"
+  },
+  "dreamland::part::Who": {
+    "crateName": "dreamland",
+    "kind": "Enum",
+    "modulePath": "dreamland::part",
+    "oneOf": [
+      "Robot",
+      "Flyer",
+      "Third"
+    ],
+    "reflectTypes": [
+      "Default"
+    ],
+    "shortPath": "Who",
+    "type": "string",
+    "typePath": "dreamland::part::Who"
+  },
+  "dreamland_engine::level::part::Air": {
+    "additionalProperties": false,
+    "crateName": "dreamland_engine",
+    "kind": "Struct",
+    "modulePath": "dreamland_engine::level::part",
+    "properties": {
+      "ambient": {
+        "type": {
+          "$ref": "#/$defs/glam::Vec3"
+        }
+      },
+      "ambient_brightness": {
+        "type": {
+          "$ref": "#/$defs/f32"
+        }
+      },
+      "backdrop": {
+        "type": {
+          "$ref": "#/$defs/glam::Vec3"
+        }
+      },
+      "bottom": {
+        "type": {
+          "$ref": "#/$defs/f32"
+        }
+      },
+      "fog": {
+        "type": {
+          "$ref": "#/$defs/f32"
+        }
+      },
+      "music": {
+        "type": {
+          "$ref": "#/$defs/alloc::string::String"
+        }
+      },
+      "reflections": {
+        "type": {
+          "$ref": "#/$defs/f32"
+        }
+      },
+      "sky": {
+        "type": {
+          "$ref": "#/$defs/dreamland_engine::level::part::Sky"
+        }
+      }
+    },
+    "reflectTypes": [
+      "Default",
+      "Component"
+    ],
+    "required": [
+      "sky",
+      "backdrop",
+      "ambient",
+      "ambient_brightness",
+      "reflections",
+      "fog",
+      "music",
+      "bottom"
+    ],
+    "shortPath": "Air",
+    "type": "object",
+    "typePath": "dreamland_engine::level::part::Air"
+  },
+  "dreamland_engine::level::part::Door": {
+    "additionalProperties": false,
+    "crateName": "dreamland_engine",
+    "kind": "Struct",
+    "modulePath": "dreamland_engine::level::part",
+    "properties": {
+      "opens_on": {
+        "type": {
+          "$ref": "#/$defs/alloc::string::String"
+        }
+      },
+      "seconds": {
+        "type": {
+          "$ref": "#/$defs/f32"
+        }
+      },
+      "turn": {
+        "type": {
+          "$ref": "#/$defs/f32"
+        }
+      }
+    },
+    "reflectTypes": [
+      "Default",
+      "Component"
+    ],
+    "required": [
+      "turn",
+      "seconds",
+      "opens_on"
+    ],
+    "shortPath": "Door",
+    "type": "object",
+    "typePath": "dreamland_engine::level::part::Door"
+  },
+  "dreamland_engine::level::part::Exit": {
+    "additionalProperties": false,
+    "crateName": "dreamland_engine",
+    "kind": "Struct",
+    "modulePath": "dreamland_engine::level::part",
+    "properties": {
+      "level": {
+        "type": {
+          "$ref": "#/$defs/alloc::string::String"
+        }
+      },
+      "spot": {
+        "type": {
+          "$ref": "#/$defs/alloc::string::String"
+        }
+      }
+    },
+    "reflectTypes": [
+      "Default",
+      "Component"
+    ],
+    "required": [
+      "level",
+      "spot"
+    ],
+    "shortPath": "Exit",
+    "type": "object",
+    "typePath": "dreamland_engine::level::part::Exit"
+  },
+  "dreamland_engine::level::part::Ground": {
+    "additionalProperties": false,
+    "crateName": "dreamland_engine",
+    "kind": "Struct",
+    "modulePath": "dreamland_engine::level::part",
+    "reflectTypes": [
+      "Default",
+      "Component"
+    ],
+    "shortPath": "Ground",
+    "type": "object",
+    "typePath": "dreamland_engine::level::part::Ground"
+  },
+  "dreamland_engine::level::part::Hidden": {
+    "additionalProperties": false,
+    "crateName": "dreamland_engine",
+    "kind": "Struct",
+    "modulePath": "dreamland_engine::level::part",
+    "reflectTypes": [
+      "Default",
+      "Component"
+    ],
+    "shortPath": "Hidden",
+    "type": "object",
+    "typePath": "dreamland_engine::level::part::Hidden"
+  },
+  "dreamland_engine::level::part::Item": {
+    "additionalProperties": false,
+    "crateName": "dreamland_engine",
+    "kind": "Struct",
+    "modulePath": "dreamland_engine::level::part",
+    "properties": {
+      "event": {
+        "type": {
+          "$ref": "#/$defs/alloc::string::String"
+        }
+      }
+    },
+    "reflectTypes": [
+      "Default",
+      "Component"
+    ],
+    "required": [
+      "event"
+    ],
+    "shortPath": "Item",
+    "type": "object",
+    "typePath": "dreamland_engine::level::part::Item"
+  },
+  "dreamland_engine::level::part::Platform": {
+    "additionalProperties": false,
+    "crateName": "dreamland_engine",
+    "kind": "Struct",
+    "modulePath": "dreamland_engine::level::part",
+    "properties": {
+      "ledge": {
+        "type": {
+          "$ref": "#/$defs/bool"
+        }
+      },
+      "radius": {
+        "type": {
+          "$ref": "#/$defs/f32"
+        }
+      }
+    },
+    "reflectTypes": [
+      "Default",
+      "Component"
+    ],
+    "required": [
+      "radius",
+      "ledge"
+    ],
+    "shortPath": "Platform",
+    "type": "object",
+    "typePath": "dreamland_engine::level::part::Platform"
+  },
+  "dreamland_engine::level::part::Reset": {
+    "additionalProperties": false,
+    "crateName": "dreamland_engine",
+    "kind": "Struct",
+    "modulePath": "dreamland_engine::level::part",
+    "properties": {
+      "spot": {
+        "type": {
+          "$ref": "#/$defs/alloc::string::String"
+        }
+      }
+    },
+    "reflectTypes": [
+      "Default",
+      "Component"
+    ],
+    "required": [
+      "spot"
+    ],
+    "shortPath": "Reset",
+    "type": "object",
+    "typePath": "dreamland_engine::level::part::Reset"
+  },
+  "dreamland_engine::level::part::Ring": {
+    "additionalProperties": false,
+    "crateName": "dreamland_engine",
+    "kind": "Struct",
+    "modulePath": "dreamland_engine::level::part",
+    "properties": {
+      "radius": {
+        "type": {
+          "$ref": "#/$defs/f32"
+        }
+      }
+    },
+    "reflectTypes": [
+      "Default",
+      "Component"
+    ],
+    "required": [
+      "radius"
+    ],
+    "shortPath": "Ring",
+    "type": "object",
+    "typePath": "dreamland_engine::level::part::Ring"
+  },
+  "dreamland_engine::level::part::Sky": {
+    "crateName": "dreamland_engine",
+    "kind": "Enum",
+    "modulePath": "dreamland_engine::level::part",
+    "oneOf": [
+      "Plain",
+      "Storm",
+      "Day"
+    ],
+    "reflectTypes": [
+      "Default"
+    ],
+    "shortPath": "Sky",
+    "type": "string",
+    "typePath": "dreamland_engine::level::part::Sky"
+  },
+  "dreamland_engine::level::part::Solid": {
+    "additionalProperties": false,
+    "crateName": "dreamland_engine",
+    "kind": "Struct",
+    "modulePath": "dreamland_engine::level::part",
+    "properties": {
+      "blocks_camera": {
+        "type": {
+          "$ref": "#/$defs/bool"
+        }
+      },
+      "ledge": {
+        "type": {
+          "$ref": "#/$defs/bool"
+        }
+      },
+      "wall_jump": {
+        "type": {
+          "$ref": "#/$defs/bool"
+        }
+      }
+    },
+    "reflectTypes": [
+      "Default",
+      "Component"
+    ],
+    "required": [
+      "wall_jump",
+      "blocks_camera",
+      "ledge"
+    ],
+    "shortPath": "Solid",
+    "type": "object",
+    "typePath": "dreamland_engine::level::part::Solid"
+  },
+  "dreamland_engine::level::part::Spot": {
+    "additionalProperties": false,
+    "crateName": "dreamland_engine",
+    "kind": "Struct",
+    "modulePath": "dreamland_engine::level::part",
+    "reflectTypes": [
+      "Default",
+      "Component"
+    ],
+    "shortPath": "Spot",
+    "type": "object",
+    "typePath": "dreamland_engine::level::part::Spot"
+  },
+  "dreamland_engine::level::part::Stage": {
+    "additionalProperties": false,
+    "crateName": "dreamland_engine",
+    "kind": "Struct",
+    "modulePath": "dreamland_engine::level::part",
+    "properties": {
+      "bottom": {
+        "type": {
+          "$ref": "#/$defs/f32"
+        }
+      },
+      "ledge": {
+        "type": {
+          "$ref": "#/$defs/bool"
+        }
+      },
+      "radius": {
+        "type": {
+          "$ref": "#/$defs/f32"
+        }
+      },
+      "side": {
+        "type": {
+          "$ref": "#/$defs/f32"
+        }
+      },
+      "top": {
+        "type": {
+          "$ref": "#/$defs/f32"
+        }
+      }
+    },
+    "reflectTypes": [
+      "Default",
+      "Component"
+    ],
+    "required": [
+      "radius",
+      "ledge",
+      "side",
+      "top",
+      "bottom"
+    ],
+    "shortPath": "Stage",
+    "type": "object",
+    "typePath": "dreamland_engine::level::part::Stage"
+  },
+  "dreamland_engine::level::part::Zone": {
+    "additionalProperties": false,
+    "crateName": "dreamland_engine",
+    "kind": "Struct",
+    "modulePath": "dreamland_engine::level::part",
+    "properties": {
+      "event": {
+        "type": {
+          "$ref": "#/$defs/alloc::string::String"
+        }
+      },
+      "once": {
+        "type": {
+          "$ref": "#/$defs/bool"
+        }
+      }
+    },
+    "reflectTypes": [
+      "Default",
+      "Component"
+    ],
+    "required": [
+      "event",
+      "once"
+    ],
+    "shortPath": "Zone",
+    "type": "object",
+    "typePath": "dreamland_engine::level::part::Zone"
+  },
+  "f32": {
+    "kind": "Value",
+    "reflectTypes": [
+      "Deserialize",
+      "Serialize",
+      "Default"
+    ],
+    "shortPath": "f32",
+    "type": "float",
+    "typePath": "f32"
+  },
+  "glam::Vec3": {
+    "additionalProperties": false,
+    "crateName": "glam",
+    "kind": "Struct",
+    "modulePath": "glam",
+    "properties": {
+      "x": {
+        "type": {
+          "$ref": "#/$defs/f32"
+        }
+      },
+      "y": {
+        "type": {
+          "$ref": "#/$defs/f32"
+        }
+      },
+      "z": {
+        "type": {
+          "$ref": "#/$defs/f32"
+        }
+      }
+    },
+    "reflectTypes": [
+      "Deserialize",
+      "Serialize",
+      "Default"
+    ],
+    "required": [
+      "x",
+      "y",
+      "z"
+    ],
+    "shortPath": "Vec3",
+    "type": "object",
+    "typePath": "glam::Vec3"
+  }
+}

@@ -1,0 +1,62 @@
+# Dreamland
+
+3D fighter in Rust and Bevy. Before any story, character or level work, read `story/dreamland.typ` and `story/storyboard.typ`.
+
+## Story
+
+- `story/dreamland.typ` is the author's living novel and the canon. When they give new text, add it where it belongs, verbatim. Keep their wording, bracketed notes and `//` comments. Escape Typst markup (`#`, `$`, `*`, `_`, `@`, `<`) if the text has any. Suggest fixes in chat, never silently.
+- `story/storyboard.typ` is how the game adapts the novel. Keep it in step with what the game does. The game's past is the novel's start, and the player finds it out: show traces, never explain early.
+- `story/i-am-synthetic/` is the original design. Don't edit it.
+- Don't invent lore or dialogue. If the game needs an undecided fact, ask or leave it open.
+- Build both PDFs with `./dev nix build .#story`.
+
+## Models
+
+- Python scripts in `art/` are the source; `assets/models/*.glb` is output. Never edit a `.glb`.
+- Rebuild with `art/build.sh`. It also renders `art/previews/`. Characters and the floating stage go to `assets/models/`, pieces for levels to `.cache/pieces/`.
+- `art/nature.py` has the ground, bark and leaf pictures, the plants, and the weathering on concrete and wood. `outside.py` keeps its finished bakes in `.cache/bakes`, so changing plants is quick. For a draft: `BAKE_SAMPLES=4 BAKE_SCALE=.5`.
+- `art/ground.py` paints the ground layers (`assets/ground/`), `art/kit.py` the wall and rock pieces for levels, `nature.Timber` cuts boards from one sheet of wood. `art/lab.py` has the wall bays.
+- A plant's tint alpha says how loose a point is, and the vertex shader bends it by that in the wind and around feet.
+- `skirt_*` and `hair_*` bones are cloth and hair. `characters.py` adds them, `soft.rs` swings them. They are only for show.
+- Retro mode has its own plain plants. A mesh's simpler shape for it hangs on the mesh as `plain`, and the level exporter uses that. 0 leaves the mesh out.
+- Metres. Characters stand at the origin facing Blender +Y, which is Bevy's forward (-Z).
+
+## Levels
+
+- Levels are Blender files in `levels/`, made with `./level` (`new`, `edit`, `build`, `check`, `play`). The guide is `tools/level/README.md`. `assets/levels/*.glb` and `retro/` are exports: never edit them.
+- What a level is made of are Rust components, put on objects with Skein: `crates/engine/src/level/part.rs`, and the game's own in `crates/game/src/part.rs`. After changing them run `./dev cargo run -- --registry tools/level`, so Blender knows them.
+- `--level NAME` plays any level by itself, or fights on it if it has a `Stage`. It is read again when it is exported. `--check-levels` finds mistakes, and the tests check every level too. `--shoot DIR level NAME 60,240` takes pictures of one.
+- When a part gets a new field, levels made before get its default when they are opened or exported (`parts.complete` in the add-on), so choose one that suits them.
+- Edges can be hung from unless their `Solid`, `Platform` or `Stage` has `ledge` off. In `outside` that is the crate under the key, which is there to teach the second jump, and the walls around it all.
+- The story's places are `levels/lab.blend` and `levels/outside.blend`. `story.rs` finds things in them by the names of their spots, and opens doors by saying what they wait for (`machine`, `lab`, `house`).
+- Never give a level a story of its own: `playground` and `practice` are examples, not places in Dreamland.
+
+## Art direction
+
+Realistic proportions and a serious tone, with slight toon shading like modern stylised games. Not cartoonish. The original drawings define who the characters are and what they wear, not their proportions.
+
+## Code
+
+- `crates/engine` is what any game could use, on Bevy: levels (`level/`), showing them (`place.rs`), the look (`toon`, `retro`, `sky`, `mips`) and effects in one mesh (`fx/`). It must not know the fight or the story.
+- `crates/sim` is the whole fight: 60 Hz, deterministic, no Bevy. What it is fought on is data too (`stage.rs`): a radius, platforms, and how far away you are out. Character numbers are in `data.rs`. Frame data, skeletons, hitboxes and hurtboxes are in `crates/sim/data/*.ron`, one file for each fighter, built into the program. Raise `replay::RULES` when a change would make old replays play out differently.
+- As in Melee, hitboxes and hurtboxes are spherocylinders that ride on bones. Hitboxes are swept from the last frame and never stretch. Hurtboxes stretch with their bone. So the pose is part of the fight: `pose.rs` says where hands and feet go, `skeleton.rs` bends the bones, `body.rs` keeps them from frame to frame, all in the sim. Changing a pose changes what hits. If a model's skeleton changes, change `bones` in its `.ron`.
+- A fighter meets the stage with a diamond (`ecb.rs`), as in Melee: its bottom follows the feet. Unlike Melee's it has no memory: it depends only on the action and its frame, so a ledgedash works the same however the ledge was grabbed. Keep it that way; tests compare whole ledgedashes after different grabs. The main floor is grabbed by itself, platforms only by pushing toward them.
+- Use `num::Trig` for sines and powers in the sim, never `f32::sin`: replays must agree on every machine.
+- `--boxes`, or F3 in the game, draws what the fight sees: also the diamonds and the ledges, in green. `cargo run --release -p dreamland-sim --example balance` plays bots against each other in a few seconds: run it after changing frame data, stats or `bot.rs`. Even levels should lose about as many stocks as each other. It also prints how many swings hit, and how much of a match is dull: over 5 s since anybody was touched.
+- Movement follows Melee in feel, not to the letter. Everyone is a fastfaller: no floaty jumps, and anyone can be comboed. After changing gravity, jumps, launches or frame data, run `cargo run --release -p dreamland-sim --example combos`: it searches for follow-ups and prints air times.
+- Energy: fists, feet and throws earn it, everything electric and flying spends it and never earns. A new `electric: true` hit needs an `energy` cost. Only specials can black him out, never being hit.
+- The flyer borrows moves from the robot, which borrows some from itself (`same` in the `.ron`), so a change to the robot changes both. The flying robot tires (`Flight::time`, `rest`): then it lands and fights on foot with the walking robot's moves. `Flight::ceiling` keeps it in reach of a double jump, which a test checks.
+- `crates/game` is Dreamland: it shows the fight and tells the story. There are no animation clips.
+- Run things through `./dev` (`./dev cargo run --release`, `./dev cargo test -p dreamland-sim`, `./dev nix flake check`).
+- Look at changes without opening a window: `./dev cargo run -- --shoot DIR play 200,900`, or `moves robot`, `menu`, or `story 1500,4000`, which plays the opening by itself.
+- `gait` or `gait robot` shoots walking, running and stopping from the side, `tour 150,560` a scripted run through every way of moving, `sky 150,660` the electric rise and the attacks out of flight. `--fps` prints frame times in a normal window.
+- `ledge 150,410` shoots hanging, a ledgedash and climbing a platform.
+- `hits` shoots the frames around each hit, and `film A,B` every other tick, for a video.
+- Textures get their mips and are packed for the GPU (BC5, BC7) in the background when a level loads (`mips.rs`), and a new place is drawn once whole before it is shown (`Unseen` in `place.rs`), so nothing pops in.
+- The binary needs `./dev` too, or it finds no GPU. Blender must run without it.
+- The game's `fx/` is every effect, in the engine's two batched meshes, drawn from one sheet made in code. The engine's `sky.rs` is the sky and the light it throws. `art/stage.py` makes the stage and the rocks that float around it.
+- Retro mode (`retro.rs`, `retro_*.wesl`, `video.wesl`) draws the game as a GameCube might have: `--retro`, or Look in the menu. It works with `--shoot` too. Its models in `assets/models/retro/` are made from the finished ones by `art/retro.py`, so rebuild them after changing a model. Its lamps are worked out from the level's lights (`lamps` in `place.rs`), except for the floating stage, where they are placed by eye (`arena.rs`).
+- `assets/sounds/` is output of `art/sound/make.py`: `./dev nix develop .#sound -c python art/sound/make.py [names]`.
+- `music.rs` picks the music and the air of each place. The fight theme, lab and jungle loops are output of `art/sound/music.py`. A level names its own music in its Air. The menu song is Luis Kim's: don't touch the file, and keep the credit.
+- Every `--shoot` run writes `sounds.txt`. `art/sound/mixdown.py DIR OUT.wav` turns it into what you would have heard and reports loudness and distortion. Use it to give videos sound.
+- `story.rs` is the opening, beat by beat. In the lessons the robot is a puppet: `drill` attacks, `aside` keeps it out of the shot. The engine's `level/walk.rs` is walking outside fights, `roam.rs` is a level by itself.

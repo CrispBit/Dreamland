@@ -1,0 +1,76 @@
+//! Dreamland's fight, with no engine attached.
+//!
+//! One call to [`World::step`] is one frame at 60 Hz. The same starting seed and the same inputs
+//! always give the same fight, which is what makes replays and agent training possible.
+
+pub mod body;
+pub mod bot;
+pub mod data;
+pub mod ecb;
+pub mod fighter;
+pub mod num;
+pub mod pose;
+pub mod replay;
+pub mod shape;
+pub mod skeleton;
+pub mod stage;
+pub mod world;
+
+pub use data::{Kind, Move, U};
+pub use fighter::{Action, Fighter};
+pub use glam::{Vec2, Vec3};
+pub use replay::Replay;
+pub use stage::Arena;
+pub use world::{Event, Projectile, World};
+
+/// Buttons are a bit set so an input is five bytes.
+pub mod button {
+    pub const ATTACK: u8 = 1;
+    pub const SPECIAL: u8 = 2;
+    pub const JUMP: u8 = 4;
+    pub const SHIELD: u8 = 8;
+    pub const GRAB: u8 = 16;
+    /// Fast fall, drop through platforms, sink while flying, low attacks.
+    pub const DOWN: u8 = 32;
+}
+
+/// What one player does on one frame. `stick` is in world space (x, z), already turned by the
+/// camera, so a replay does not depend on where the camera was.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Input {
+    pub stick: [i8; 2],
+    /// Right stick: up and down pick high and low attacks, sideways is a smash that way.
+    pub cstick: [i8; 2],
+    pub buttons: u8,
+}
+
+impl Input {
+    pub fn new(stick: Vec2, cstick: Vec2, buttons: u8) -> Self {
+        let q = |v: Vec2| {
+            let v = v.clamp_length_max(1.0) * 127.0;
+            [v.x.round() as i8, v.y.round() as i8]
+        };
+        Self {
+            stick: q(stick),
+            cstick: q(cstick),
+            buttons,
+        }
+    }
+
+    fn axis(a: [i8; 2]) -> Vec2 {
+        let v = Vec2::new(a[0] as f32, a[1] as f32) / 127.0;
+        if v.length() < 0.25 { Vec2::ZERO } else { v.clamp_length_max(1.0) }
+    }
+
+    pub fn stick(&self) -> Vec2 {
+        Self::axis(self.stick)
+    }
+
+    pub fn cstick(&self) -> Vec2 {
+        Self::axis(self.cstick)
+    }
+
+    pub fn held(&self, b: u8) -> bool {
+        self.buttons & b != 0
+    }
+}

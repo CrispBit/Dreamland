@@ -1,0 +1,7 @@
+[target.x86_64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+
+# `cargo run` finds assets/ from any crate.
+[env]
+BEVY_ASSET_ROOT = { value = ".", relative = true }

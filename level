@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Make and change levels. The guide is tools/level/README.md.
+set -euo pipefail
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+root=$PWD
+usage() {
+  cat <<'U'
+./level new NAME [--stage]   start a level and open it in Blender (--stage: a battle stage)
+./level edit NAME            open a level in Blender
+./level play NAME            walk about in it, or fight on it (exports it first if it has changed)
+./level build [NAME...]      export levels for the game, both looks (default: all)
+./level check [NAME...]      look for mistakes in exported levels (default: all)
+./level list                 what there is, and whether it is exported
+
+--no-open after new or edit only makes the file. The guide is tools/level/README.md.
+U
+}
+die() { echo "level: $*" >&2; exit 1; }
+
+# Blender and Skein come from the flake. Asked for again only when the flake changes.
+tools() {
+  local key have=.cache/level-tools.key
+  key=$(cat flake.nix flake.lock | sha1sum)
+  if [ ! -x .cache/level-tools/bin/blender ] || [ "$(cat $have 2>/dev/null)" != "$key" ]; then
+    mkdir -p .cache
+    echo "getting Blender and Skein" >&2
+    ./dev nix build --out-link .cache/level-tools .#level-tools
+    echo "$key" >$have
+  fi
+  # A profile of our own, so your Blender stays as it is. It starts with your keys and theme.
+  export BLENDER_USER_RESOURCES=$root/.cache/level
+  local ext=$BLENDER_USER_RESOURCES/extensions/user_default
+  mkdir -p "$ext" "$BLENDER_USER_RESOURCES/config" .cache/logs
+  ln -sfnT "$(readlink -f .cache/level-tools)/skein" "$ext/bevy_skein"
+  ln -sfnT "$root/tools/level/dreamland_level" "$ext/dreamland_level"
+  local prefs=$BLENDER_USER_RESOURCES/config/userpref.blend yours
+  if [ ! -e "$prefs" ]; then
+    yours=$(ls -t "${XDG_CONFIG_HOME:-$HOME/.config}"/blender/*/config/userpref.blend 2>/dev/null | head -1 || true)
+    [ -z "$yours" ] || cp "$yours" "$prefs"
+  fi
+}
+blender() { .cache/level-tools/bin/blender "$@"; }
+name_ok() { [[ $1 =~ ^[a-z0-9_]+$ ]] || die "a name is lower case letters, numbers and _: '$1'"; }
+levels() { for f in levels/*.blend; do f=${f##*/}; [[ "$f" = library_* ]] || [ "$f" = '*.blend' ] || echo "${f%.blend}"; done; }
+stale() { # not exported since it was saved
+  local n=$1 g
+  for g in "assets/levels/$n.glb" "assets/levels/retro/$n.glb"; do
+    [ "$g" -nt "levels/$n.blend" ] || return 0
+  done
+  return 1
+}
+build_one() {
+  local n=$1 log=.cache/logs/level-$1.log
+  [ -e "levels/$n.blend" ] || die "there is no levels/$n.blend"
+  # One export of a level at a time. A second save while one runs waits its turn.
+  exec 8>".cache/logs/level-$n.lock"; flock 8
+  if blender -b --python-exit-code 1 --python tools/level/start.py "levels/$n.blend" --python tools/level/build.py >"$log" 2>&1; then
+    grep '^LEVEL' "$log"
+  else
+    grep -E '^LEVEL|Error|error:' "$log" | tail -5 >&2
+    echo "FAILED $n, see $log" >&2; return 1
+  fi
+}
+
+cmd=${1:-}; shift || true
+case $cmd in
+  new|edit)
+    name=; stage=; open=1
+    for a in "$@"; do case $a in --stage) stage=1 ;; --no-open) open= ;; -*) die "unknown option $a" ;; *) name=$a ;; esac; done
+    [ -n "$name" ] || { usage; exit 1; }
+    name_ok "$name"; tools
+    file=levels/$name.blend
+    if [ "$cmd" = new ]; then
+      [ ! -e "$file" ] || die "$file is there already: ./level edit $name"
+      mkdir -p levels
+      blender -b --python-exit-code 1 --python tools/level/start.py --python tools/level/new.py -- "$file" $stage >.cache/logs/level-new.log 2>&1 || die "see .cache/logs/level-new.log"
+      echo "made $file"
+    fi
+    [ -e "$file" ] || die "there is no $file. Levels: $(levels | tr '\n' ' ')"
+    [ -z "$open" ] || .cache/level-tools/bin/blender --python tools/level/start.py "$file" ;;
+  build)
+    tools
+    [ $# -gt 0 ] || mapfile -t all < <(levels)
+    [ $# -gt 0 ] && all=("$@")
+    pids=(); bad=0
+    for n in "${all[@]}"; do
+      name_ok "$n"
+      while [ "$(jobs -rp | wc -l)" -ge 3 ]; do wait -n || bad=1; done
+      build_one "$n" & pids+=($!)
+    done
+    for p in "${pids[@]}"; do wait "$p" || bad=1; done
+    exit $bad ;;
+  check) exec ./dev cargo run -q -p dreamland -- --check-levels "$@" ;;
+  tools) tools ;;               # just fetch them, for tools/level/make.sh
+  play)
+    [ $# -eq 1 ] || { usage; exit 1; }
+    name_ok "$1"
+    if [ -e "levels/$1.blend" ] && stale "$1"; then tools; build_one "$1"; fi
+    exec ./dev cargo run --release -p dreamland -- --level "$1" ;;
+  list)
+    while read -r n; do
+      [ -n "$n" ] || continue
+      if [ ! -e "assets/levels/$n.glb" ]; then s="not exported"; elif stale "$n"; then s="changed since it was exported"; else s=exported; fi
+      printf '%-16s %s\n' "$n" "$s"
+    done < <(levels) ;;
+  ""|-h|--help|help) usage ;;
+  *) usage >&2; exit 1 ;;
+esac

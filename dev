@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# ./dev               enter the dev shell
+# ./dev cargo run     run one command in it
+# ./dev nix <args>    run nix itself, e.g. ./dev nix flake check
+#
+# This repo uses Git's SHA-256 object format, which Nix can read from 2.37 on
+# (https://github.com/NixOS/nix/pull/16997). With an older Nix this borrows that version.
+# Once 2.37 is installed everywhere, delete this file and use nix directly.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+rev=e2de5f6f76457941dac3db7dfbd4116422645244
+nix=(nix)
+have=$(nix --version | grep -oE '[0-9]+\.[0-9]+' | head -1)
+if [ "$(printf '%s\n' 2.37 "$have" | sort -V | head -1)" != 2.37 ]; then
+  mkdir -p .cache
+  [ -x .cache/nix/bin/nix ] || nix build --out-link .cache/nix "github:NixOS/nix/$rev#nix-cli"
+  nix=("$PWD/.cache/nix/bin/nix")
+fi
+case "${1:-}" in
+  "") exec "${nix[@]}" develop ;;
+  nix) shift; exec "${nix[@]}" "$@" ;;
+  *) exec "${nix[@]}" develop -c "$@" ;;
+esac

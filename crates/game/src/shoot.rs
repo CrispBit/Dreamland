@@ -1,0 +1,594 @@
+//! Screenshots without a window, for checking the look from a terminal:
+//!
+//!   dreamland --shoot DIR fight 200,400,900    bots fighting, one image per listed tick (add `flyer` for that robot)
+//!   dreamland --shoot DIR hits                 the moments around the first heavy blows
+//!   dreamland --shoot DIR film 300,900         every other tick between two ticks, for a video
+//!   dreamland --shoot DIR moves third          one image per action, at the moment it hits (or robot, flyer)
+//!   dreamland --shoot DIR gait [robot]           the main character walking, running, dashing and stopping, side on
+//!   dreamland --shoot DIR tour 150,560         dashing, turning, jumping, falling and a combo, every other tick
+//!   dreamland --shoot DIR sky 150,700          the electric moves: out of flight, and the rise
+//!   dreamland --shoot DIR ledge 150,460        hanging from the stage, a ledgedash, and climbing a platform
+//!   dreamland --shoot DIR story 300,2000       the opening, playing itself
+//!   dreamland --shoot DIR storyfilm 0,8000     the same, every other tick, for a video. More pairs add more stretches
+//!   dreamland --shoot DIR menu
+//!
+//! Each run also writes DIR/sounds.txt, everything it would have played, for `art/sound/mixdown.py`.
+//! Add `--retro` to any of them for that look, and `--boxes` to see what hits and what can be hit.
+
+use crate::{Match, Screen};
+use bevy::app::ScheduleRunnerPlugin;
+use bevy::prelude::*;
+use bevy::render::render_resource::{TextureFormat, TextureUsages};
+use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+use bevy::time::TimeUpdateStrategy;
+use bevy::window::ExitCondition;
+use bevy::winit::WinitPlugin;
+use dreamland_engine::retro::Television;
+use dreamland_engine::view::{Retro, Target};
+use dreamland_sim::bot::{Bot, Level};
+use dreamland_sim::data::{Throw, move_data};
+use dreamland_sim::fighter::flat;
+use dreamland_sim::pose::Manner;
+use dreamland_sim::{Action, Fighter, Input, Kind, Move, Vec2, Vec3, World, button as b};
+use std::time::Duration;
+
+#[derive(Clone, PartialEq)]
+enum Show {
+    Menu,
+    Fight(Vec<u32>, bool),
+    /// Ticks after each blow to look at.
+    Hits(Vec<u32>),
+    Moves(Kind),
+    /// The main character's steps, side on.
+    Gait(Kind),
+    Story(Vec<u32>),
+    /// A level by itself, visiting everything in it.
+    Level(String, Vec<u32>),
+}
+
+#[derive(Resource)]
+pub struct Plan {
+    dir: String,
+    show: Show,
+    frame: u32,
+    taken: usize,
+    flyer: bool,
+    tour: Option<fn(&World) -> Input>,
+    seen: u32,
+    /// Fight tick of the blow being watched.
+    blow: u32,
+    heard: String,
+    /// Frames since the story was over.
+    after: u32,
+}
+
+/// Every other tick from the first number to the second, then from the third to the fourth, and so on.
+fn spans(ends: &[u32]) -> Vec<u32> {
+    ends.chunks_exact(2).flat_map(|t| (t[0]..t[1]).step_by(2)).collect()
+}
+
+const WARMUP: u32 = 400;
+
+impl Plan {
+    pub fn from_args() -> Option<Self> {
+        let args: Vec<String> = std::env::args()
+            .skip(1)
+            .filter(|a| a != "--retro" && a != "--fps" && a != "--boxes")
+            .collect();
+        if args.first()? != "--shoot" {
+            return None;
+        }
+        let extra = args.get(3).cloned().unwrap_or_default();
+        let ticks = || extra.split(',').filter_map(|s| s.parse().ok()).collect::<Vec<u32>>();
+        let show = match args.get(2).map(String::as_str) {
+            Some("menu") => Show::Menu,
+            Some("moves") => Show::Moves(match extra.as_str() {
+                "robot" => Kind::Robot,
+                "flyer" => Kind::Flyer,
+                _ => Kind::Third,
+            }),
+            Some("gait") => Show::Gait(if extra == "robot" { Kind::Robot } else { Kind::Third }),
+            Some("story") => Show::Story(ticks()),
+            Some("level") => Show::Level(
+                extra.clone(),
+                args.get(4)
+                    .map_or(vec![], |t| t.split(',').filter_map(|s| s.parse().ok()).collect()),
+            ),
+            Some("storyfilm") => Show::Story(spans(&ticks())),
+            Some("hits") => Show::Hits(vec![1, 6, 14, 24]),
+            Some("film" | "tour" | "sky" | "ledge") => Show::Fight(spans(&ticks()), true),
+            // As a player would see it.
+            Some("play") => Show::Fight(ticks(), true),
+            _ => Show::Fight(ticks(), false),
+        };
+        Some(Self {
+            dir: args.get(1)?.clone(),
+            show,
+            frame: 0,
+            taken: 0,
+            blow: 0,
+            seen: 0,
+            heard: String::new(),
+            after: 0,
+            tour: match args.get(2).map(String::as_str) {
+                Some("tour") => Some(tour),
+                Some("sky") => Some(sky),
+                Some("ledge") => Some(ledge),
+                _ => None,
+            },
+            flyer: args.get(4).is_some_and(|a| a == "flyer"),
+        })
+    }
+
+    /// Write down a sound, since nobody is listening.
+    pub fn hear(&mut self, what: &str, name: &str, volume: f32, speed: f32) {
+        use std::fmt::Write;
+        let _ = writeln!(self.heard, "{} {what} {name} {volume:.4} {speed:.4}", self.frame);
+    }
+
+    pub fn install(self, app: &mut App) {
+        let window = WindowPlugin {
+            primary_window: None,
+            exit_condition: ExitCondition::DontExit,
+            ..default()
+        };
+        app.insert_resource(bevy::audio::GlobalVolume::new(bevy::audio::Volume::SILENT));
+        app.add_plugins(DefaultPlugins.set(window).disable::<WinitPlugin>())
+            .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_nanos(16_666_667)));
+        let small = matches!(self.show, Show::Moves(_) | Show::Gait(_));
+        // Films are many pictures, so they are smaller.
+        let (w, h) = match self.show {
+            _ if small => (480, 480),
+            Show::Story(ref t) if t.len() > 100 => (960, 540),
+            _ => (1600, 900),
+        };
+        let mut image = Image::new_target_texture(w, h, TextureFormat::Rgba8UnormSrgb, None);
+        image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let handle = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+        app.insert_resource(Target(handle)).insert_resource(self);
+        app.add_systems(Update, run)
+            .add_systems(FixedUpdate, hold.in_set(crate::Tick).before(crate::tick));
+    }
+}
+
+fn actions(kind: Kind) -> Vec<(String, Action, u16)> {
+    use Move::*;
+    let mut out = vec![];
+    for m in [
+        Jab1,
+        Jab2,
+        Jab3,
+        DashAttack,
+        ForwardTilt,
+        UpTilt,
+        DownTilt,
+        SpinKick,
+        ForwardSmash,
+        UpSmash,
+        DownSmash,
+        Nair,
+        Fair,
+        Bair,
+        Uair,
+        Dair,
+        Bolt,
+        Rush,
+        Rise,
+        SkySpin,
+        SkyLance,
+        SkyArc,
+        SkyDrop,
+        Discharge,
+    ] {
+        let Some(d) = move_data(kind, m) else { continue };
+        let air = matches!(m, Nair | Fair | Bair | Uair | Dair | Rush | Rise) || m.sky();
+        let at = d.hits.first().map_or(16, |h| h.frames.0 + 1);
+        out.push((format!("{m:?}"), Action::Attack { m, air }, at));
+    }
+    let others = [
+        ("Idle", Action::Idle, 1),
+        ("Run", Action::Run, 9),
+        ("Air", Action::Air, 9),
+        ("Fly", Action::Fly, 30),
+        ("Shield", Action::Shield, 20),
+        ("Grab", Action::Grab, 8),
+        ("Throw", Action::Throwing { t: Throw::Forward }, 13),
+        ("Hurt", Action::Hurt { frames: 40, tumble: false }, 6),
+        ("Down", Action::Down, 40),
+        ("Ledge", Action::Ledge, 30),
+    ];
+    out.extend(
+        others
+            .into_iter()
+            .filter(|o| match o.0 {
+                "Fly" => kind != Kind::Robot,
+                "Grab" | "Throw" => kind == Kind::Third,
+                _ => true,
+            })
+            .map(|(n, a, f)| (n.to_string(), a, f)),
+    );
+    out
+}
+
+const EACH: u32 = 40;
+const STEPS: u32 = 160;
+/// Name, action, metres a second, ticks between pictures.
+const GAITS: [(&str, Action, f32, u32); 7] = [
+    ("a-walk", Action::Run, 1.5, 7),
+    ("b-jog", Action::Run, 3.2, 5),
+    ("c-story", Action::Run, 5.6, 4),
+    ("d-fastwalk", Action::Run, 6.84, 3),
+    ("e-run", Action::Run, 13.3, 3),
+    ("f-dash", Action::Dash, 13.7, 2),
+    ("g-skid", Action::Skid, 5.0, 2),
+];
+
+/// Everything there is to moving, one after another.
+fn tour(w: &World) -> Input {
+    let (f, o) = (&w.fighters[0], &w.fighters[1]);
+    let Some(t) = w.time.checked_sub(150) else {
+        return Input::default();
+    };
+    let to = flat(o.pos - f.pos);
+    // They start facing each other along Z.
+    let ahead = Vec2::new(0.0, to.y.signum());
+    let east = Vec2::Y * if t < 285 { -1.0 } else { ahead.y };
+    let falling = !f.grounded && f.vel.y < 0.0 && !f.fast_fall && w.time.is_multiple_of(2);
+    let down = if falling { b::DOWN } else { 0 };
+    let go = |stick: Vec2, buttons: u8| Input::new(stick, Vec2::ZERO, buttons);
+    match t {
+        0..=44 => go(if (t / 9).is_multiple_of(2) { -east } else { east }, 0),
+        45..=74 => go(east, 0),
+        75..=108 => go(-east, 0),
+        109..=139 => go(Vec2::ZERO, 0),
+        // Up, over, and down fast.
+        140..=152 => go(east, b::JUMP),
+        160..=170 => go(east, b::JUMP),
+        171..=214 => go(Vec2::ZERO, down),
+        // A short hop into an attack, falling fast, cancelling the landing.
+        215..=216 => go(-east, b::JUMP),
+        222 => go(Vec2::ZERO, b::ATTACK),
+        217..=250 => go(-east * 0.5, down | if f.pos.y < 0.5 && f.vel.y < 0.0 { b::SHIELD } else { 0 }),
+        // Wavedash.
+        255..=256 => go(Vec2::ZERO, b::JUMP),
+        260 => go(east, b::SHIELD),
+        251..=284 => go(Vec2::ZERO, 0),
+        // A combo: kick up, follow, kick up again, for as long as it keeps landing.
+        _ if !f.grounded => {
+            let up = o.pos.y - f.pos.y;
+            let near = to.length() < 1.3 && (0.3..2.2).contains(&up) && w.time.is_multiple_of(2);
+            let c = if near && !o.grounded { Vec2::Y } else { Vec2::ZERO };
+            let btn = if o.grounded || matches!(f.action, Action::Attack { .. }) {
+                down
+            } else {
+                0
+            };
+            Input::new((to * 1.5).clamp_length_max(1.0), c, btn)
+        }
+        _ if !o.grounded && o.pos.y > 0.9 => go((to * 1.5).clamp_length_max(1.0), if w.time % 6 < 4 { b::JUMP } else { 0 }),
+        _ if to.length() > 2.6 => go(to.normalize(), 0),
+        _ if to.length() > 1.15 || to.normalize_or_zero().dot(f.facing) < 0.8 => go(to.normalize_or_zero() * 0.6, 0),
+        _ => Input::new(Vec2::ZERO, Vec2::Y * 0.5, if w.time.is_multiple_of(2) { b::ATTACK } else { 0 }),
+    }
+}
+
+/// Each electric move at the opponent: take off, close in, strike.
+fn sky(w: &World) -> Input {
+    let (f, o) = (&w.fighters[0], &w.fighters[1]);
+    let Some(t) = w.time.checked_sub(150) else {
+        return Input::default();
+    };
+    let (n, t) = (t / 110, t % 110);
+    let to = flat(o.pos - f.pos);
+    let near = to.normalize_or_zero() * ((to.length() - 0.8) * 0.8).clamp(0.0, 1.0);
+    let go = |stick: Vec2, c: Vec2, buttons: u8| Input::new(stick, c, buttons);
+    if n == 0 {
+        // The rise, from right beside them.
+        return match t {
+            _ if to.length() > 1.2
+                && f.grounded
+                && matches!(f.action, Action::Idle | Action::Walk | Action::Dash | Action::Run | Action::Skid) =>
+            {
+                go(if to.length() > 3.0 { to.normalize() } else { to.normalize() * 0.6 }, Vec2::ZERO, 0)
+            }
+            _ if f.grounded && t < 80 => go(
+                to.normalize_or_zero() * 0.4,
+                Vec2::ZERO,
+                b::JUMP | if t % 4 < 2 { b::SPECIAL } else { 0 },
+            ),
+            _ => Input::default(),
+        };
+    }
+    let hit = t == 6;
+    let (c, down, stick) = match n {
+        1 => (Vec2::ZERO, 0, Vec2::ZERO),
+        2 => (Vec2::ZERO, 0, to.normalize_or_zero()),
+        3 => (Vec2::Y, 0, Vec2::ZERO),
+        _ => (Vec2::ZERO, b::DOWN, Vec2::ZERO),
+    };
+    match t {
+        0..=5 => go(Vec2::ZERO, Vec2::ZERO, b::JUMP | if t % 2 == 0 { b::DOWN } else { 0 }),
+        6..=60 => go(
+            if hit { stick } else { near },
+            if hit { c } else { Vec2::ZERO },
+            b::JUMP | if hit { b::ATTACK | down } else { 0 },
+        ),
+        _ => Input::default(),
+    }
+}
+
+/// Off the edge and back over it, then up onto a platform by its edge.
+fn ledge(w: &World) -> Input {
+    let f = &w.fighters[0];
+    let Some(t) = w.time.checked_sub(150) else {
+        return Input::default();
+    };
+    let inward = Vec2::NEG_Y;
+    let go = |stick: Vec2, buttons: u8| Input::new(stick, Vec2::ZERO, buttons);
+    match t {
+        // It grabs by itself. Let go, jump back over the edge and air dodge onto the floor.
+        0..=69 => Input::default(),
+        70 => go(-inward, 0),
+        72 => go(inward, b::JUMP),
+        78 => go(inward, b::SHIELD | b::DOWN),
+        73..=84 => go(inward, 0),
+        85..=159 => Input::default(),
+        // A platform wants to be pushed toward.
+        _ if f.grounded && f.pos.y > 1.0 => Input::default(),
+        160..=161 => go(Vec2::ZERO, b::JUMP),
+        162..=174 => Input::default(),
+        _ if f.action == Action::Ledge && f.frame < 40 => Input::default(),
+        _ => go(inward * 0.9, 0),
+    }
+}
+
+/// Put the first fighter into each action in turn.
+fn hold(plan: Res<Plan>, mut m: ResMut<Match>) {
+    if let Some(script) = plan.tour {
+        m.lead = Some(script(&m.fight));
+        if script as usize == sky as fn(&World) -> Input as usize {
+            let n = m.fight.time.saturating_sub(150);
+            m.fight.fighters[0].energy = 60.0;
+            if n >= 110 && n.is_multiple_of(110) {
+                // Already in the air beside them, where the move is meant to be used.
+                let (up, back) = [(0.5, 0.9), (0.6, 2.6), (0.4, 0.8), (2.4, 0.9)][(n as usize / 110 - 1).min(3)];
+                let [f, o] = &mut m.fight.fighters;
+                *o = Fighter::new(o.kind, Vec3::new(0.0, 0.0, -1.0), Vec2::Y);
+                *f = Fighter::new(f.kind, o.pos + Vec3::new(0.0, up, back), Vec2::NEG_Y);
+                f.grounded = false;
+                f.action = Action::Fly;
+                m.fight.fighters[1].percent = 30.0;
+            }
+        }
+        if script as usize == ledge as fn(&World) -> Input as usize {
+            let time = m.fight.time;
+            let stage = m.fight.fighters[0].arena.clone();
+            let p = stage.platforms[0];
+            let [f, o] = &mut m.fight.fighters;
+            if time == 150 {
+                *o = Fighter::new(o.kind, Vec3::new(0.0, 0.0, 6.0 - stage.radius), Vec2::Y);
+                *f = Fighter::new(f.kind, Vec3::new(0.0, 0.6, stage.radius + 0.7), Vec2::NEG_Y);
+                f.grounded = false;
+                f.action = Action::Air;
+            } else if time == 310 {
+                *f = Fighter::new(f.kind, p.at.with_y(0.0) + Vec3::Z * (p.radius + 0.7), Vec2::NEG_Y);
+            }
+        }
+        if m.fight.time == 150 {
+            // Hurt enough to be kicked off its feet.
+            m.fight.fighters[1].percent = 30.0;
+        }
+        return;
+    }
+    if matches!(plan.show, Show::Gait(_)) {
+        m.paused = true;
+        let n = plan.frame.saturating_sub(WARMUP);
+        let Some((_, action, speed, _)) = GAITS.get((n / STEPS) as usize) else {
+            return;
+        };
+        let f = &mut m.fight.fighters[0];
+        f.action = if n % STEPS < STEPS - 60 { Action::Idle } else { *action };
+        f.frame = (n % STEPS).saturating_sub(STEPS - 60) as u16;
+        if *action == Action::Run {
+            f.action = Action::Run;
+        }
+        f.pos = Vec3::ZERO;
+        f.facing = Vec2::X;
+        f.vel = if f.action == Action::Idle {
+            Vec3::ZERO
+        } else {
+            Vec3::X * *speed / 60.0
+        };
+        f.prev = f.pos;
+        f.pose(Manner::Ready);
+        m.fight.fighters[1].pos = Vec3::new(60.0, 0.0, 0.0);
+        return;
+    }
+    let Show::Moves(kind) = plan.show else { return };
+    m.paused = true;
+    let list = actions(kind);
+    let n = plan.frame.saturating_sub(WARMUP);
+    let Some((_, action, at)) = list.get((n / EACH) as usize) else {
+        return;
+    };
+    let f = &mut m.fight.fighters[0];
+    // Count up to the frame that hits and stay there.
+    let left = (EACH - 12).saturating_sub(n % EACH);
+    f.action = *action;
+    f.frame = at.saturating_sub(left as u16);
+    f.grounded = !matches!(action, Action::Attack { air: true, .. } | Action::Air | Action::Fly | Action::Ledge);
+    f.pos = Vec3::new(0.0, if f.grounded { 0.0 } else { 0.3 }, 0.0);
+    f.facing = Vec2::new(1.0, 0.0);
+    f.vel = if matches!(action, Action::Fly | Action::Run) {
+        Vec3::X * 0.2
+    } else {
+        Vec3::ZERO
+    };
+    f.prev = f.pos;
+    f.pose(Manner::Ready);
+    m.fight.fighters[1].pos = Vec3::new(60.0, 0.0, 0.0);
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn run(
+    mut plan: ResMut<Plan>,
+    target: Res<Target>,
+    m: Option<Res<Match>>,
+    story: Option<Res<crate::story::Story>>,
+    roam: Option<Res<crate::roam::Roam>>,
+    mut eye: ResMut<crate::camera::Eye>,
+    mut retro: ResMut<Retro>,
+    mut next: ResMut<NextState<Screen>>,
+    mut hud: Query<&mut Visibility, (With<Node>, Without<ChildOf>, Without<Television>)>,
+    mut commands: Commands,
+    mut exit: MessageWriter<AppExit>,
+) {
+    plan.frame += 1;
+    let frame = plan.frame;
+    let (dir, show) = (plan.dir.clone(), plan.show.clone());
+    let mut heard = String::new();
+    let mut shot = |commands: &mut Commands, name: String| {
+        heard += &format!("{frame} shot {name} 0 0\n");
+        commands
+            .spawn(Screenshot::image(target.0.clone()))
+            .observe(save_to_disk(format!("{dir}/{name}.png")));
+    };
+    let mut done = false;
+    match &show {
+        Show::Menu => {
+            if frame == WARMUP {
+                shot(&mut commands, "menu".into());
+            }
+            // Change the look while it runs, and change it back.
+            if frame == WARMUP + 10 || frame == WARMUP + 310 {
+                retro.0 = !retro.0;
+            }
+            if frame == WARMUP + 300 || frame == WARMUP + 600 {
+                shot(&mut commands, format!("menu-{}", frame - WARMUP));
+            }
+            done = frame > WARMUP + 900;
+        }
+        Show::Hits(after) => {
+            if frame == WARMUP {
+                let foe = if plan.flyer { Kind::Flyer } else { Kind::Robot };
+                let mut m = Match::new(
+                    [Kind::Third, foe],
+                    [Some(Bot::new(Level::Hard, 77)), Some(Bot::new(Level::Normal, 5))],
+                );
+                m.as_player = true;
+                commands.insert_resource(m);
+                next.set(Screen::Fight);
+            }
+            if let Some(m) = &m {
+                let now = m.fight.time;
+                let heavy = m
+                    .fight
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, dreamland_sim::Event::Hit { knock, .. } if *knock > 70.0));
+                if heavy && now > plan.blow + 60 {
+                    plan.blow = now;
+                }
+                if plan.blow > 0 && after.iter().any(|a| plan.blow + a == now) && plan.seen != now {
+                    plan.seen = now;
+                    shot(&mut commands, format!("hit-{:05}-{:02}", plan.blow, now - plan.blow));
+                    plan.taken += 1;
+                }
+                done = (plan.taken >= 28 || m.over > 100) && frame.is_multiple_of(150);
+            }
+        }
+        Show::Fight(ticks, play) => {
+            let now = m.as_ref().map_or(0, |m| m.fight.time);
+            if let Some(t) = ticks.get(plan.taken) {
+                if m.is_some() && now >= *t {
+                    shot(&mut commands, format!("fight-{t:05}"));
+                    plan.taken += 1;
+                }
+            } else {
+                done = plan.frame.is_multiple_of(150);
+            }
+            if frame == WARMUP {
+                let mine = Bot::new(Level::Hard, 77);
+                let foe = if plan.flyer { Kind::Flyer } else { Kind::Robot };
+                let level = if plan.tour.is_some() { Level::Dummy } else { Level::Normal };
+                let mut m = Match::new([Kind::Third, foe], [Some(mine), Some(Bot::new(level, 5))]);
+                m.as_player = *play;
+                commands.insert_resource(m);
+                next.set(Screen::Fight);
+            }
+        }
+        Show::Story(ticks) => {
+            if frame == WARMUP {
+                next.set(Screen::Story);
+            }
+            if let Some(s) = &story
+                && ticks.get(plan.taken).is_some_and(|t| s.clock >= *t)
+            {
+                shot(&mut commands, format!("story-{:05}-{:?}", s.clock, s.beat));
+                plan.taken += 1;
+            }
+            // After the story comes the menu. Quitting while the driver still prepares it would crash.
+            plan.after = if story.is_none() && frame > WARMUP + 100 {
+                plan.after + 1
+            } else {
+                0
+            };
+            done = plan.after > 200 || (plan.taken == ticks.len() && frame.is_multiple_of(150));
+        }
+        Show::Level(name, ticks) => {
+            if frame == WARMUP {
+                commands.insert_resource(crate::roam::Wanted(name.clone()));
+                commands.run_system_cached(crate::start);
+            }
+            let now = roam.as_ref().map(|r| r.clock).or(m.as_ref().map(|m| m.fight.time)).unwrap_or(0);
+            if ticks.get(plan.taken).is_some_and(|t| now >= *t) {
+                shot(&mut commands, format!("level-{now:05}"));
+                plan.taken += 1;
+            }
+            done = plan.taken == ticks.len() && frame.is_multiple_of(150);
+        }
+        Show::Gait(kind) => {
+            if frame == WARMUP - 20 {
+                commands.insert_resource(Match::new([*kind, Kind::Robot], [None, None]));
+                next.set(Screen::Fight);
+            }
+            hud.iter_mut().for_each(|mut v| *v = Visibility::Hidden);
+            eye.look(Vec3::new(0.0, 1.15, 3.6), Vec3::new(0.0, 0.98, 0.0));
+            let n = frame.saturating_sub(WARMUP);
+            if frame >= WARMUP
+                && let Some((name, _, _, gap)) = GAITS.get((n / STEPS) as usize)
+            {
+                let at = n % STEPS;
+                if at > STEPS - 60 && at <= STEPS - 60 + gap * 8 && at.is_multiple_of(*gap) {
+                    shot(&mut commands, format!("{name}-{at:03}"));
+                }
+            }
+            done = n > STEPS * GAITS.len() as u32 + 60;
+        }
+        Show::Moves(kind) => {
+            if frame == WARMUP - 20 {
+                commands.insert_resource(Match::new([*kind, Kind::Robot], [None, None]));
+                next.set(Screen::Fight);
+            }
+            hud.iter_mut().for_each(|mut v| *v = Visibility::Hidden);
+            eye.look(Vec3::new(0.9, 1.6, 4.2), Vec3::new(0.15, 1.15, 0.0));
+            let list = actions(*kind);
+            let n = frame.saturating_sub(WARMUP);
+            if frame >= WARMUP
+                && n % EACH == EACH - 2
+                && let Some((name, ..)) = list.get((n / EACH) as usize)
+            {
+                shot(&mut commands, format!("{:02}-{name}", n / EACH));
+            }
+            done = n > EACH * list.len() as u32 + 20;
+        }
+    }
+    plan.heard += &heard;
+    if done {
+        if let Err(e) = std::fs::write(format!("{dir}/sounds.txt"), &plan.heard) {
+            warn!("no list of sounds: {e}");
+        }
+        exit.write(AppExit::Success);
+    }
+}

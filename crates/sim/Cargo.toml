@@ -1,0 +1,10 @@
+[package]
+name = "dreamland-sim"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+glam = { version = "0.33.12", features = ["libm", "serde"] }
+libm = "0.2.16"
+ron = "0.12.3"
+serde = { version = "1.0.228", features = ["derive"] }

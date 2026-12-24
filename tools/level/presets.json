@@ -1,0 +1,93 @@
+{
+  "dreamland::part::Foe": {
+    "default": {
+      "skill": "Normal",
+      "who": "Robot"
+    }
+  },
+  "dreamland_engine::level::part::Air": {
+    "default": {
+      "ambient": [
+        0.800000011920929,
+        0.8999999761581421,
+        1.0
+      ],
+      "ambient_brightness": 130.0,
+      "backdrop": [
+        0.5,
+        0.6200000047683716,
+        0.6600000262260437
+      ],
+      "bottom": -14.0,
+      "fog": 120.0,
+      "music": "jungle",
+      "reflections": 1500.0,
+      "sky": "Day"
+    }
+  },
+  "dreamland_engine::level::part::Door": {
+    "default": {
+      "opens_on": "",
+      "seconds": 0.800000011920929,
+      "turn": 100.0
+    }
+  },
+  "dreamland_engine::level::part::Exit": {
+    "default": {
+      "level": "",
+      "spot": "start"
+    }
+  },
+  "dreamland_engine::level::part::Ground": {
+    "default": {}
+  },
+  "dreamland_engine::level::part::Hidden": {
+    "default": {}
+  },
+  "dreamland_engine::level::part::Item": {
+    "default": {
+      "event": ""
+    }
+  },
+  "dreamland_engine::level::part::Platform": {
+    "default": {
+      "ledge": true,
+      "radius": 2.299999952316284
+    }
+  },
+  "dreamland_engine::level::part::Reset": {
+    "default": {
+      "spot": "start"
+    }
+  },
+  "dreamland_engine::level::part::Ring": {
+    "default": {
+      "radius": 10.5
+    }
+  },
+  "dreamland_engine::level::part::Solid": {
+    "default": {
+      "blocks_camera": true,
+      "ledge": true,
+      "wall_jump": true
+    }
+  },
+  "dreamland_engine::level::part::Spot": {
+    "default": {}
+  },
+  "dreamland_engine::level::part::Stage": {
+    "default": {
+      "bottom": 13.0,
+      "ledge": true,
+      "radius": 11.0,
+      "side": 27.0,
+      "top": 21.0
+    }
+  },
+  "dreamland_engine::level::part::Zone": {
+    "default": {
+      "event": "",
+      "once": false
+    }
+  }
+}

@@ -1,0 +1,55 @@
+//! The engine under Dreamland, on top of Bevy: levels made in Blender, the look (slightly toon light,
+//! retro mode, skies, painted ground), and drawing effects in one go. It knows nothing of the fight
+//! or the story, so another game could stand on it.
+//!
+//! - [`level`]: what levels are made of, reading them, walking in them, and finding mistakes in them.
+//! - [`place`]: puts levels on screen and swaps between them.
+//! - [`toon`], [`retro`], [`sky`], [`mips`], [`view`]: how it all looks.
+//! - [`fx`]: many small pictures in two meshes.
+
+pub mod fx;
+pub mod level;
+pub mod mips;
+pub mod place;
+pub mod retro;
+pub mod sky;
+pub mod toon;
+pub mod view;
+
+use bevy::prelude::*;
+
+/// All of it. Put Bevy's own plugins in first.
+pub struct EnginePlugin;
+
+impl Plugin for EnginePlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<view::Retro>().add_plugins((
+            bevy_skein::SkeinPlugin { handle_brp: false },
+            level::part::plugin,
+            toon::plugin,
+            mips::plugin,
+            retro::plugin,
+            sky::plugin,
+            place::plugin,
+            fx::batch::plugin,
+        ));
+    }
+}
+
+/// Runs the game and ends the program. Some graphics drivers fall over when a program ends while they
+/// are still busy with a shader, as when somebody quits during loading, so leave without waking them.
+pub fn run(mut app: App) -> ! {
+    use std::io::Write;
+    let code = match app.run() {
+        AppExit::Success => 0,
+        AppExit::Error(n) => n.get(),
+    };
+    let _ = (std::io::stdout().flush(), std::io::stderr().flush());
+    #[cfg(unix)]
+    // SAFETY: it ends the process at once. Nothing in the game waits for the end to be saved.
+    unsafe {
+        libc::_exit(code.into())
+    }
+    #[cfg(not(unix))]
+    std::process::exit(code.into())
+}

@@ -1,0 +1,968 @@
+use dreamland_sim::bot::{Bot, Level, Policy};
+use dreamland_sim::button as b;
+use dreamland_sim::data::move_data;
+use dreamland_sim::fighter::{Cue, START_ENERGY};
+use dreamland_sim::stage::{Disc, Stage};
+use dreamland_sim::*;
+
+fn close(kinds: [Kind; 2]) -> World {
+    let mut w = World::new(kinds);
+    w.fighters[0].pos = Vec3::new(0.0, 0.0, 0.6);
+    w.fighters[1].pos = Vec3::new(0.0, 0.0, -0.6);
+    w
+}
+
+fn press(buttons: u8) -> Input {
+    Input {
+        buttons,
+        ..Input::default()
+    }
+}
+
+fn toward(x: f32, z: f32, buttons: u8) -> Input {
+    Input::new(Vec2::new(x, z), Vec2::ZERO, buttons)
+}
+
+const NONE: Input = Input {
+    stick: [0, 0],
+    cstick: [0, 0],
+    buttons: 0,
+};
+
+fn run(w: &mut World, n: usize, f: impl Fn(usize) -> [Input; 2]) -> Vec<Event> {
+    let mut out = vec![];
+    for i in 0..n {
+        w.step(f(i));
+        out.extend(w.events.iter().copied());
+    }
+    out
+}
+
+fn hit(ev: &[Event], who: usize) -> bool {
+    ev.iter().any(|e| matches!(e, Event::Hit { who: x, .. } if *x == who))
+}
+
+const T2: [Kind; 2] = [Kind::Third, Kind::Third];
+
+#[test]
+fn attack_beats_grab() {
+    let mut w = close(T2);
+    let ev = run(&mut w, 30, |i| {
+        [press(if i == 0 { b::ATTACK } else { 0 }), press(if i == 0 { b::GRAB } else { 0 })]
+    });
+    assert!(hit(&ev, 1));
+    assert!(!ev.iter().any(|e| matches!(e, Event::Grab { .. })));
+}
+
+#[test]
+fn grab_beats_shield() {
+    let mut w = close(T2);
+    let ev = run(&mut w, 30, |i| [press(if i == 6 { b::GRAB } else { 0 }), press(b::SHIELD)]);
+    assert!(ev.iter().any(|e| matches!(e, Event::Grab { by: 0, who: 1 })));
+}
+
+#[test]
+fn shield_beats_attack() {
+    let mut w = close(T2);
+    let ev = run(&mut w, 30, |i| [press(if i == 8 { b::ATTACK } else { 0 }), press(b::SHIELD)]);
+    assert!(ev.iter().any(|e| matches!(e, Event::Block { who: 1, .. })));
+    assert_eq!(w.fighters[1].percent, 0.0);
+}
+
+#[test]
+fn spot_dodge_beats_grab() {
+    let mut w = close(T2);
+    let ev = run(&mut w, 40, |i| {
+        let p2 = match i {
+            0..4 => b::SHIELD,
+            4..6 => b::SHIELD | b::DOWN,
+            _ => 0,
+        };
+        [press(if i == 5 { b::GRAB } else { 0 }), press(p2)]
+    });
+    assert!(!ev.iter().any(|e| matches!(e, Event::Grab { .. })), "{ev:?}");
+}
+
+#[test]
+fn robot_heavy_can_be_shielded_and_punished_with_the_spin_kick() {
+    let mut w = close([Kind::Third, Kind::Robot]);
+    let smash = Input::new(Vec2::ZERO, Vec2::X, 0);
+    let mut blocked = false;
+    let mut punished = false;
+    for i in 0..90 {
+        let p1 = if blocked && i % 2 == 0 { b::SHIELD | b::ATTACK } else { b::SHIELD };
+        w.step([press(p1), if i == 0 { smash } else { NONE }]);
+        blocked |= w.events.iter().any(|e| matches!(e, Event::Block { who: 0, .. }));
+        punished |= hit(&w.events, 1);
+    }
+    assert!(blocked && punished);
+    assert!(matches!(w.fighters[0].percent, 0.0));
+}
+
+#[test]
+fn knockback_grows_with_damage() {
+    let launch = |p: f32| {
+        let mut w = close(T2);
+        w.fighters[1].percent = p;
+        let smash = Input::new(Vec2::ZERO, Vec2::X, 0);
+        run(&mut w, 40, |i| [if i == 0 { smash } else { NONE }, NONE])
+            .iter()
+            .find_map(|e| if let Event::Hit { knock, .. } = e { Some(*knock) } else { None })
+            .expect("smash should land")
+    };
+    assert!(launch(100.0) > launch(0.0) * 2.0);
+}
+
+#[test]
+fn smash_at_high_percent_takes_a_stock() {
+    let mut w = close([Kind::Third, Kind::Robot]);
+    w.fighters[1].percent = 160.0;
+    let smash = Input::new(Vec2::ZERO, Vec2::X, 0);
+    let ev = run(&mut w, 240, |i| [if i == 0 { smash } else { NONE }, NONE]);
+    assert!(ev.iter().any(|e| matches!(e, Event::Ko { who: 1, .. })));
+    assert_eq!(w.fighters[1].stocks, 2);
+}
+
+#[test]
+fn short_hop_is_lower_than_full_hop() {
+    let top = |hold: usize| {
+        let mut w = World::new(T2);
+        let mut y = 0f32;
+        for i in 0..40 {
+            w.step([press(if i < hold { b::JUMP } else { 0 }), NONE]);
+            y = y.max(w.fighters[0].pos.y);
+        }
+        y
+    };
+    let (short, full) = (top(2), top(10));
+    assert!(short > 0.8 && full > short * 1.8, "{short} {full}");
+}
+
+#[test]
+fn wavedash_slides_along_the_ground() {
+    let mut w = World::new(T2);
+    let start = w.fighters[0].pos;
+    let mut lag = false;
+    for i in 0..40 {
+        let p = match i {
+            0..2 => press(b::JUMP),
+            5 => toward(1.0, 0.0, b::SHIELD),
+            _ => NONE,
+        };
+        w.step([p, NONE]);
+        lag |= matches!(w.fighters[0].action, Action::Land { lag: 10 });
+    }
+    assert!(lag, "air dodge should land straight away");
+    let slid = w.fighters[0].pos.x - start.x;
+    assert!(slid > 1.2, "slid only {slid}");
+    assert!(w.fighters[0].grounded);
+}
+
+#[test]
+fn l_cancel_halves_landing_lag() {
+    let lag = |cancel: bool| {
+        let mut w = World::new(T2);
+        let mut found = 0;
+        for i in 0..60 {
+            let mut btn = if i < 2 { b::JUMP } else { 0 };
+            if i == 14 {
+                btn |= b::ATTACK | b::DOWN; // down air
+            }
+            let f = &w.fighters[0];
+            if cancel && i > 14 && f.vel.y < 0.0 && f.pos.y < 0.6 {
+                btn |= b::SHIELD;
+            }
+            w.step([press(btn), NONE]);
+            if let Action::Land { lag } = w.fighters[0].action {
+                found = found.max(lag);
+            }
+        }
+        found
+    };
+    assert_eq!(lag(false), 22);
+    assert_eq!(lag(true), 11);
+}
+
+#[test]
+fn flying_climbs_and_gives_out_before_a_blackout() {
+    let mut w = World::new(T2);
+    let mut top = 0f32;
+    let mut out = None;
+    for i in 0..600 {
+        let down = if w.fighters[0].pos.y > 12.0 { b::DOWN } else { 0 };
+        w.step([press(b::JUMP | down), NONE]);
+        top = top.max(w.fighters[0].pos.y);
+        if w.fighters[0].energy < 4.0 && w.fighters[0].action != Action::Fly {
+            out.get_or_insert(i);
+        }
+        assert!(!matches!(w.fighters[0].action, Action::Blackout { .. }));
+    }
+    assert!(top > 6.0, "only reached {top}");
+    assert!(out.expect("should run out") > 240);
+    // A special he cannot pay for is another matter.
+    w.fighters[0].energy = 3.0;
+    w.step([press(b::SPECIAL), NONE]);
+    w.step([NONE; 2]);
+    assert!(matches!(w.fighters[0].action, Action::Blackout { over: false }));
+}
+
+#[test]
+fn too_much_energy_also_blacks_out() {
+    let mut w = close(T2);
+    w.fighters[0].energy = 97.0;
+    let ev = run(&mut w, 60, |i| [press(if i % 2 == 0 { b::ATTACK } else { 0 }), NONE]);
+    assert!(ev.iter().any(|e| matches!(
+        e,
+        Event::Fighter {
+            who: 0,
+            cue: Cue::Blackout { over: true }
+        }
+    )));
+}
+
+#[test]
+fn discharge_vents_energy() {
+    let mut w = close(T2);
+    w.fighters[0].energy = 90.0;
+    let ev = run(&mut w, 40, |i| [press(if i == 0 { b::SPECIAL | b::DOWN } else { 0 }), NONE]);
+    assert!(w.fighters[0].energy <= START_ENERGY);
+    assert!(hit(&ev, 1));
+}
+
+#[test]
+fn falling_at_the_edge_grabs_the_ledge_and_climbs() {
+    let mut w = World::new(T2);
+    let f = &mut w.fighters[0];
+    f.pos = Vec3::new(0.0, 0.2, Arena::floating().radius + 1.8);
+    f.grounded = false;
+    f.action = Action::Air;
+    let mut hung = false;
+    for _ in 0..120 {
+        w.step([toward(0.0, -1.0, 0), NONE]);
+        hung |= w.fighters[0].action == Action::Ledge;
+    }
+    assert!(hung);
+    assert!(w.fighters[0].grounded && w.fighters[0].pos.y == 0.0);
+}
+
+fn bots(kinds: [Kind; 2], seed: u32, limit: usize) -> (World, Replay) {
+    let mut w = World::new(kinds);
+    let mut a = Bot::new(Level::Hard, seed);
+    let mut c = Bot::new(Level::Normal, seed.wrapping_mul(7919));
+    let mut r = Replay::new(Arena::floating(), kinds);
+    while w.winner.is_none() && r.frames.len() < limit {
+        let i = [a.act(&w, 0), c.act(&w, 1)];
+        w.step(i);
+        r.frames.push(i);
+        assert!(w.finite());
+    }
+    (w, r)
+}
+
+#[test]
+fn bots_finish_matches_and_replays_are_exact() {
+    let mut done = 0;
+    let mut wins = [0; 2];
+    for seed in 1..=24 {
+        let foe = if seed % 2 == 0 { Kind::Flyer } else { Kind::Robot };
+        let (w, r) = bots([Kind::Third, foe], seed, 60 * 60 * 8);
+        if let Some(x) = w.winner {
+            done += 1;
+            wins[x] += 1;
+        }
+        let back = Replay::from_bytes(&r.to_bytes()).unwrap();
+        assert_eq!(back, r);
+        let mut again = back.play(|_| {});
+        again.events = w.events.clone();
+        assert_eq!(again, w, "replay of seed {seed} drifted");
+        if seed <= 6 {
+            println!(
+                "seed {seed}: {:.0}s, winner {:?}, dealt {:.0}/{:.0}",
+                r.frames.len() as f32 / 60.0,
+                w.winner,
+                w.fighters[0].damage_dealt,
+                w.fighters[1].damage_dealt
+            );
+        }
+    }
+    println!("finished {done}/24, wins {wins:?}");
+    assert!(done >= 20, "only {done} of 24 matches finished");
+}
+
+#[test]
+fn damaged_replays_are_rejected() {
+    let (_, r) = bots(T2, 3, 100);
+    let bytes = r.to_bytes();
+    assert!(Replay::from_bytes(&bytes[..bytes.len() - 1]).is_none());
+    assert!(Replay::from_bytes(b"nope").is_none());
+}
+
+#[test]
+fn robots_cannot_grab() {
+    for kind in [Kind::Robot, Kind::Flyer] {
+        let mut w = close([Kind::Third, kind]);
+        let ev = run(&mut w, 60, |i| [press(b::SHIELD), press(if i % 2 == 0 { b::GRAB } else { 0 })]);
+        assert!(!ev.iter().any(|e| matches!(e, Event::Grab { .. })));
+    }
+}
+
+#[test]
+fn the_flyer_has_to_come_down_and_rest() {
+    let mut w = World::new([Kind::Third, Kind::Flyer]);
+    let f = Kind::Flyer.stats().flight.unwrap();
+    w.fighters[0].pos.x = 8.0;
+    for _ in 0..f.time - 2 {
+        w.step([NONE, press(b::DOWN)]); // not before it must, even when it tries to
+        assert!(!w.fighters[1].grounded && w.fighters[1].pos.y > 0.2);
+    }
+    let mut down = 0;
+    for i in 0..f.rest as usize + 60 {
+        // Jumping does not get it flying early.
+        w.step([NONE, press(if i % 30 < 3 { b::JUMP } else { 0 })]);
+        down += u32::from(w.fighters[1].grounded);
+        assert!(!w.fighters[1].spent || w.fighters[1].action != Action::Fly);
+    }
+    assert!(down > u32::from(f.rest) / 3, "{down} of {}", f.rest);
+    run(&mut w, 400, |_| [NONE; 2]);
+    assert!(w.fighters[1].lift < 100.0 || !w.fighters[1].spent);
+}
+
+#[test]
+fn a_worn_out_flyer_fights_on_foot() {
+    let mut w = close([Kind::Third, Kind::Flyer]);
+    let f = &mut w.fighters[1];
+    (f.spent, f.lift, f.grounded, f.action) = (true, 0.0, true, Action::Idle);
+    let ev = run(&mut w, 30, |i| [NONE, press(if i == 2 { b::ATTACK } else { 0 })]);
+    assert!(hit(&ev, 0) && w.fighters[1].grounded);
+}
+
+#[test]
+fn a_double_jump_reaches_the_flyer_at_its_ceiling() {
+    for kind in [Kind::Third, Kind::Robot] {
+        let mut start = World::new([kind, Kind::Flyer]);
+        start.fighters[0].pos = Vec3::new(0.0, 0.0, 0.4);
+        start.fighters[1].pos = Vec3::new(0.0, 3.0, 0.0);
+        // It climbs as high as it can.
+        run(&mut start, 120, |_| [NONE, press(b::JUMP)]);
+        let tries = |second: usize| {
+            (second + 2..second + 40)
+                .filter(|swing| {
+                    let mut w = start.clone();
+                    let ev = run(&mut w, 90, |i| {
+                        let me = match i {
+                            0..10 => press(b::JUMP),
+                            _ if i == second => press(b::JUMP),
+                            _ if i == *swing => Input::new(Vec2::ZERO, Vec2::Y, 0),
+                            _ => NONE,
+                        };
+                        [me, press(b::JUMP)]
+                    });
+                    hit(&ev, 1)
+                })
+                .count()
+        };
+        let good: Vec<_> = (12..34).step_by(4).map(tries).collect();
+        println!("{kind:?} {good:?}");
+        // Not only with perfect timing.
+        assert!(good.iter().filter(|n| **n >= 5).count() >= 4, "{kind:?} {good:?}");
+    }
+}
+
+#[test]
+fn electricity_costs_and_never_refunds() {
+    for m in [
+        Move::Jab3,
+        Move::ForwardSmash,
+        Move::Fair,
+        Move::Dair,
+        Move::Rush,
+        Move::Rise,
+        Move::SkySpin,
+        Move::SkyLance,
+        Move::SkyArc,
+        Move::SkyDrop,
+    ] {
+        assert!(data::move_data(Kind::Third, m).unwrap().energy > 0.0, "{m:?}");
+    }
+    let mut w = close(T2);
+    let ev = run(&mut w, 60, |i| {
+        [if i == 0 { Input::new(Vec2::ZERO, Vec2::X, 0) } else { NONE }, NONE]
+    });
+    assert!(hit(&ev, 1) && w.fighters[0].energy < START_ENERGY);
+}
+
+#[test]
+fn letting_go_hovers_and_down_drops() {
+    let mut w = World::new(T2);
+    let f = &mut w.fighters[0];
+    (f.pos.y, f.grounded, f.action) = (5.0, false, Action::Fly);
+    run(&mut w, 30, |_| [NONE; 2]);
+    assert!(w.fighters[0].action == Action::Fly && (w.fighters[0].pos.y - 5.0).abs() < 0.1);
+    w.step([press(b::DOWN), NONE]);
+    assert_eq!(w.fighters[0].action, Action::Air);
+}
+
+#[test]
+fn the_flyer_dives_into_its_target() {
+    let mut w = World::new([Kind::Third, Kind::Flyer]);
+    w.fighters[1].pos = Vec3::new(0.0, 2.0, 0.0);
+    let ev = run(&mut w, 60, |i| [NONE, if i == 0 { toward(0.0, 1.0, b::SPECIAL) } else { NONE }]);
+    assert!(hit(&ev, 0));
+}
+
+#[test]
+fn in_the_yard_nobody_falls_out_and_damage_ends_it() {
+    let mut w = World::at(Arena::ring(10.5), [Kind::Third, Kind::Robot]);
+    w.fighters[0].pos = Vec3::new(0.0, 0.0, 0.6);
+    w.fighters[1].pos = Vec3::new(0.0, 0.0, -0.6);
+    w.fighters[1].percent = 95.0;
+    w.fighters[1].stocks = 1;
+    let smash = Input::new(Vec2::ZERO, Vec2::X, 0);
+    for i in 0..400 {
+        w.step([if i == 0 { smash } else { NONE }, NONE]);
+        for f in &w.fighters {
+            assert!(Vec2::new(f.pos.x, f.pos.z).length() <= 10.5 + 0.01);
+        }
+    }
+    assert_eq!(w.winner, Some(0));
+}
+
+#[test]
+fn a_good_player_beats_the_easy_flyer_in_the_yard() {
+    let mut wins = 0;
+    for seed in 1..=20 {
+        let mut w = World::at(Arena::ring(10.5), [Kind::Third, Kind::Flyer]);
+        let mut p = [Bot::new(Level::Hard, seed), Bot::new(Level::Easy, seed * 7 + 1)];
+        for _ in 0..60 * 180 {
+            let i = [p[0].act(&w, 0), p[1].act(&w, 1)];
+            w.step(i);
+            if w.winner.is_some() {
+                break;
+            }
+        }
+        wins += u32::from(w.winner == Some(0));
+    }
+    println!("beat the easy flyer {wins}/20");
+    assert!(wins >= 14);
+}
+
+#[test]
+fn electric_hits_freeze_for_longer() {
+    let lag = |m: Move| {
+        let mut w = close([Kind::Third, Kind::Robot]);
+        w.fighters[0].set(Action::Attack { m, air: false });
+        run(&mut w, 30, |_| [Input::default(); 2])
+            .iter()
+            .find_map(|e| {
+                if let Event::Hit { damage, lag, .. } = e {
+                    Some((*damage, *lag))
+                } else {
+                    None
+                }
+            })
+            .expect("it should land")
+    };
+    let (plain, electric) = (lag(Move::ForwardTilt), lag(Move::Jab3));
+    assert_eq!(plain.1, (plain.0 / 3.0 + 3.0) as u16);
+    assert_eq!(electric.1, ((electric.0 / 3.0 + 3.0) * 1.5) as u16);
+}
+
+#[test]
+fn crouching_softens_a_launch() {
+    let launch = |down: u8| {
+        let mut w = close([Kind::Third, Kind::Third]);
+        run(&mut w, 10, |_| [Input::default(), press(down)]);
+        w.fighters[1].percent = 40.0;
+        w.fighters[0].set(Action::Attack {
+            m: Move::DownTilt,
+            air: false,
+        });
+        run(&mut w, 30, |_| [Input::default(), press(down)])
+            .iter()
+            .find_map(|e| if let Event::Hit { knock, .. } = e { Some(*knock) } else { None })
+            .expect("it should land")
+    };
+    let (standing, crouched) = (launch(0), launch(button::DOWN));
+    assert!((crouched / standing - 2.0 / 3.0).abs() < 0.01, "{crouched} of {standing}");
+}
+
+#[test]
+fn a_victim_can_nudge_itself_during_the_freeze() {
+    let mut w = close([Kind::Third, Kind::Robot]);
+    w.fighters[0].set(Action::Attack {
+        m: Move::ForwardSmash,
+        air: false,
+    });
+    while w.fighters[1].hitlag == 0 {
+        w.step([Input::default(); 2]);
+    }
+    let before = w.fighters[1].pos;
+    w.step([Input::default(), toward(1.0, 0.0, 0)]);
+    let once = w.fighters[1].pos;
+    w.step([Input::default(), toward(1.0, 0.0, 0)]);
+    assert!(once.x > before.x + 0.2);
+    assert_eq!(once, w.fighters[1].pos, "holding the stick does not keep pushing");
+}
+
+#[test]
+fn a_kick_hits_where_the_foot_is() {
+    let mut w = World::new(T2);
+    let f = &mut w.fighters[0];
+    f.action = Action::Attack {
+        m: Move::ForwardTilt,
+        air: false,
+    };
+    for _ in 0..7 {
+        w.step([NONE; 2]);
+    }
+    let f = &w.fighters[0];
+    let hits: Vec<_> = World::live_hits(f).collect();
+    assert_eq!(hits.len(), 1);
+    let (foot, _) = f.body.spot(data::Spot::On(skeleton::Bone::FootR), f.pos, false);
+    assert!(hits[0].now[1].distance(foot) < 1e-4);
+    // Well out in front, and moving since the last frame.
+    assert!((foot - f.pos).dot(Vec3::NEG_Z) > 0.7, "{foot}");
+    assert!(hits[0].was[1].distance(hits[0].now[1]) > 1e-3);
+}
+
+#[test]
+fn hurtboxes_stretch_with_the_body_and_hitboxes_do_not() {
+    let mut w = World::new([Kind::Third, Kind::Robot]);
+    let widest = |w: &World, i: usize| {
+        let f = &w.fighters[i];
+        f.body.hurtboxes(f.kind, f.pos).map(|h| h.half.max_element()).fold(0.0, f32::max)
+    };
+    let before = widest(&w, 1);
+    // A robot gives when it lands.
+    w.fighters[1].action = Action::Land { lag: 20 };
+    let mut most: f32 = 0.0;
+    for _ in 0..10 {
+        w.step([NONE; 2]);
+        most = most.max(widest(&w, 1));
+    }
+    assert!(most > before * 1.02, "{before} {most}");
+    // The big straight swells the fist, and what can be hit with it, but the move keeps its size.
+    w.fighters[0].action = Action::Attack {
+        m: Move::ForwardSmash,
+        air: false,
+    };
+    w.fighters[0].frame = 0;
+    for _ in 0..16 {
+        w.step([NONE; 2]);
+    }
+    let f = &w.fighters[0];
+    assert!(f.body.spot(data::Spot::On(skeleton::Bone::HandR), f.pos, false).1 > 1.2);
+    let d = f.move_data().unwrap().1;
+    assert!(World::live_hits(f).all(|l| d.hits.iter().any(|h| h.radius == l.hit.radius)));
+}
+
+#[test]
+fn every_box_is_on_a_bone_the_fighter_has() {
+    for kind in [Kind::Third, Kind::Robot, Kind::Flyer] {
+        let f = Fighter::new(kind, Vec3::ZERO, Vec2::NEG_Y);
+        for h in data::hurtboxes(kind) {
+            // Bones it lacks stay at its feet.
+            assert!(
+                f.body.spot(h.a, f.pos, false).0.y > 0.02 && f.body.spot(h.b, f.pos, false).0.y > 0.02,
+                "{h:?}"
+            );
+        }
+    }
+}
+
+/// Frames in the air for a full jump, pressing down at the top or not.
+fn jump(kind: Kind, fast: bool, attack: bool) -> u32 {
+    let mut w = World::new([kind, Kind::Third]);
+    let (mut air, mut down) = (0, false);
+    for i in 0..90 {
+        let f = &w.fighters[0];
+        let mut btn = if i < 12 { b::JUMP } else { 0 };
+        if attack && i == 14 {
+            btn |= b::ATTACK;
+        }
+        if fast && !down && !f.grounded && f.vel.y < 0.0 {
+            btn |= b::DOWN;
+            down = true;
+        }
+        w.step([press(btn), NONE]);
+        air += u32::from(!w.fighters[0].grounded);
+    }
+    air
+}
+
+#[test]
+fn nobody_floats() {
+    for kind in [Kind::Third, Kind::Robot] {
+        let (slow, fast) = (jump(kind, false, false), jump(kind, true, false));
+        assert!(slow <= 40, "{kind:?} hangs for {slow} frames");
+        assert!(fast + 6 <= slow, "{kind:?} {fast} {slow}");
+        // Falling fast in the middle of an attack works just as well.
+        assert!(jump(kind, true, true) <= fast + 1);
+    }
+    // The flyer hovers, but not when it has been hit.
+    let mut w = World::new([Kind::Third, Kind::Flyer]);
+    let f = &mut w.fighters[1];
+    f.pos.y = 5.0;
+    f.grounded = false;
+    f.hurt(1.0, 80.0, 0.0, 0.0, Vec2::X);
+    f.action = Action::Hurt { frames: 90, tumble: false };
+    let mut n = 0;
+    while !w.fighters[1].grounded && n < 90 {
+        w.step([NONE; 2]);
+        n += 1;
+    }
+    assert!(n < 35, "{n}");
+}
+
+#[test]
+fn a_run_has_weight() {
+    let mut w = World::new(T2);
+    w.fighters[1].pos = Vec3::new(0.0, 0.0, 9.0);
+    w.fighters[0].pos = Vec3::new(-6.0, 0.0, 0.0);
+    let v = |w: &World| w.fighters[0].vel.x;
+    run(&mut w, 25, |_| [toward(1.0, 0.0, 0), NONE]);
+    assert_eq!(w.fighters[0].action, Action::Run);
+    let top = v(&w);
+    assert!(top > 0.95 * w.fighters[0].stats().run);
+    // Turning back slides first, then comes round.
+    let mut slid = 0;
+    let mut back = None;
+    for i in 0..40 {
+        w.step([toward(-1.0, 0.0, 0), NONE]);
+        slid += u32::from(v(&w) > 0.0);
+        if v(&w) < -0.7 * top {
+            back.get_or_insert(i);
+        }
+    }
+    assert!((6..16).contains(&slid), "{slid}");
+    assert!(back.is_some_and(|b| b < 26), "{back:?}");
+    // A dash dance is much quicker than that.
+    let mut w = World::new(T2);
+    w.fighters[1].pos = Vec3::new(0.0, 0.0, 9.0);
+    run(&mut w, 6, |_| [toward(1.0, 0.0, 0), NONE]);
+    w.step([toward(-1.0, 0.0, 0), NONE]);
+    assert!(v(&w) < -0.4 * top);
+}
+
+#[test]
+fn the_rise_carries_its_target_to_the_burst() {
+    for foe in [Kind::Third, Kind::Robot, Kind::Flyer] {
+        for (percent, stick) in [(0.0, Vec2::ZERO), (60.0, Vec2::ZERO), (100.0, Vec2::NEG_Y), (30.0, Vec2::NEG_Y)] {
+            let mut w = close([Kind::Third, foe]);
+            w.fighters[1].percent = percent;
+            let ev = run(&mut w, 60, |i| {
+                let b = if i < 3 { b::JUMP | b::SPECIAL } else { 0 };
+                [Input::new(stick, Vec2::ZERO, b), NONE]
+            });
+            let n = ev.iter().filter(|e| matches!(e, Event::Hit { by: 0, .. })).count();
+            assert_eq!(n, 3, "{foe:?} at {percent}, {stick}: {ev:?}");
+            assert!(w.fighters[0].percent == 0.0);
+        }
+    }
+}
+
+#[test]
+fn attacks_out_of_flight_are_electric_and_flight_goes_on() {
+    for (stick, c, down, want) in [
+        (Vec2::ZERO, Vec2::ZERO, 0, Move::SkySpin),
+        (Vec2::NEG_Y, Vec2::ZERO, 0, Move::SkyLance),
+        (Vec2::ZERO, Vec2::Y * 0.5, 0, Move::SkyArc),
+        (Vec2::ZERO, Vec2::ZERO, b::DOWN, Move::SkyDrop),
+    ] {
+        let mut w = World::new(T2);
+        let f = &mut w.fighters[0];
+        f.pos.y = if down > 0 { 19.0 } else { 10.0 };
+        f.grounded = false;
+        f.action = Action::Fly;
+        w.step([Input::new(stick, c, b::JUMP | b::ATTACK | down), NONE]);
+        assert!(matches!(w.fighters[0].action, Action::Attack { m, .. } if m == want), "{want:?}");
+        assert!(data::move_data(Kind::Third, want).unwrap().hits.iter().all(|h| h.electric));
+        run(&mut w, 60, |_| [press(b::JUMP), NONE]);
+        assert_eq!(w.fighters[0].action, Action::Fly, "{want:?}");
+    }
+}
+
+#[test]
+fn a_neutral_attack_turns_to_someone_behind() {
+    let mut w = close(T2);
+    w.fighters[0].facing = Vec2::Y;
+    let ev = run(&mut w, 20, |i| [press(if i == 0 { b::ATTACK } else { 0 }), NONE]);
+    assert!(hit(&ev, 1));
+}
+
+#[test]
+fn every_fighter_can_finish_every_attack() {
+    for kind in [Kind::Third, Kind::Robot, Kind::Flyer] {
+        // Moves borrowed from another fighter, who may have borrowed them too.
+        for m in [
+            Move::Jab1,
+            Move::Jab2,
+            Move::Jab3,
+            Move::DashAttack,
+            Move::UpSmash,
+            Move::DownSmash,
+            Move::SpinKick,
+            Move::Fair,
+        ] {
+            assert!(move_data(kind, m).is_some(), "{kind:?} has no {m:?}");
+        }
+        // Mash attack at nobody: no swing may go on for ever.
+        let mut w = close([kind, Kind::Third]);
+        w.fighters[1].pos.z = -9.0;
+        let mut longest = 0;
+        run(&mut w, 240, |i| [press(if i % 4 == 0 { b::ATTACK } else { 0 }), NONE]);
+        for i in 0..200 {
+            w.step([press(if i % 4 == 0 { b::ATTACK } else { 0 }), NONE]);
+            longest = longest.max(w.fighters[0].frame);
+        }
+        assert!(longest < 70, "{kind:?} was stuck for {longest} frames");
+    }
+}
+
+#[test]
+fn being_hit_never_blacks_out() {
+    let mut w = close([Kind::Robot, Kind::Third]);
+    w.fighters[1].energy = 3.0;
+    let ev = run(&mut w, 60, |i| [press(if i == 0 { b::ATTACK } else { 0 }), NONE]);
+    assert!(hit(&ev, 1));
+    assert!(w.fighters[1].energy >= 1.0);
+    assert!(!ev.iter().any(|e| matches!(
+        e,
+        Event::Fighter {
+            who: 1,
+            cue: Cue::Blackout { .. }
+        }
+    )));
+}
+
+#[test]
+fn a_jump_at_the_edge_is_a_jump() {
+    let mut w = World::new(T2);
+    w.fighters[1].pos = Vec3::ZERO;
+    let edge = Arena::floating().radius;
+    w.fighters[0].pos = Vec3::new(edge - 2.5, 0.0, 0.0);
+    let mut jumped = false;
+    let mut squat = false;
+    for _ in 0..80 {
+        let near = w.fighters[0].pos.x > edge - 0.3;
+        w.step([toward(1.0, 0.0, if near { b::JUMP } else { 0 }), NONE]);
+        squat |= matches!(w.fighters[0].action, Action::JumpSquat { .. });
+        jumped |= squat && w.fighters[0].vel.y > 0.1;
+        if w.fighters[0].pos.y < -0.2 {
+            break;
+        }
+    }
+    assert!(squat && jumped, "the jump was lost over the edge");
+}
+
+#[test]
+fn nobody_stands_on_air() {
+    let mut w = World::new(T2);
+    w.fighters[0].pos = Vec3::new(Arena::floating().radius + 0.6, 0.0, 0.0);
+    w.fighters[1].pos = Vec3::ZERO;
+    w.fighters[0].grounded = true;
+    run(&mut w, 40, |_| [NONE; 2]);
+    assert!(w.fighters[0].pos.y < -0.1 || !w.fighters[0].grounded);
+}
+
+#[test]
+fn falling_together_on_the_last_stock_is_not_a_loss() {
+    let mut w = World::new(T2);
+    for f in &mut w.fighters {
+        f.stocks = 1;
+        f.pos = Vec3::new(0.0, -60.0, 0.0);
+    }
+    run(&mut w, 2, |_| [NONE; 2]);
+    assert_eq!(w.winner, None);
+    assert_eq!(w.fighters.each_ref().map(|f| f.stocks), [1, 1]);
+}
+
+#[test]
+fn grabs_at_the_same_time_miss() {
+    let mut w = close(T2);
+    let ev = run(&mut w, 30, |i| [press(if i == 0 { b::GRAB } else { 0 }); 2]);
+    assert!(!ev.iter().any(|e| matches!(e, Event::Grab { .. })));
+}
+
+#[test]
+fn a_shield_held_too_long_breaks_out_loud() {
+    let mut w = close(T2);
+    let ev = run(&mut w, 400, |_| [press(b::SHIELD), NONE]);
+    assert!(ev.iter().any(|e| matches!(e, Event::ShieldBreak { who: 0 })));
+}
+
+/// Levels bring their own stages, so the rules cannot lean on the built-in one.
+#[test]
+fn any_sound_stage_can_be_fought_on() {
+    let disc = |x, y, z, radius| Disc {
+        at: Vec3::new(x, y, z),
+        radius,
+        ledge: x == 0.0,
+    };
+    let stages = [
+        (5.5, vec![]),
+        (8.0, vec![disc(0.0, 2.6, 0.0, 1.5)]),
+        (
+            16.0,
+            vec![disc(6.0, 3.0, 0.0, 2.0), disc(0.0, 5.8, 0.0, 3.0), disc(-13.0, 3.4, 8.0, 1.0)],
+        ),
+    ];
+    for (radius, platforms) in stages {
+        let stage = Stage {
+            radius,
+            platforms,
+            side: radius + 16.0,
+            ..(*Arena::floating()).clone()
+        };
+        assert_eq!(stage.problem(), None);
+        for foe in [Kind::Robot, Kind::Flyer] {
+            let kinds = [Kind::Third, foe];
+            let mut r = Replay::new(stage.clone().into(), kinds);
+            let mut w = World::at(stage.clone().into(), kinds);
+            let mut bots = [Bot::new(Level::Hard, 3), Bot::new(Level::Normal, 8)];
+            let mut hits = 0;
+            while w.winner.is_none() && w.time < 60 * 240 {
+                let inputs = [bots[0].act(&w, 0), bots[1].act(&w, 1)];
+                r.frames.push(inputs);
+                w.step(inputs);
+                hits += w.events.iter().filter(|e| matches!(e, Event::Hit { .. })).count();
+                assert!(w.finite());
+            }
+            assert!(hits > 10, "only {hits} hits on {radius} against {foe:?}");
+            // And the replay remembers the place.
+            let again = Replay::from_bytes(&r.to_bytes()).unwrap();
+            assert_eq!(again, r);
+            assert_eq!(again.play(|_| ()).fighters.map(|f| f.pos), w.fighters.map(|f| f.pos));
+        }
+    }
+}
+
+/// Hanging from the near side of the main floor, having got there in some way.
+fn hanging(kind: Kind, how: Action, wait: usize) -> World {
+    let mut w = World::new([kind, Kind::Robot]);
+    let f = &mut w.fighters[0];
+    f.pos = Vec3::new(0.0, -0.6, Arena::floating().radius + 0.6);
+    f.vel = Vec3::NEG_Y * 0.05;
+    f.grounded = false;
+    f.action = how;
+    f.frame = 13;
+    for _ in 0..60 {
+        w.step([NONE; 2]);
+        if w.fighters[0].action == Action::Ledge {
+            break;
+        }
+    }
+    assert_eq!(w.fighters[0].action, Action::Ledge, "{how:?}");
+    run(&mut w, wait, |_| [NONE; 2]);
+    w
+}
+
+/// Let go, jump back up, and air dodge onto the floor.
+fn ledgedash(w: &mut World, jump: usize, dodge: usize) -> Vec<(Vec3, bool)> {
+    (0..50)
+        .map(|i| {
+            let input = match i {
+                0 => toward(0.0, 1.0, 0),
+                _ if i == jump => toward(0.0, -1.0, b::JUMP),
+                _ if i == jump + dodge => toward(0.0, -1.0, b::SHIELD | b::DOWN),
+                _ if i > jump => toward(0.0, -1.0, 0),
+                _ => NONE,
+            };
+            w.step([input, NONE]);
+            (w.fighters[0].pos, w.fighters[0].grounded)
+        })
+        .collect()
+}
+
+#[test]
+fn a_ledgedash_does_not_care_how_the_ledge_was_grabbed() {
+    let rise = Action::Attack { m: Move::Rise, air: true };
+    for (jump, dodge) in [(2, 6), (3, 8), (2, 10)] {
+        let first = ledgedash(&mut hanging(Kind::Third, Action::Air, 20), jump, dodge);
+        for how in [Action::Air, Action::Helpless, rise] {
+            for wait in [9, 10, 14, 23, 60, 137] {
+                let now = ledgedash(&mut hanging(Kind::Third, how, wait), jump, dodge);
+                assert_eq!(now, first, "{how:?} after {wait} frames, jump {jump}, dodge {dodge}");
+            }
+        }
+    }
+}
+
+/// Every air dodge from low enough to high enough makes it, with no holes between that only luck fills.
+#[test]
+fn a_ledgedash_has_a_fair_window() {
+    let mut made = vec![];
+    for dodge in 1..24 {
+        let mut w = hanging(Kind::Third, Action::Air, 12);
+        let path = ledgedash(&mut w, 2, dodge);
+        if path.iter().take(2 + dodge + 6).any(|p| p.1) {
+            made.push(dodge);
+        }
+    }
+    println!("lands within six frames of an air dodge on frames {made:?}");
+    assert!(made.len() >= 4, "only {made:?}");
+    assert!(made.windows(2).all(|p| p[1] == p[0] + 1), "{made:?}");
+}
+
+#[test]
+fn some_ledges_cannot_be_grabbed() {
+    let drop = |ledge: bool, stick: f32, at: Vec3| {
+        let mut s = (*Arena::floating()).clone();
+        s.ledge = ledge;
+        s.platforms.iter_mut().for_each(|p| p.ledge = ledge);
+        let mut w = World::at(s.into(), T2);
+        let f = &mut w.fighters[0];
+        (f.pos, f.grounded, f.action) = (at, false, Action::Air);
+        (0..40).any(|_| {
+            w.step([toward(0.0, stick, 0), NONE]);
+            w.fighters[0].action == Action::Ledge
+        })
+    };
+    let radius = Arena::floating().radius;
+    let floor = Vec3::new(0.0, 0.0, radius + 0.7);
+    assert!(drop(true, 0.0, floor) && !drop(false, 0.0, floor));
+    // A platform is only grabbed by pushing toward it.
+    let p = Arena::floating().platforms[0];
+    let beside = p.at + Vec3::new(0.0, -0.8, p.radius + 0.6);
+    assert!(drop(true, -1.0, beside) && !drop(true, 0.0, beside) && !drop(false, -1.0, beside));
+}
+
+#[test]
+fn climbing_a_platform_puts_you_on_it() {
+    let mut w = World::new(T2);
+    let p = Arena::floating().platforms[1];
+    let f = &mut w.fighters[0];
+    (f.pos, f.grounded, f.action) = (p.at + Vec3::new(0.0, -1.0, p.radius + 0.6), false, Action::Air);
+    let up = (0..90).any(|_| {
+        w.step([toward(0.0, -0.8, 0), NONE]);
+        w.fighters[0].grounded
+    });
+    let f = &w.fighters[0];
+    assert!(up && f.pos.y == p.at.y, "{:?} at {}", f.action, f.pos);
+}
+
+/// Feet pulled up reach the floor later, and landing never moves the feet that touch it.
+#[test]
+fn nobody_sinks_into_the_floor_or_jumps_on_landing() {
+    for kind in [Kind::Third, Kind::Robot] {
+        for m in [None, Some(b::ATTACK), Some(b::ATTACK | b::DOWN)] {
+            let mut w = World::new([kind, Kind::Robot]);
+            let foot = |w: &World| {
+                let f = &w.fighters[0];
+                f.pos.y + f.body.now.feet[0].y.min(f.body.now.feet[1].y)
+            };
+            let mut before = foot(&w);
+            for i in 0..80 {
+                let btn = if i < 2 { b::JUMP } else { m.filter(|_| i == 12).unwrap_or(0) };
+                let was = w.fighters[0].grounded;
+                w.step([press(btn), NONE]);
+                let now = foot(&w);
+                if !was && w.fighters[0].grounded {
+                    assert!(now - before < 0.12, "{kind:?} {m:?}: feet went from {before} to {now}");
+                }
+                before = now;
+            }
+            assert!(w.fighters[0].grounded);
+        }
+    }
+}

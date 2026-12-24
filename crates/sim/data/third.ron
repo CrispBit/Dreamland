@@ -1,0 +1,202 @@
+#![enable(implicit_some)]
+// The main character. Every hitbox and hurtbox is a spherocylinder: a line from `a` to `b` with a radius.
+// `On(hand_r)` is the joint that bone starts from, `Near(head, (..))` is a point off it that turns and stretches with it.
+// Points are (right, up, forward) in metres.
+// See `src/data.rs` for each field.
+(
+    // The skeleton, as in the model: name, parent, where it starts.
+    bones: [
+        (root, None, (0, 0, 0)),
+        (pelvis, root, (0, 1.031, 0.004)),
+        (spine_01, pelvis, (0, 1.121, -0.029)),
+        (spine_02, spine_01, (0, 1.19, -0.019)),
+        (spine_03, spine_02, (0, 1.257, -0.028)),
+        (clavicle_l, spine_03, (-0.024, 1.546, 0.027)),
+        (upperarm_l, clavicle_l, (-0.216, 1.515, 0.019)),
+        (lowerarm_l, upperarm_l, (-0.398, 1.304, 0.02)),
+        (hand_l, lowerarm_l, (-0.542, 1.166, 0.227)),
+        (clavicle_r, spine_03, (0.024, 1.546, 0.027)),
+        (upperarm_r, clavicle_r, (0.216, 1.515, 0.019)),
+        (lowerarm_r, upperarm_r, (0.398, 1.304, 0.02)),
+        (hand_r, lowerarm_r, (0.542, 1.166, 0.227)),
+        (neck_01, spine_03, (0, 1.624, 0.012)),
+        (head, neck_01, (0, 1.728, 0.048)),
+        (thigh_l, pelvis, (-0.115, 1.024, -0.007)),
+        (calf_l, thigh_l, (-0.157, 0.545, 0.029)),
+        (foot_l, calf_l, (-0.211, 0.078, 0.011)),
+        (thigh_r, pelvis, (0.115, 1.024, -0.007)),
+        (calf_r, thigh_r, (0.157, 0.545, 0.029)),
+        (foot_r, calf_r, (0.211, 0.078, 0.011)),
+    ],
+    // Where it can be hit. These stretch along with their bones.
+    hurt: [
+        // Head, chest, hips, then each limb.
+        (a: Near(head, (0, 0.04, 0.02)), b: Near(head, (0, 0.1, 0.03)), radius: 0.12),
+        (a: On(spine_02), b: Near(spine_03, (0, 0.2, 0)), radius: 0.19, scale: (1.15, 1, 0.8)),
+        (a: Near(pelvis, (-0.06, 0, 0)), b: Near(pelvis, (0.06, 0, 0)), radius: 0.15),
+        (a: On(upperarm_l), b: On(lowerarm_l), radius: 0.075),
+        (a: On(lowerarm_l), b: Near(hand_l, (-0.03, -0.05, 0.05)), radius: 0.06),
+        (a: On(upperarm_r), b: On(lowerarm_r), radius: 0.075),
+        (a: On(lowerarm_r), b: Near(hand_r, (0.03, -0.05, 0.05)), radius: 0.06),
+        (a: On(thigh_l), b: On(calf_l), radius: 0.1),
+        (a: On(calf_l), b: On(foot_l), radius: 0.08),
+        (a: On(thigh_r), b: On(calf_r), radius: 0.1),
+        (a: On(calf_r), b: On(foot_r), radius: 0.08),
+    ],
+    moves: {
+        Jab1: (
+            total: 16, iasa: 15,
+            hits: [
+                (frames: (3, 4), a: On(lowerarm_l), b: On(hand_l), radius: 0.28, damage: 3, angle: 72, base: 8, growth: 40),
+            ],
+        ),
+        Jab2: (
+            total: 17, iasa: 16, push: (2, 0.5, 0),
+            hits: [
+                (frames: (3, 5), a: On(lowerarm_r), b: On(hand_r), radius: 0.28, damage: 3, angle: 72, base: 10, growth: 40),
+            ],
+        ),
+        Jab3: (
+            total: 30, iasa: 27, push: (4, 0.9, 0), energy: 1,
+            hits: [
+                (frames: (5, 8), a: On(hand_l), b: On(hand_r), radius: 0.42, damage: 6, angle: 42, base: 38, growth: 80, electric: true),
+            ],
+        ),
+        DashAttack: (
+            total: 34, iasa: 28, push: (3, 2.0, 0),
+            hits: [
+                (frames: (6, 9), a: On(spine_02), b: On(hand_r), radius: 0.42, damage: 9, angle: 76, base: 60, growth: 50),
+                (frames: (10, 16), a: On(spine_02), b: On(hand_r), radius: 0.34, damage: 6, angle: 80, base: 46, growth: 46),
+            ],
+        ),
+        ForwardTilt: (
+            total: 28, iasa: 26,
+            hits: [
+                (frames: (6, 9), a: On(calf_r), b: On(foot_r), radius: 0.33, damage: 9, angle: 38, base: 22, growth: 95),
+            ],
+        ),
+        UpTilt: (
+            total: 26, iasa: 22, push: (2, 0.9, 0),
+            hits: [
+                (frames: (5, 11), a: On(thigh_r), b: On(foot_r), radius: 0.45, damage: 8, angle: 95, base: 30, growth: 108),
+            ],
+        ),
+        DownTilt: (
+            total: 26, iasa: 22,
+            hits: [
+                (frames: (6, 8), a: On(calf_r), b: On(foot_r), radius: 0.33, damage: 8, angle: 78, base: 36, growth: 90),
+            ],
+        ),
+        SpinKick: (
+            total: 34, iasa: 31, push: (4, 0.8, 0),
+            hits: [
+                (frames: (6, 11), a: On(calf_r), b: On(foot_r), radius: 0.44, damage: 11, angle: 48, base: 42, growth: 82),
+            ],
+        ),
+        ForwardSmash: (
+            total: 46, iasa: 42, charge_at: 8, push: (12, 1.3, 0), energy: 4,
+            hits: [
+                (frames: (14, 18), a: On(lowerarm_r), b: On(hand_r), radius: 0.32, damage: 16, angle: 38, base: 28, growth: 102, electric: true),
+                (frames: (14, 18), a: On(upperarm_r), b: On(lowerarm_r), radius: 0.32, damage: 14, angle: 38, base: 24, growth: 98),
+            ],
+        ),
+        UpSmash: (
+            total: 42, iasa: 38, charge_at: 5,
+            hits: [
+                (frames: (8, 11), a: On(lowerarm_r), b: On(hand_r), radius: 0.42, damage: 15, angle: 82, base: 32, growth: 104),
+                (frames: (12, 16), a: On(lowerarm_r), b: On(hand_r), radius: 0.42, damage: 13, angle: 88, base: 28, growth: 98),
+            ],
+        ),
+        DownSmash: (
+            total: 44, iasa: 40, charge_at: 4,
+            hits: [
+                (frames: (7, 9), a: On(calf_r), b: On(foot_r), radius: 0.38, damage: 13, angle: 28, base: 30, growth: 88),
+                (frames: (13, 15), a: On(calf_r), b: On(foot_r), radius: 0.38, damage: 12, angle: 28, base: 30, growth: 86),
+            ],
+        ),
+        Nair: (
+            total: 38, iasa: 34, landing_lag: 14, auto_cancel: (3, 30),
+            hits: [
+                (frames: (4, 8), a: On(calf_l), b: On(foot_l), radius: 0.42, damage: 11, angle: 58, base: 26, growth: 78),
+                (frames: (9, 24), a: On(calf_l), b: On(foot_l), radius: 0.34, damage: 7, angle: 66, base: 22, growth: 72),
+            ],
+        ),
+        Fair: (
+            total: 38, iasa: 34, landing_lag: 18, auto_cancel: (5, 31), energy: 2,
+            hits: [
+                (frames: (8, 11), a: On(hand_l), b: On(hand_r), radius: 0.42, damage: 13, angle: 40, base: 28, growth: 94, electric: true),
+            ],
+        ),
+        Bair: (
+            total: 36, iasa: 32, landing_lag: 17, auto_cancel: (4, 27),
+            hits: [
+                (frames: (6, 9), a: On(calf_l), b: On(foot_l), radius: 0.38, damage: 14, angle: 142, base: 26, growth: 98),
+                (frames: (10, 16), a: On(calf_l), b: On(foot_l), radius: 0.32, damage: 9, angle: 142, base: 18, growth: 92),
+            ],
+        ),
+        Uair: (
+            total: 34, iasa: 30, landing_lag: 15, auto_cancel: (3, 26),
+            hits: [
+                (frames: (5, 10), a: On(foot_l), b: On(foot_r), radius: 0.45, damage: 11, angle: 84, base: 26, growth: 96),
+            ],
+        ),
+        Dair: (
+            total: 44, iasa: 40, landing_lag: 22, auto_cancel: (5, 36), energy: 2,
+            hits: [
+                (frames: (12, 15), a: On(foot_l), b: On(foot_r), radius: 0.42, damage: 14, angle: -78, base: 22, growth: 92, electric: true),
+                (frames: (16, 22), a: On(foot_l), b: On(foot_r), radius: 0.35, damage: 9, angle: 65, base: 18, growth: 80),
+            ],
+        ),
+        Bolt: (
+            total: 36, iasa: 33, landing_lag: 4, energy: 7,
+        ),
+        Rush: (
+            total: 40, iasa: 38, landing_lag: 18, energy: 12,
+            hits: [
+                (frames: (10, 19), a: On(pelvis), b: On(head), radius: 0.5, damage: 10, angle: 62, base: 48, growth: 72, electric: true),
+            ],
+        ),
+        Rise: (
+            total: 44, iasa: 44, landing_lag: 16, energy: 14,
+            // Picks the target up, carries it along, and bursts at the top.
+            hits: [
+                (frames: (4, 8), a: On(pelvis), b: On(hand_r), radius: 0.62, damage: 4, angle: 88, base: 146, growth: 0, electric: true),
+                (frames: (12, 14), a: On(foot_l), b: On(hand_r), radius: 0.62, damage: 2, angle: 88, base: 134, growth: 0, group: 1, electric: true),
+                (frames: (18, 22), a: On(foot_l), b: On(hand_r), radius: 0.8, damage: 8, angle: 72, base: 58, growth: 78, group: 2, electric: true),
+            ],
+        ),
+        Discharge: (
+            total: 50, iasa: 46, landing_lag: 18,
+        ),
+
+        // Out of flight.
+        SkySpin: (
+            total: 34, iasa: 30, landing_lag: 10, energy: 4,
+            hits: [
+                (frames: (4, 6), a: On(hand_l), b: On(hand_r), radius: 0.55, damage: 3, angle: 88, base: 24, growth: 0, electric: true),
+                (frames: (10, 12), a: On(hand_l), b: On(hand_r), radius: 0.55, damage: 3, angle: 88, base: 24, growth: 0, group: 1, electric: true),
+                (frames: (16, 19), a: On(hand_l), b: On(hand_r), radius: 0.58, damage: 6, angle: 58, base: 34, growth: 82, group: 2, electric: true),
+            ],
+        ),
+        SkyLance: (
+            total: 32, iasa: 27, landing_lag: 12, energy: 5,
+            hits: [
+                (frames: (7, 11), a: On(pelvis), b: On(hand_r), radius: 0.4, damage: 11, angle: 48, base: 30, growth: 84, electric: true),
+                (frames: (12, 17), a: On(pelvis), b: On(hand_r), radius: 0.36, damage: 7, angle: 58, base: 24, growth: 72, electric: true),
+            ],
+        ),
+        SkyArc: (
+            total: 32, iasa: 27, landing_lag: 12, energy: 4,
+            hits: [
+                (frames: (5, 13), a: On(foot_l), b: On(foot_r), radius: 0.48, damage: 10, angle: 84, base: 32, growth: 86, electric: true),
+            ],
+        ),
+        SkyDrop: (
+            total: 46, iasa: 42, landing_lag: 18, energy: 6,
+            hits: [
+                (frames: (10, 15), a: On(calf_r), b: On(foot_r), radius: 0.46, damage: 13, angle: -72, base: 26, growth: 86, electric: true),
+                (frames: (16, 34), a: On(calf_r), b: On(foot_r), radius: 0.42, damage: 10, angle: 72, base: 34, growth: 70, electric: true),
+            ],
+        ),
+    },
+)

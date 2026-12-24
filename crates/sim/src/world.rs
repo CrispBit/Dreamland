@@ -1,0 +1,524 @@
+//! The match: two fighters, their projectiles, and everything that happens between them.
+
+use crate::data::*;
+use crate::fighter::{Action, Cue, Fighter, START_ENERGY, flat};
+use crate::pose::Manner;
+use crate::stage::Arena;
+use crate::{Input, button as b, stage};
+use glam::{Vec2, Vec3};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Projectile {
+    pub owner: usize,
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub life: u16,
+}
+
+impl Projectile {
+    /// Its front and its back.
+    pub fn ends(&self) -> [Vec3; 2] {
+        [self.pos, self.pos - self.vel.normalize_or_zero() * BOLT_LENGTH]
+    }
+}
+
+pub const BOLT_RADIUS: f32 = 0.22;
+pub const BOLT_LENGTH: f32 = 0.4;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Event {
+    Fighter {
+        who: usize,
+        cue: Cue,
+    },
+    Hit {
+        by: usize,
+        who: usize,
+        at: Vec3,
+        damage: f32,
+        knock: f32,
+        /// Which way it launches.
+        away: Vec3,
+        /// Frames both fighters freeze for.
+        lag: u16,
+        electric: bool,
+    },
+    Block {
+        who: usize,
+        at: Vec3,
+        perfect: bool,
+    },
+    ShieldBreak {
+        who: usize,
+    },
+    Grab {
+        by: usize,
+        who: usize,
+    },
+    Ko {
+        who: usize,
+        at: Vec3,
+    },
+    Fizzle {
+        at: Vec3,
+    },
+    Over {
+        winner: usize,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct World {
+    pub time: u32,
+    pub fighters: [Fighter; 2],
+    pub bolts: Vec<Projectile>,
+    pub winner: Option<usize>,
+    /// What happened on the last frame. Not part of the state that matters.
+    pub events: Vec<Event>,
+}
+
+/// The first place a capsule touches a fighter on its way from the last frame to this one.
+fn touches(was: [Vec3; 2], now: [Vec3; 2], radius: f32, f: &Fighter) -> Option<Vec3> {
+    f.body
+        .hurtboxes(f.kind, f.pos)
+        .filter_map(|h| h.swept(was, now, radius))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, p)| p)
+}
+
+/// A hitbox that is out, in the world.
+#[derive(Clone, Copy, Debug)]
+pub struct Live {
+    pub hit: Hit,
+    pub was: [Vec3; 2],
+    pub now: [Vec3; 2],
+}
+
+/// Both fighters freeze when a hit lands, longer the harder it is and half as long again when it
+/// is electric, as in Melee.
+fn hitlag(damage: f32, electric: bool) -> u16 {
+    ((damage / 3.0 + 3.0) * if electric { 1.5 } else { 1.0 }).min(20.0) as u16
+}
+
+/// In the yard there is nowhere to fall, so enough damage ends it, once the last hit has played out.
+fn broken(f: &Fighter) -> bool {
+    f.arena.walled && f.percent >= f.stats().breaks_at && f.hitlag == 0 && !matches!(f.action, Action::Hurt { .. } | Action::Held)
+}
+
+impl World {
+    pub fn new(kinds: [Kind; 2]) -> Self {
+        Self::at(Arena::floating(), kinds)
+    }
+
+    pub fn at(arena: Arena, kinds: [Kind; 2]) -> Self {
+        let mut w = Self {
+            time: 0,
+            fighters: [
+                Fighter::new(kinds[0], Vec3::new(0.0, 0.0, stage::START), Vec2::new(0.0, -1.0)),
+                Fighter::new(kinds[1], Vec3::new(0.0, 0.0, -stage::START), Vec2::new(0.0, 1.0)),
+            ],
+            bolts: vec![],
+            winner: None,
+            events: vec![],
+        };
+        for f in &mut w.fighters {
+            f.arena = arena.clone();
+            if arena.walled {
+                f.stocks = 1;
+            }
+            if f.kind == Kind::Flyer {
+                f.pos.y = 2.0;
+                f.prev = f.pos;
+                f.grounded = false;
+                f.action = Action::Fly;
+            }
+        }
+        w
+    }
+
+    pub fn step(&mut self, inputs: [Input; 2]) {
+        self.events.clear();
+        self.time += 1;
+        for (f, input) in self.fighters.iter_mut().zip(inputs) {
+            f.read(input);
+        }
+        for i in 0..2 {
+            let o = &self.fighters[1 - i];
+            let target = (o.alive() && o.action != Action::Out).then_some(o.pos);
+            let f = &mut self.fighters[i];
+            if f.hitlag > 0 {
+                f.hitlag -= 1;
+                f.prev = f.pos;
+                f.wriggle();
+                if f.hitlag == 0 {
+                    f.influence();
+                }
+            } else {
+                f.step(target);
+            }
+        }
+        self.holds();
+        self.push_apart();
+        for f in &mut self.fighters {
+            f.pose(Manner::Ready);
+        }
+        self.attacks();
+        self.grabs();
+        self.cues();
+        self.move_bolts();
+        self.knockouts();
+    }
+
+    /// Fighters are solid to each other on the ground.
+    fn push_apart(&mut self) {
+        let [a, c] = &mut self.fighters;
+        let solid = |f: &Fighter| {
+            !matches!(
+                f.action,
+                Action::Roll { .. }
+                    | Action::Held
+                    | Action::Holding { .. }
+                    | Action::Throwing { .. }
+                    | Action::Out
+                    | Action::Respawn
+                    | Action::Ledge
+                    | Action::Climb { .. }
+            ) && f.hitlag == 0
+        };
+        if !solid(a) || !solid(c) || !a.grounded || !c.grounded || (a.pos.y - c.pos.y).abs() > 1.0 {
+            return;
+        }
+        let d = flat(c.pos - a.pos);
+        let gap = a.stats().radius + c.stats().radius - d.length();
+        if gap > 0.0 {
+            let dir = d.normalize_or(a.facing) * (gap * 0.5).min(0.08);
+            for (f, s) in [(a, -1.0), (c, 1.0)] {
+                let p = f.pos + Vec3::new(dir.x, 0.0, dir.y) * s;
+                if f.arena.supported(p) {
+                    f.pos = p;
+                }
+            }
+        }
+    }
+
+    /// The hitboxes a fighter has out.
+    pub fn live_hits(f: &Fighter) -> impl Iterator<Item = Live> + '_ {
+        f.move_data().into_iter().flat_map(move |(_, d)| {
+            d.hits
+                .iter()
+                .filter(move |h| h.live(f.frame) && f.hit_groups & (1 << h.group) == 0)
+                .map(move |h| {
+                    let now = f.body.reach(h.a, h.b, h.reach, f.pos, false);
+                    // A hitbox that has only just come out was nowhere before.
+                    let was = if h.live(f.frame - 1) {
+                        f.body.reach(h.a, h.b, h.reach, f.prev, true)
+                    } else {
+                        now
+                    };
+                    Live { hit: *h, was, now }
+                })
+        })
+    }
+
+    fn attacks(&mut self) {
+        // Work out both sides before applying either, so trades are fair.
+        let mut landed: [Option<(Hit, Vec3, bool)>; 2] = [None, None];
+        for (i, landed) in landed.iter_mut().enumerate() {
+            let (f, o) = (&self.fighters[i], &self.fighters[1 - i]);
+            if f.hitlag > 0 || o.intangible() || !o.alive() {
+                continue;
+            }
+            *landed = Self::live_hits(f).find_map(|l| {
+                let at = touches(l.was, l.now, l.hit.radius, o)?;
+                let behind = flat(l.now[1] - f.pos).dot(f.facing) < -0.2;
+                Some((l.hit, at, behind))
+            });
+        }
+        for (i, landed) in landed.into_iter().enumerate() {
+            let Some((h, point, behind)) = landed else { continue };
+            let f = &mut self.fighters[i];
+            f.hit_groups |= 1 << h.group;
+            let boost = 1.0 + f.charge as f32 / 60.0 * 0.37;
+            let mut away = flat(self.fighters[1 - i].pos - self.fighters[i].pos).normalize_or(self.fighters[i].facing);
+            // Mostly the way the attacker faces, bent a little by where the target stands.
+            let face = self.fighters[i].facing;
+            let along = if behind { -face } else { face };
+            away = (along * 0.65 + away * 0.35).normalize_or(along);
+            // The rise takes its target along, whichever way it is steered.
+            let steer = self.fighters[i].input.stick() * crate::fighter::RISE_STEER;
+            let rising = matches!(self.fighters[i].action, Action::Attack { m: Move::Rise, .. }) && h.growth == 0.0;
+            let (angle, away) = if rising && steer.length() > 0.1 {
+                (libm::atan2f(1.0, steer.length()).to_degrees(), steer.normalize())
+            } else if h.angle > 90.0 && behind {
+                (180.0 - h.angle, away)
+            } else {
+                (h.angle, away)
+            };
+            self.strike(i, 1 - i, h.damage * boost, angle, h.base, h.growth, away, point, h.electric);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn strike(&mut self, by: usize, who: usize, damage: f32, angle: f32, base: f32, growth: f32, away: Vec2, at: Vec3, electric: bool) {
+        let lag = hitlag(damage, electric);
+        let o = &mut self.fighters[who];
+        if o.shielding() {
+            let perfect = o.perfect_shield();
+            if !perfect {
+                o.shield -= damage;
+                o.set(Action::ShieldStun {
+                    frames: ((damage + 4.45) / 2.235) as u16,
+                });
+                let push = away * (damage * 0.055 + 0.25) * U;
+                o.vel = Vec3::new(push.x, 0.0, push.y);
+            }
+            o.hitlag = lag;
+            let broke = o.shield <= 0.0;
+            if broke {
+                o.break_shield();
+            }
+            let f = &mut self.fighters[by];
+            f.hitlag = f.hitlag.max(lag);
+            f.add_energy(if electric { 0.0 } else { damage * 0.3 });
+            self.events.push(Event::Block { who, at, perfect });
+            if broke {
+                self.events.push(Event::ShieldBreak { who });
+            }
+            return;
+        }
+        // Whoever was in a hold comes out of it.
+        let was = o.action;
+        o.hurt(damage, angle, base, growth, away);
+        // Being hit wears him down but never knocks him out: only his own specials do.
+        o.add_energy(-(damage * 0.35).min((o.energy - 1.0).max(0.0)));
+        o.hitlag = lag;
+        let knock = o.knock.length() / (0.03 * U);
+        let launch = o.knock.normalize_or_zero();
+        let f = &mut self.fighters[by];
+        if matches!(was, Action::Holding { .. } | Action::Throwing { .. }) && f.action == Action::Held {
+            f.set(Action::Idle);
+        }
+        f.hitlag = f.hitlag.max(lag);
+        // Fists and feet take energy. Electricity only spends it.
+        f.add_energy(if electric { 0.0 } else { damage * 1.3 });
+        f.damage_dealt += damage;
+        self.events.push(Event::Hit {
+            by,
+            who,
+            at,
+            damage,
+            knock,
+            away: launch,
+            lag,
+            electric,
+        });
+    }
+
+    fn grab(f: &Fighter, before: bool) -> [Vec3; 2] {
+        let pos = if before { f.prev } else { f.pos };
+        f.body.reach(GRAB[0], GRAB[1], GRAB_REACH, pos, before)
+    }
+
+    /// The two ends of a grab that is out.
+    pub fn live_grab(f: &Fighter) -> Option<[Vec3; 2]> {
+        let live = f.action == Action::Grab && (GRAB_LIVE.0..=GRAB_LIVE.1).contains(&f.frame) && f.hitlag == 0;
+        live.then(|| Self::grab(f, false))
+    }
+
+    fn grabs(&mut self) {
+        let caught = [0, 1].map(|i| {
+            let (f, o) = (&self.fighters[i], &self.fighters[1 - i]);
+            let Some(now) = Self::live_grab(f) else { return false };
+            let was = if f.frame > GRAB_LIVE.0 { Self::grab(f, true) } else { now };
+            let free = !o.intangible()
+                && o.alive()
+                && o.grounded
+                && !matches!(o.action, Action::Held | Action::Hurt { .. } | Action::Down | Action::Holding { .. });
+            free && touches(was, now, GRAB_RADIUS, o).is_some()
+        });
+        // Two at once: their hands meet, and neither has hold of the other.
+        let Some(i) = [0, 1].into_iter().find(|i| caught[*i] && !caught[1 - *i]) else {
+            return;
+        };
+        let o = &mut self.fighters[1 - i];
+        if matches!(o.action, Action::Blackout { .. }) {
+            // Cut short, so it must not start over when they are let go.
+            o.energy = START_ENERGY;
+        }
+        o.set(Action::Held);
+        o.mash = 0;
+        let frames = 80 + (o.percent * 0.9) as u16;
+        self.fighters[i].set(Action::Holding { frames });
+        self.events.push(Event::Grab { by: i, who: 1 - i });
+    }
+
+    fn holds(&mut self) {
+        for i in 0..2 {
+            let j = 1 - i;
+            match self.fighters[i].action {
+                Action::Holding { frames } if self.fighters[j].action == Action::Held => {
+                    self.place_held(i);
+                    let f = &self.fighters[i];
+                    let (s, c) = (f.input.stick(), f.input.cstick());
+                    let along = if s.length() > 0.5 { s.normalize().dot(f.facing) } else { 0.0 };
+                    let jump = f.input.held(b::JUMP) && !f.last.held(b::JUMP);
+                    let down = f.input.held(b::DOWN) && !f.last.held(b::DOWN);
+                    let throw = if c.y > 0.6 || jump {
+                        Some(Throw::Up)
+                    } else if c.y < -0.6 || down {
+                        Some(Throw::Down)
+                    } else if along < -0.4 {
+                        Some(Throw::Back)
+                    } else if s.length() > 0.5 {
+                        Some(Throw::Forward)
+                    } else {
+                        None
+                    };
+                    if let Some(t) = throw.filter(|_| f.frame > 4) {
+                        self.fighters[i].set(Action::Throwing { t });
+                    } else if f.frame + self.fighters[j].mash * 7 >= frames {
+                        for k in [i, j] {
+                            self.fighters[k].set(Action::Land { lag: 14 });
+                            let back = self.fighters[k].facing * -0.9 * U;
+                            self.fighters[k].vel = Vec3::new(back.x, 0.0, back.y);
+                        }
+                    }
+                }
+                Action::Throwing { t } if self.fighters[j].action == Action::Held => {
+                    self.place_held(i);
+                    if self.fighters[i].frame >= THROW_RELEASE {
+                        let (damage, angle, base, growth) = t.hit();
+                        let away = self.fighters[i].facing;
+                        let at = self.fighters[j].centre();
+                        self.fighters[j].grounded = false;
+                        self.strike(i, j, damage, angle, base, growth, away, at, false);
+                    }
+                }
+                // The holder was knocked away.
+                _ if self.fighters[j].action == Action::Held
+                    && !matches!(self.fighters[i].action, Action::Holding { .. } | Action::Throwing { .. }) =>
+                {
+                    self.fighters[j].set(Action::Idle);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn place_held(&mut self, by: usize) {
+        let f = &self.fighters[by];
+        let p = f.local(Vec3::new(0.0, 0.0, 0.95), f.pos);
+        let face = -f.facing;
+        let o = &mut self.fighters[1 - by];
+        o.pos = p;
+        o.prev = p;
+        o.facing = face;
+    }
+
+    fn cues(&mut self) {
+        for i in 0..2 {
+            for cue in std::mem::take(&mut self.fighters[i].events) {
+                self.events.push(Event::Fighter { who: i, cue });
+                match cue {
+                    Cue::WornOut => self.events.push(Event::ShieldBreak { who: i }),
+                    Cue::Fire => {
+                        let f = &self.fighters[i];
+                        let from = f.local(Vec3::new(0.0, 1.3, 0.8), f.pos);
+                        let mut dir = Vec3::new(f.facing.x, 0.0, f.facing.y);
+                        let o = &self.fighters[1 - i];
+                        let to = o.centre() - from;
+                        if o.alive() && flat(to).normalize_or_zero().dot(f.facing) > 0.85 {
+                            dir = to.normalize_or(dir);
+                        }
+                        self.bolts.push(Projectile {
+                            owner: i,
+                            pos: from,
+                            vel: dir * 3.0 * U,
+                            life: 70,
+                        });
+                    }
+                    Cue::Discharge(spent) => {
+                        let radius = 1.1 + spent * 0.03;
+                        let (at, o) = (self.fighters[i].centre(), &self.fighters[1 - i]);
+                        if o.alive() && !o.intangible() && touches([at; 2], [at; 2], radius, o).is_some() {
+                            let away = flat(o.pos - at).normalize_or(self.fighters[i].facing);
+                            let point = at.lerp(o.centre(), 0.6);
+                            self.strike(i, 1 - i, 5.0 + spent * 0.2, 48.0, 40.0, 60.0 + spent * 0.4, away, point, true);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn move_bolts(&mut self) {
+        let mut hits = vec![];
+        for p in &mut self.bolts {
+            let was = p.ends();
+            p.pos += p.vel;
+            p.life = p.life.saturating_sub(1);
+            let o = &self.fighters[1 - p.owner];
+            let struck = (o.alive() && !o.intangible()).then(|| touches(was, p.ends(), BOLT_RADIUS, o));
+            if let Some(at) = struck.flatten() {
+                p.life = 0;
+                hits.push((p.owner, at, flat(p.vel).normalize_or(Vec2::X)));
+            } else if p.pos.y < 0.0 && o.arena.over_main(p.pos) {
+                p.life = 0;
+            }
+            if p.life == 0 {
+                self.events.push(Event::Fizzle { at: p.pos });
+            }
+        }
+        self.bolts.retain(|p| p.life > 0);
+        for (by, at, away) in hits {
+            let lag = self.fighters[by].hitlag;
+            self.strike(by, 1 - by, 6.0, 40.0, 14.0, 45.0, away, at, true);
+            self.fighters[by].hitlag = lag; // the shooter is far away, no freeze
+        }
+    }
+
+    fn knockouts(&mut self) {
+        let gone = |f: &Fighter| !matches!(f.action, Action::Out | Action::Respawn) && (f.arena.out_of_bounds(f.pos) || broken(f));
+        let lost = [0, 1].map(|i| gone(&self.fighters[i]));
+        // Both on their last, on the same frame: they go again.
+        if lost == [true; 2] && self.fighters.iter().all(|f| f.stocks == 1) {
+            self.fighters.iter_mut().for_each(|f| f.stocks += 1);
+        }
+        for (i, lost) in lost.into_iter().enumerate() {
+            let f = &mut self.fighters[i];
+            if !lost {
+                continue;
+            }
+            let at = f.pos;
+            f.stocks -= 1;
+            f.percent = 0.0;
+            f.energy = START_ENERGY;
+            f.lift = 100.0;
+            f.spent = false;
+            f.shield = crate::fighter::SHIELD_MAX;
+            f.vel = Vec3::ZERO;
+            f.knock = Vec3::ZERO;
+            f.hitlag = 0;
+            f.grounded = false;
+            f.air_jumps = f.stats().air_jumps;
+            f.fast_fall = false;
+            f.pos = Vec3::new(0.0, f.arena.entry(), if i == 0 { 2.5 } else { -2.5 });
+            f.prev = f.pos;
+            f.facing = Vec2::new(0.0, if i == 0 { -1.0 } else { 1.0 });
+            let out = f.stocks == 0;
+            f.set(if out { Action::Out } else { Action::Respawn });
+            self.events.push(Event::Ko { who: i, at });
+            if out && self.winner.is_none() {
+                self.winner = Some(1 - i);
+                self.events.push(Event::Over { winner: 1 - i });
+            }
+        }
+    }
+
+    pub fn finite(&self) -> bool {
+        self.fighters
+            .iter()
+            .all(|f| f.pos.is_finite() && f.vel.is_finite() && f.knock.is_finite() && f.facing.is_finite())
+    }
+}

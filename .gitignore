@@ -1,0 +1,5 @@
+/.cache/
+/target/
+__pycache__/
+*.blend1
+/result

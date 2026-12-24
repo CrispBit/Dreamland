@@ -1,0 +1,11 @@
+# Made by tools/level/library.py: the shelves of the asset browser.
+VERSION 1
+
+650d2244-0541-58bb-9180-7ea89350ab51:Doors:Doors
+a4ec170c-136e-5fc0-98d0-96983536195d:Laboratory:Laboratory
+156c1ac8-3c76-522e-ad61-ffd2f2533ff8:Lamps:Lamps
+fc72ab63-4a1f-53f4-80f2-6e040f78254f:Plants:Plants
+87e261d9-d581-5796-bc49-2742c2745f54:Rocks and rubble:Rocks-and-rubble
+8e392def-fb94-5b18-ab34-45ad390927a2:Surfaces:Surfaces
+9f0743e1-5981-5f2a-93ca-be7f5a20643f:Things:Things
+ff1d4875-7a6a-5993-b13a-f8ce39079514:Walls:Walls

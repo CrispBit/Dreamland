@@ -1,0 +1,1527 @@
+//! One fighter: movement, actions and the energy meter. Everything between two fighters
+//! (hits, grabs, projectiles) is in `world.rs`.
+
+use crate::body::Body;
+use crate::data::*;
+use crate::ecb::Ecb;
+use crate::num::Trig;
+use crate::pose::Manner;
+use crate::stage::{Arena, Disc};
+use crate::{Input, button as b};
+use glam::{Quat, Vec2, Vec3};
+
+pub const MAX_ENERGY: f32 = 100.0;
+pub const START_ENERGY: f32 = 50.0;
+/// Below this, energy comes back slowly on the ground.
+const LOW_ENERGY: f32 = 22.0;
+pub const SHIELD_MAX: f32 = 60.0;
+pub const STOCKS: u8 = 3;
+const BLACKOUT_FRAMES: u16 = 150;
+const L_CANCEL_WINDOW: u16 = 7;
+const TECH_WINDOW: u16 = 20;
+const BUFFER: u16 = 4;
+/// Energy at which the third drops out of flight.
+const LEAST_FLIGHT: f32 = 4.0;
+/// Frames the third stays level in flight after jump is let go.
+const HOVER: u16 = 50;
+/// How far the stick bends the third's rise: sideways for each metre up.
+pub const RISE_STEER: f32 = 0.75;
+/// Speed lost in the air each frame with the stick let go, or beyond top speed.
+const AIR_FRICTION: f32 = 0.02 * U;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    Idle,
+    /// Down held on the ground. Hits taken here launch a third less.
+    Crouch,
+    Walk,
+    Dash,
+    Run,
+    /// Turning around at a run, toward `to`.
+    RunTurn {
+        to: Vec2,
+    },
+    Skid,
+    JumpSquat {
+        short: bool,
+    },
+    Air,
+    Fly,
+    AirDodge {
+        dir: Vec3,
+    },
+    /// Falling after a recovery move, unable to act.
+    Helpless,
+    Land {
+        lag: u16,
+    },
+    Attack {
+        m: Move,
+        air: bool,
+    },
+    Shield,
+    ShieldStun {
+        frames: u16,
+    },
+    /// Shield broken: open to anything.
+    Dizzy,
+    SpotDodge,
+    Roll {
+        dir: Vec2,
+    },
+    Grab,
+    Holding {
+        frames: u16,
+    },
+    Held,
+    Throwing {
+        t: Throw,
+    },
+    Hurt {
+        frames: u16,
+        tumble: bool,
+    },
+    Down,
+    GetUp {
+        dir: Vec2,
+    },
+    Ledge,
+    Climb {
+        from: Vec3,
+        to: Vec3,
+    },
+    /// Energy ran out, or there was too much of it.
+    Blackout {
+        over: bool,
+    },
+    Respawn,
+    Out,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fighter {
+    pub kind: Kind,
+    pub arena: Arena,
+    pub pos: Vec3,
+    pub prev: Vec3,
+    pub vel: Vec3,
+    /// Its pose, its bones, and so the shape that can hit and be hit.
+    pub body: Body,
+    /// Knockback is kept apart from the fighter's own movement and decays by itself, as in Melee.
+    pub knock: Vec3,
+    /// Unit vector on the ground plane (x, z).
+    pub facing: Vec2,
+    pub action: Action,
+    pub frame: u16,
+    pub grounded: bool,
+    pub percent: f32,
+    /// Always at its start value for fighters without an energy meter.
+    pub energy: f32,
+    /// How rested the flyer's leaves are, up to 100.
+    pub lift: f32,
+    /// They gave out, and it is on foot until they are rested.
+    pub spent: bool,
+    /// Frames of hovering since jump was let go.
+    hover: u16,
+    pub shield: f32,
+    pub stocks: u8,
+    pub air_jumps: u8,
+    pub hitlag: u16,
+    pub invuln: u16,
+    pub fast_fall: bool,
+    /// Turning over in a second jump: 1 forward, -1 backward, 0 not at all.
+    pub flip: i8,
+    pub charge: u16,
+    /// Which hit groups of the current move already connected.
+    pub hit_groups: u8,
+    pub combo: bool,
+    /// Total damage dealt this match, for scoring and training rewards.
+    pub damage_dealt: f32,
+    pub input: Input,
+    pub last: Input,
+    since: [u16; 6],
+    jump_held: u16,
+    air_time: u16,
+    drop_through: u16,
+    ledge_cooldown: u16,
+    /// What it is hanging from, or last hung from.
+    pub perch: Disc,
+    /// What it meets the stage with.
+    pub ecb: Ecb,
+    pub mash: u16,
+    pub events: Vec<Cue>,
+}
+
+/// Things worth a sound or an effect that involve one fighter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cue {
+    Jump,
+    AirJump,
+    Land,
+    Dash,
+    FastFall,
+    FlyStart,
+    Dodge,
+    LCancel,
+    Swing(Move),
+    Fire,
+    Discharge(f32),
+    Tech,
+    Blackout {
+        over: bool,
+    },
+    /// The flyer's leaves gave out, or are ready again.
+    Spent,
+    Rested,
+    /// A shield held up until it broke by itself.
+    WornOut,
+}
+
+fn bit(i: usize) -> u8 {
+    1 << i
+}
+
+fn approach(v: f32, target: f32, step: f32) -> f32 {
+    if v < target {
+        (v + step).min(target)
+    } else {
+        (v - step).max(target)
+    }
+}
+
+fn approach2(v: Vec2, target: Vec2, step: f32) -> Vec2 {
+    let d = target - v;
+    if d.length() <= step { target } else { v + d.normalize() * step }
+}
+
+impl Fighter {
+    pub fn new(kind: Kind, pos: Vec3, facing: Vec2) -> Self {
+        Self {
+            kind,
+            arena: Arena::floating(),
+            pos,
+            prev: pos,
+            body: Body::new(kind, facing),
+            vel: Vec3::ZERO,
+            knock: Vec3::ZERO,
+            facing,
+            action: Action::Idle,
+            frame: 0,
+            grounded: true,
+            percent: 0.0,
+            energy: START_ENERGY,
+            lift: 100.0,
+            spent: false,
+            hover: 0,
+            shield: SHIELD_MAX,
+            stocks: STOCKS,
+            air_jumps: kind.stats().air_jumps,
+            hitlag: 0,
+            invuln: 0,
+            fast_fall: false,
+            flip: 0,
+            charge: 0,
+            hit_groups: 0,
+            combo: false,
+            damage_dealt: 0.0,
+            input: Input::default(),
+            last: Input::default(),
+            since: [999; 6],
+            jump_held: 0,
+            air_time: 0,
+            drop_through: 0,
+            ledge_cooldown: 0,
+            perch: Arena::floating().floor_disc(),
+            ecb: Ecb::standing(kind),
+            mash: 0,
+            events: vec![],
+        }
+    }
+
+    pub fn stats(&self) -> &'static Stats {
+        self.kind.stats()
+    }
+
+    pub fn uses_energy(&self) -> bool {
+        self.kind == Kind::Third
+    }
+
+    /// The flyer, with leaves that still carry it.
+    pub fn aloft(&self) -> bool {
+        self.kind == Kind::Flyer && !self.spent
+    }
+
+    /// Time in the air wears the leaves out, time on the ground rests them.
+    fn tire(&mut self) {
+        let Some(f) = self.stats().flight.filter(|f| f.time > 0) else {
+            return;
+        };
+        if !self.spent {
+            if matches!(self.action, Action::Fly | Action::Attack { .. }) {
+                self.lift = (self.lift - 100.0 / f.time as f32).max(0.0);
+            }
+            // Never in the middle of a dive.
+            if self.lift <= 0.0 && self.action == Action::Fly {
+                self.spent = true;
+                self.set(Action::Air);
+                self.events.push(Cue::Spent);
+            }
+        } else if self.grounded && !matches!(self.action, Action::Hurt { .. } | Action::Down | Action::Dizzy) {
+            self.lift += 100.0 / f.rest as f32;
+            if self.lift >= 100.0 {
+                self.lift = 100.0;
+                self.spent = false;
+                self.events.push(Cue::Rested);
+            }
+        }
+    }
+
+    pub fn set(&mut self, action: Action) {
+        self.action = action;
+        self.frame = 0;
+        self.flip = 0;
+    }
+
+    pub fn right(&self) -> Vec2 {
+        Vec2::new(-self.facing.y, self.facing.x)
+    }
+
+    /// A point given as (right, up, forward) from the feet.
+    pub fn local(&self, at: Vec3, origin: Vec3) -> Vec3 {
+        let (r, f) = (self.right(), self.facing);
+        origin + Vec3::new(r.x * at.x + f.x * at.z, at.y, r.y * at.x + f.y * at.z)
+    }
+
+    /// Move the body on by a frame.
+    pub fn pose(&mut self, manner: Manner) {
+        let mut body = self.body.clone();
+        body.tick(self, manner);
+        self.body = body;
+    }
+
+    pub fn centre(&self) -> Vec3 {
+        self.pos + Vec3::Y * self.stats().height * 0.55
+    }
+
+    pub fn move_data(&self) -> Option<(Move, MoveData)> {
+        match self.action {
+            Action::Attack { m, .. } => move_data(self.kind, m).map(|d| (m, d)),
+            _ => None,
+        }
+    }
+
+    pub fn intangible(&self) -> bool {
+        self.invuln > 0
+            || match self.action {
+                Action::SpotDodge => (2..=15).contains(&self.frame),
+                Action::Roll { .. } => (4..=19).contains(&self.frame),
+                Action::AirDodge { .. } => (4..=29).contains(&self.frame),
+                Action::GetUp { .. } => self.frame <= 22,
+                Action::Climb { .. } => self.frame <= 24,
+                Action::Respawn | Action::Out => true,
+                _ => false,
+            }
+    }
+
+    pub fn shielding(&self) -> bool {
+        matches!(self.action, Action::Shield | Action::ShieldStun { .. })
+    }
+
+    /// First frames of a shield block for free.
+    pub fn perfect_shield(&self) -> bool {
+        matches!(self.action, Action::Shield) && self.frame <= 3
+    }
+
+    pub fn alive(&self) -> bool {
+        self.stocks > 0
+    }
+
+    fn pressed(&self, btn: u8) -> bool {
+        self.input.held(btn) && !self.last.held(btn)
+    }
+
+    /// Pressed within the last few frames, so a slightly early press still counts.
+    fn buffered(&self, btn: u8) -> bool {
+        self.since[btn.trailing_zeros() as usize] < BUFFER
+    }
+
+    fn eat(&mut self, btn: u8) {
+        self.since[btn.trailing_zeros() as usize] = 999;
+    }
+
+    pub fn add_energy(&mut self, amount: f32) {
+        if self.uses_energy() && !matches!(self.action, Action::Blackout { .. }) {
+            self.energy = (self.energy + amount).clamp(0.0, MAX_ENERGY);
+        }
+    }
+
+    /// Move the timers that run even in hitlag, and remember the input.
+    pub fn read(&mut self, input: Input) {
+        self.last = self.input;
+        self.input = input;
+        for i in 0..6 {
+            self.since[i] = if self.pressed(bit(i)) { 0 } else { self.since[i].saturating_add(1) };
+        }
+        self.jump_held = if input.held(b::JUMP) { self.jump_held.saturating_add(1) } else { 0 };
+        if self.input.buttons & !self.last.buttons != 0 {
+            self.mash += 1;
+        }
+        // Counted here, where presses during the freeze of a hit are seen too.
+        if self.pressed(b::ATTACK)
+            && matches!(
+                self.action,
+                Action::Attack {
+                    m: Move::Jab1 | Move::Jab2,
+                    ..
+                }
+            )
+        {
+            self.combo = true;
+        }
+    }
+
+    pub fn step(&mut self, target: Option<Vec3>) {
+        self.frame = self.frame.saturating_add(1);
+        self.invuln = self.invuln.saturating_sub(1);
+        self.drop_through = self.drop_through.saturating_sub(1);
+        self.ledge_cooldown = self.ledge_cooldown.saturating_sub(1);
+        self.air_time = if self.grounded { 0 } else { self.air_time.saturating_add(1) };
+        if !self.shielding() {
+            self.shield = (self.shield + 0.07).min(SHIELD_MAX);
+        }
+        if self.uses_energy()
+            && !matches!(self.action, Action::Blackout { .. } | Action::Out | Action::Respawn | Action::Held)
+            && (self.energy >= MAX_ENERGY || self.energy <= 0.0)
+        {
+            let over = self.energy >= MAX_ENERGY;
+            self.set(Action::Blackout { over });
+            self.events.push(Cue::Blackout { over });
+        }
+        // On his feet he never stays empty for long.
+        if self.grounded && self.energy < LOW_ENERGY {
+            self.add_energy(0.05);
+        }
+        self.tire();
+        self.act(target);
+        self.physics();
+    }
+
+    // --- decisions -----------------------------------------------------------
+
+    fn act(&mut self, target: Option<Vec3>) {
+        let s = self.stats();
+        let stick = self.input.stick();
+        if self.aloft() {
+            // It does not stand while it can fly: anything that would put it there takes off instead.
+            let idle = matches!(
+                self.action,
+                Action::Idle
+                    | Action::Walk
+                    | Action::Dash
+                    | Action::Run
+                    | Action::RunTurn { .. }
+                    | Action::Skid
+                    | Action::Air
+                    | Action::Land { .. }
+                    | Action::Helpless
+            );
+            if idle {
+                self.set(Action::Fly);
+            }
+            if self.action == Action::Fly && self.grounded {
+                self.grounded = false;
+                self.pos.y += 0.02;
+                self.vel.y = s.flight.map_or(0.0, |f| f.rise);
+            }
+        }
+        match self.action {
+            Action::Idle | Action::Walk => {
+                if self.ground_options(target, true) {
+                    return;
+                }
+                if self.input.held(b::DOWN) {
+                    return self.set(Action::Crouch);
+                }
+                // A flick of the stick dashes, a gentle push walks.
+                let flick = stick.length() > 0.8 && self.last.stick().length() < 0.8;
+                // Already held all the way as something else ends, it dashes too: a chase starts at once.
+                let held = stick.length() > 0.95 && (self.action == Action::Idle || self.frame > 3);
+                if flick || held {
+                    self.start_dash(stick);
+                } else if stick.length() > 0.0 {
+                    if self.action != Action::Walk {
+                        self.set(Action::Walk);
+                    }
+                    self.turn_toward(stick, 0.35);
+                } else {
+                    if self.action != Action::Idle {
+                        self.set(Action::Idle);
+                    }
+                    if let Some(t) = target {
+                        self.turn_toward(flat(t - self.pos), 0.16);
+                    }
+                }
+            }
+            Action::Crouch => {
+                if self.ground_options(target, true) {
+                    return;
+                }
+                if !self.input.held(b::DOWN) {
+                    self.set(Action::Idle);
+                }
+            }
+            Action::Dash => {
+                if self.ground_options(target, false) {
+                    return;
+                }
+                // Dash dance: a new direction during the dash starts a fresh one at once.
+                if self.frame > 2 && stick.length() > 0.8 && stick.normalize().dot(self.facing) < 0.3 {
+                    self.start_dash(stick);
+                } else if self.frame >= 12 && stick.length() > 0.6 {
+                    self.set(Action::Run);
+                } else if self.frame >= 15 {
+                    self.set(Action::Idle);
+                } else {
+                    self.turn_toward(stick, 0.07);
+                }
+            }
+            Action::Run => {
+                if self.ground_options(target, false) {
+                    return;
+                }
+                if self.input.held(b::DOWN) {
+                    self.set(Action::Crouch);
+                } else if stick.length() < 0.5 {
+                    self.set(Action::Skid);
+                } else if stick.normalize().dot(self.facing) < -0.4 {
+                    self.set(Action::RunTurn { to: stick.normalize() });
+                } else {
+                    self.turn_toward(stick, 0.17);
+                }
+            }
+            Action::RunTurn { to } => {
+                // Plant, slide, and push off the other way. A jump cuts it short at any time.
+                let along = flat(self.vel).dot(to);
+                if along > 0.0 {
+                    self.facing = to;
+                }
+                if (along > 0.0 || self.buffered(b::JUMP)) && self.ground_options(target, false) {
+                    return;
+                }
+                if along > s.run * 0.7 || self.frame > 30 {
+                    self.set(if stick.length() > 0.5 { Action::Run } else { Action::Skid });
+                }
+            }
+            Action::Skid => {
+                if (self.buffered(b::JUMP) || self.frame > 6) && self.ground_options(target, true) {
+                    return;
+                }
+                if self.input.held(b::DOWN) {
+                    self.set(Action::Crouch);
+                } else if self.frame > 6 && stick.length() > 0.8 {
+                    self.start_dash(stick);
+                } else if self.frame >= 14 {
+                    self.set(Action::Idle);
+                }
+            }
+            Action::JumpSquat { short } => {
+                let short = short || !self.input.held(b::JUMP);
+                self.action = Action::JumpSquat { short };
+                // Up smash and rise can come out of the crouch before leaving the ground.
+                if self.special(target) {
+                    return;
+                }
+                if self.frame > s.jump_squat {
+                    self.grounded = false;
+                    self.vel.y = if short { s.short_hop } else { s.full_hop };
+                    // Some ground speed carries into the jump, up to a little over air speed.
+                    let v = flat(self.vel) * 0.85 + stick * s.air_speed * 0.4;
+                    let v = v.clamp_length_max(s.air_speed * 1.7);
+                    (self.vel.x, self.vel.z) = (v.x, v.y);
+                    self.fast_fall = false;
+                    self.set(Action::Air);
+                    self.events.push(Cue::Jump);
+                }
+            }
+            Action::Air => {
+                self.air_options(target);
+            }
+            Action::Fly => {
+                let Some(f) = s.flight else { return self.set(Action::Air) };
+                self.add_energy(-f.cost);
+                // It gives out just short of empty. Only specials can black him out.
+                if self.uses_energy() && self.energy < LEAST_FLIGHT {
+                    return self.set(Action::Air);
+                }
+                if self.air_attack(target) || self.special(target) || self.air_dodge() {
+                    return;
+                }
+                // Let go of jump to hover for a moment, press down to drop out of it.
+                self.hover = if self.input.held(b::JUMP) { 0 } else { self.hover + 1 };
+                let drop = self.hover > 0 && self.input.held(b::DOWN);
+                if self.kind != Kind::Flyer && (drop || self.hover > HOVER) {
+                    return self.set(Action::Air);
+                }
+                if stick.length() > 0.3 {
+                    self.turn_toward(stick, 0.14);
+                } else if let Some(t) = target {
+                    self.turn_toward(flat(t - self.pos), 0.08);
+                }
+            }
+            Action::AirDodge { .. } => {
+                if self.frame >= 49 {
+                    self.set(Action::Helpless);
+                }
+            }
+            Action::Helpless => self.try_fast_fall(),
+            Action::Land { lag } => {
+                if self.frame >= lag {
+                    self.set(Action::Idle);
+                    self.ground_options(target, true);
+                }
+            }
+            Action::Attack { m, air } => self.attacking(m, air, target),
+            Action::Shield => {
+                self.shield -= 0.28;
+                if self.shield <= 0.0 {
+                    self.events.push(Cue::WornOut);
+                    return self.break_shield();
+                }
+                if s.can_grab && self.buffered(b::GRAB) {
+                    self.eat(b::GRAB);
+                    self.set(Action::Grab);
+                } else if self.buffered(b::ATTACK) {
+                    self.eat(b::ATTACK);
+                    self.start_attack(Move::SpinKick, false, target);
+                } else if self.buffered(b::JUMP) {
+                    self.eat(b::JUMP);
+                    self.set(Action::JumpSquat { short: false });
+                } else if self.input.held(b::DOWN) && self.last.held(b::DOWN) && self.since[5] < 6 {
+                    self.set(Action::SpotDodge);
+                    self.events.push(Cue::Dodge);
+                } else if stick.length() > 0.8 && self.last.stick().length() < 0.8 && self.frame > 2 {
+                    self.set(Action::Roll { dir: stick.normalize() });
+                    self.events.push(Cue::Dodge);
+                } else if !self.input.held(b::SHIELD) && self.frame > 7 {
+                    self.set(Action::Land { lag: 8 });
+                }
+            }
+            Action::ShieldStun { frames } => {
+                if self.frame >= frames {
+                    self.set(Action::Shield);
+                    self.frame = 8; // no second free block from the same shield
+                }
+            }
+            Action::Dizzy => {
+                if self.frame as f32 + self.mash as f32 * 6.0 >= 220.0 {
+                    self.shield = SHIELD_MAX * 0.5;
+                    self.set(Action::Idle);
+                }
+            }
+            Action::SpotDodge => {
+                if self.frame >= 24 {
+                    self.set(Action::Idle);
+                }
+            }
+            Action::Roll { .. } => {
+                if self.frame >= 32 {
+                    self.set(Action::Idle);
+                }
+            }
+            Action::Grab => {
+                if self.frame >= GRAB_TOTAL {
+                    self.set(Action::Idle);
+                }
+            }
+            // The world drives these two together.
+            Action::Holding { .. } | Action::Held => {}
+            Action::Throwing { .. } => {
+                if self.frame >= THROW_TOTAL {
+                    self.set(Action::Idle);
+                }
+            }
+            Action::Hurt { frames, tumble } => {
+                if self.frame < frames {
+                    return;
+                }
+                if self.grounded {
+                    self.set(Action::Idle);
+                } else if !tumble {
+                    self.set(Action::Air);
+                } else {
+                    // Out of hitstun but still tumbling: any action snaps out of it.
+                    self.air_options(target);
+                }
+            }
+            Action::Down => {
+                if self.frame > 12 && (stick.length() > 0.6 || self.input.buttons != 0) || self.frame > 90 {
+                    let dir = if stick.length() > 0.6 { stick.normalize() } else { Vec2::ZERO };
+                    self.set(Action::GetUp { dir });
+                }
+            }
+            Action::GetUp { .. } => {
+                if self.frame >= 30 {
+                    self.set(Action::Idle);
+                }
+            }
+            Action::Ledge => self.on_ledge(),
+            Action::Climb { from, to } => {
+                let t = (self.frame as f32 / 26.0).min(1.0);
+                let up = (t * 1.7).min(1.0);
+                self.pos = Vec3::new(0.0, from.y + (to.y - from.y) * up, 0.0) + (from + (to - from) * t) * Vec3::new(1.0, 0.0, 1.0);
+                if self.frame >= 30 {
+                    self.pos = to;
+                    self.grounded = true;
+                    self.set(Action::Idle);
+                }
+            }
+            Action::Blackout { .. } => {
+                if self.frame >= BLACKOUT_FRAMES {
+                    self.energy = START_ENERGY;
+                    self.invuln = 40;
+                    self.set(if self.grounded {
+                        Action::GetUp { dir: Vec2::ZERO }
+                    } else {
+                        Action::Air
+                    });
+                }
+            }
+            Action::Respawn => {
+                let ready = self.frame > 45 && (self.input.buttons != 0 || stick.length() > 0.5);
+                if ready || self.frame > 240 {
+                    self.invuln = 120;
+                    self.set(Action::Air);
+                }
+            }
+            Action::Out => {}
+        }
+    }
+
+    fn start_dash(&mut self, stick: Vec2) {
+        let d = stick.normalize();
+        self.facing = d;
+        // Turning back in a dash has to fight some of the speed it had.
+        let against = flat(self.vel).dot(d).min(0.0);
+        let v = d * (self.stats().dash + against * 0.35);
+        (self.vel.x, self.vel.z) = (v.x, v.y);
+        self.set(Action::Dash);
+        self.events.push(Cue::Dash);
+    }
+
+    fn turn_toward(&mut self, dir: Vec2, rate: f32) {
+        let Some(d) = dir.try_normalize() else { return };
+        let angle = self.facing.angle_to(d);
+        self.facing = Vec2::from_angle(angle.clamp(-rate, rate)).rotate(self.facing).normalize();
+    }
+
+    /// Everything you can do from a neutral stance. `standing` is false in a dash or run.
+    fn ground_options(&mut self, target: Option<Vec3>, standing: bool) -> bool {
+        if !self.grounded {
+            return false;
+        }
+        let can_grab = self.stats().can_grab;
+        if self.buffered(b::JUMP) {
+            self.eat(b::JUMP);
+            self.set(Action::JumpSquat { short: false });
+            return true;
+        }
+        if self.special(target) {
+            return true;
+        }
+        if can_grab && self.buffered(b::GRAB) {
+            self.eat(b::GRAB);
+            self.assist(target, self.input.stick());
+            self.set(Action::Grab);
+            return true;
+        }
+        if self.input.held(b::SHIELD) && self.shield > 4.0 {
+            self.set(Action::Shield);
+            return true;
+        }
+        let (stick, c) = (self.input.stick(), self.input.cstick());
+        let c_new = c.length() > 0.6 && self.last.cstick().length() < 0.6;
+        let down = self.input.held(b::DOWN);
+        if c_new {
+            // Right stick: smashes. Up is up, down is down, sideways goes that way.
+            let m = if c.y > 0.6 {
+                Move::UpSmash
+            } else if c.y < -0.6 {
+                Move::DownSmash
+            } else {
+                Move::ForwardSmash
+            };
+            self.start_attack(m, false, target);
+            return true;
+        }
+        if self.buffered(b::ATTACK) {
+            self.eat(b::ATTACK);
+            let flicked = stick.length() > 0.85 && self.last.stick().length() < 0.6;
+            let m = if down {
+                Move::DownTilt
+            } else if !standing {
+                Move::DashAttack
+            } else if c.y > 0.4 {
+                Move::UpTilt
+            } else if flicked {
+                Move::ForwardSmash
+            } else if stick.length() > 0.3 {
+                Move::ForwardTilt
+            } else {
+                Move::Jab1
+            };
+            self.start_attack(m, false, target);
+            return true;
+        }
+        if down && self.pressed(b::DOWN) && self.pos.y > 0.5 {
+            self.drop_through = 12;
+            self.grounded = false;
+            self.set(Action::Air);
+            return true;
+        }
+        false
+    }
+
+    fn air_options(&mut self, target: Option<Vec3>) {
+        if self.air_attack(target) || self.special(target) || self.air_dodge() {
+            return;
+        }
+        let s = self.stats();
+        let stick = self.input.stick();
+        if self.pressed(b::JUMP) && self.air_jumps > 0 {
+            self.air_jumps -= 1;
+            self.vel.y = s.air_jump;
+            let v = stick * s.air_speed;
+            (self.vel.x, self.vel.z) = (v.x, v.y);
+            self.fast_fall = false;
+            self.knock = Vec3::ZERO;
+            self.set(Action::Air);
+            if self.kind == Kind::Third {
+                self.flip = if v.dot(self.facing) < -0.01 { -1 } else { 1 };
+            }
+            self.events.push(Cue::AirJump);
+            return;
+        }
+        if let Some(f) = s.flight.filter(|_| !self.spent) {
+            // Hold jump to fly. With no jumps left, a fresh press takes off at once.
+            let fresh = self.pressed(b::JUMP) && self.air_jumps == 0;
+            let enough = !self.uses_energy() || self.energy > LEAST_FLIGHT * 2.0;
+            if enough && (fresh || self.jump_held >= f.hold && self.air_time >= f.hold.saturating_sub(s.jump_squat)) {
+                self.fast_fall = false;
+                self.hover = 0;
+                self.set(Action::Fly);
+                self.events.push(Cue::FlyStart);
+                return;
+            }
+        }
+        self.try_fast_fall();
+        if self.input.held(b::DOWN) && self.fast_fall {
+            self.drop_through = 2;
+        }
+    }
+
+    /// Down, once past the top of a jump, drops at full speed, attacking or not. Pressing it a few
+    /// frames early still counts, unless that press was for dropping through a platform.
+    fn try_fast_fall(&mut self) {
+        let asked = self.since[5] < BUFFER && self.since[5] < self.air_time;
+        if asked && !self.fast_fall && !self.grounded && self.vel.y < 0.0 {
+            self.fast_fall = true;
+            self.events.push(Cue::FastFall);
+        }
+    }
+
+    fn air_attack(&mut self, target: Option<Vec3>) -> bool {
+        let (stick, c) = (self.input.stick(), self.input.cstick());
+        let c_new = c.length() > 0.6 && self.last.cstick().length() < 0.6;
+        if !c_new && !self.buffered(b::ATTACK) {
+            return false;
+        }
+        self.eat(b::ATTACK);
+        let along = if stick.length() > 0.3 {
+            stick.normalize().dot(self.facing)
+        } else {
+            0.0
+        };
+        let up = (c_new || self.input.held(b::ATTACK)) && c.y > 0.4;
+        let m = if self.action == Action::Fly && self.kind == Kind::Third {
+            if up {
+                Move::SkyArc
+            } else if c.y < -0.6 || self.input.held(b::DOWN) {
+                Move::SkyDrop
+            } else if stick.length() > 0.3 || c_new {
+                Move::SkyLance
+            } else {
+                Move::SkySpin
+            }
+        } else if up {
+            Move::Uair
+        } else if (c_new && c.y < -0.6) || self.input.held(b::DOWN) {
+            self.eat(b::DOWN); // that press was for this, not for a fast fall
+            Move::Dair
+        } else if along < -0.45 {
+            Move::Bair
+        } else if along > 0.3 || c_new {
+            Move::Fair
+        } else {
+            Move::Nair
+        };
+        self.start_attack(m, true, target);
+        true
+    }
+
+    fn air_dodge(&mut self) -> bool {
+        if !self.buffered(b::SHIELD) || matches!(self.action, Action::Hurt { .. }) {
+            return false;
+        }
+        self.eat(b::SHIELD);
+        let stick = self.input.stick();
+        let mut dir = Vec3::new(stick.x, 0.0, stick.y);
+        if stick.length() > 0.3 {
+            dir = dir.normalize();
+            // Close to the ground this angles down on its own, so a jump into air dodge is a wavedash.
+            if self.air_time < 9 || self.input.held(b::DOWN) {
+                dir = Vec3::new(dir.x * 0.95, -0.31, dir.z * 0.95);
+            } else if self.input.held(b::JUMP) {
+                dir = Vec3::new(dir.x, 1.0, dir.z).normalize();
+            }
+        } else if self.input.held(b::DOWN) || self.air_time < 9 {
+            dir = Vec3::NEG_Y;
+        }
+        self.vel = dir * 3.1 * U;
+        self.knock = Vec3::ZERO;
+        self.fast_fall = false;
+        self.set(Action::AirDodge { dir });
+        self.events.push(Cue::Dodge);
+        true
+    }
+
+    fn special(&mut self, target: Option<Vec3>) -> bool {
+        if !self.buffered(b::SPECIAL) {
+            return false;
+        }
+        let m = if self.input.held(b::JUMP) || self.input.cstick().y > 0.6 {
+            Move::Rise
+        } else if self.input.held(b::DOWN) {
+            Move::Discharge
+        } else if self.input.stick().length() > 0.4 {
+            Move::Rush
+        } else {
+            Move::Bolt
+        };
+        if move_data(self.kind, m).is_none() {
+            return false;
+        }
+        self.eat(b::SPECIAL);
+        self.start_attack(m, !self.grounded, target);
+        true
+    }
+
+    /// Fighting in three dimensions needs a little help: face the opponent if they are close and
+    /// roughly where the stick points.
+    fn assist(&mut self, target: Option<Vec3>, stick: Vec2) {
+        let want = if stick.length() > 0.3 { stick.normalize() } else { self.facing };
+        if let Some(t) = target {
+            let d = flat(t - self.pos);
+            let near = d.length() < 4.5;
+            // With the stick at rest, someone right behind you is who you mean.
+            let limit = match stick.length() > 0.3 {
+                true => 0.6,
+                _ if d.length() < 2.6 => -1.1,
+                _ => -0.2,
+            };
+            if near && d.length() > 0.05 && d.normalize().dot(want) > limit {
+                self.facing = d.normalize();
+                return;
+            }
+        }
+        self.facing = want;
+    }
+
+    fn start_attack(&mut self, m: Move, air: bool, target: Option<Vec3>) {
+        let Some(data) = move_data(self.kind, m) else { return };
+        let stick = self.input.stick();
+        match m {
+            Move::Bair => {
+                // Swing behind: line the back up with the target if it is there.
+                if let Some(t) = target {
+                    let d = flat(t - self.pos);
+                    if d.length() < 4.0 && d.length() > 0.05 && d.normalize().dot(-self.facing) > 0.4 {
+                        self.facing = -d.normalize();
+                    }
+                }
+            }
+            Move::ForwardSmash if self.input.cstick().x.abs() > 0.5 => {
+                // Right stick sideways is relative to where the fighter looks.
+                let side = self.input.cstick().x.signum();
+                if side < 0.0 {
+                    self.facing = -self.facing;
+                } else {
+                    self.assist(target, Vec2::ZERO);
+                }
+            }
+            Move::Rush => self.facing = stick.try_normalize().unwrap_or(self.facing),
+            Move::Bolt => self.assist_far(target),
+            Move::Nair | Move::Uair | Move::Dair => {}
+            _ => self.assist(target, stick),
+        }
+        if data.energy > 0.0 {
+            let special = matches!(m, Move::Bolt | Move::Rush | Move::Rise | Move::Discharge);
+            let most = if special { data.energy } else { (self.energy - 1.0).max(0.0) };
+            self.add_energy(-data.energy.min(most));
+        }
+        if matches!(m, Move::Rise | Move::Rush) {
+            self.fast_fall = false;
+        }
+        self.hit_groups = 0;
+        self.charge = 0;
+        self.combo = false;
+        self.set(Action::Attack { m, air });
+        self.events.push(Cue::Swing(m));
+    }
+
+    fn assist_far(&mut self, target: Option<Vec3>) {
+        if let Some(d) = target.map(|t| flat(t - self.pos)).filter(|d| d.length() > 0.05)
+            && d.normalize().dot(self.facing) > 0.1
+        {
+            self.facing = d.normalize();
+        }
+    }
+
+    fn attacking(&mut self, m: Move, air: bool, target: Option<Vec3>) {
+        let Some(d) = move_data(self.kind, m) else {
+            return self.set(Action::Idle);
+        };
+        // Charging a smash.
+        let holding = self.input.held(b::ATTACK) || self.input.cstick().length() > 0.6;
+        if d.charge_at > 0 && self.frame == d.charge_at && holding && self.charge < 60 {
+            self.charge += 1;
+            self.frame -= 1;
+            return;
+        }
+        if let Some((f, fwd, up)) = d.push
+            && self.frame == f
+        {
+            let v = self.facing * fwd * U;
+            (self.vel.x, self.vel.z) = (v.x, v.y);
+            self.vel.y += up * U;
+        }
+        match m {
+            Move::Jab1 | Move::Jab2 => {
+                if self.combo && self.frame >= 7 && self.frame + 6 >= d.iasa.min(16) {
+                    let next = if m == Move::Jab1 { Move::Jab2 } else { Move::Jab3 };
+                    return self.start_attack(next, false, target);
+                }
+            }
+            Move::Bolt if self.frame == 12 => self.events.push(Cue::Fire),
+            Move::Rush if self.kind == Kind::Flyer => {
+                if self.frame < 16 {
+                    // Rears up first, so you can see it coming.
+                    self.vel *= 0.85;
+                    if self.frame < 11 {
+                        self.vel.y += 0.02 * U;
+                        if let Some(t) = target {
+                            self.turn_toward(flat(t - self.pos), 0.2);
+                        }
+                    }
+                } else if self.frame == 16 {
+                    let ahead = Vec3::new(self.facing.x, -0.25, self.facing.y);
+                    let to = target.map_or(ahead, |t| t + Vec3::Y * 0.35 - self.pos);
+                    let level = flat(to).normalize_or_zero().dot(self.facing) > 0.5;
+                    self.vel = if level { to.normalize_or(ahead) } else { ahead.normalize() } * 3.6 * U;
+                } else if self.frame > 34 {
+                    self.vel *= 0.86;
+                }
+            }
+            Move::Rush => {
+                if self.frame < 9 {
+                    self.vel *= 0.8;
+                } else if self.frame <= 19 {
+                    if self.frame == 9 {
+                        // Aims in 3D: toward the opponent if they are ahead, otherwise level.
+                        let mut dir = Vec3::new(self.facing.x, 0.0, self.facing.y);
+                        if let Some(t) = target {
+                            let to = t - self.pos;
+                            if to.length() < 9.0 && flat(to).normalize_or_zero().dot(self.facing) > 0.75 {
+                                dir = to.normalize_or(dir);
+                            }
+                        }
+                        if self.grounded && dir.y <= 0.15 {
+                            dir.y = 0.0;
+                        } else {
+                            self.grounded = false;
+                        }
+                        self.vel = dir.normalize() * 4.6 * U;
+                    }
+                } else {
+                    self.vel *= 0.86;
+                }
+            }
+            // The third rides a bolt of lightning, bent by the stick as it goes.
+            Move::Rise if self.kind == Kind::Third => {
+                if self.frame == 1 && target.is_some_and(|t| (t - self.pos).length() < 2.4) {
+                    // A step in, to take someone along.
+                    let v = self.facing * 2.4 * U;
+                    self.vel = Vec3::new(v.x, 0.0, v.y);
+                } else if self.frame < 5 {
+                    self.vel *= 0.8;
+                } else if self.frame <= 17 {
+                    self.grounded = false;
+                    let s = self.input.stick() * RISE_STEER;
+                    let want = Vec3::new(s.x, 1.0, s.y).normalize() * 3.9 * U;
+                    self.vel = if self.frame == 5 { want } else { self.vel.lerp(want, 0.12) };
+                } else {
+                    self.vel *= 0.85;
+                }
+            }
+            Move::SkySpin => self.vel *= 0.96,
+            Move::SkyLance => {
+                if self.frame == 5 {
+                    let ahead = Vec3::new(self.facing.x, 0.0, self.facing.y);
+                    let to = target.map_or(ahead, |t| t - self.pos);
+                    let close = to.length() < 5.0 && flat(to).normalize_or_zero().dot(self.facing) > 0.6;
+                    self.vel = if close { to.normalize_or(ahead) } else { ahead } * 3.4 * U;
+                } else if self.frame < 5 {
+                    self.vel *= 0.8;
+                } else if self.frame > 13 {
+                    self.vel *= 0.88;
+                }
+            }
+            Move::SkyArc => {
+                if self.frame == 3 {
+                    self.vel.y = self.vel.y.max(0.0) + 1.9 * U;
+                }
+                self.vel *= 0.93;
+            }
+            Move::SkyDrop => {
+                if self.frame < 9 {
+                    self.vel *= 0.75;
+                } else if self.frame == 9 {
+                    self.vel = Vec3::new(self.facing.x * 1.1, -4.4, self.facing.y * 1.1) * U;
+                } else if self.frame > 34 {
+                    self.vel *= 0.8;
+                } else if self.pos.y < -0.6 {
+                    // Missed the stage: pull out of it while there is still a way back.
+                    self.frame = 35;
+                }
+            }
+            Move::Rise => {
+                if self.frame == 6 {
+                    let s = self.input.stick() * 1.7 * U;
+                    self.grounded = false;
+                    self.vel = Vec3::new(s.x, 4.4 * U, s.y);
+                }
+            }
+            Move::Discharge if self.frame == 14 => {
+                let spent = (self.energy - 20.0).max(0.0);
+                self.energy -= spent;
+                self.events.push(Cue::Discharge(spent));
+            }
+            _ => {}
+        }
+        if matches!(m, Move::Nair | Move::Fair | Move::Bair | Move::Uair | Move::Dair) && !self.aloft() {
+            self.try_fast_fall();
+        }
+        if self.frame >= d.iasa {
+            let grounded = self.grounded;
+            if grounded && !air {
+                if self.ground_options(target, true) {
+                    return;
+                }
+            } else if !grounded && m != Move::Rise {
+                self.air_options(target);
+                if !matches!(self.action, Action::Attack { .. }) || self.frame == 0 {
+                    return;
+                }
+            }
+        }
+        if self.frame >= d.total {
+            self.set(match (self.grounded, m) {
+                (true, _) => Action::Idle,
+                // Rise is the recovery move: nothing after it until you land.
+                (false, Move::Rise) => Action::Helpless,
+                (false, m) if m.sky() => Action::Fly,
+                _ => Action::Air,
+            });
+        }
+    }
+
+    pub fn break_shield(&mut self) {
+        self.shield = 0.0;
+        self.mash = 0;
+        self.set(Action::Dizzy);
+        self.vel = Vec3::ZERO;
+    }
+
+    fn on_ledge(&mut self) {
+        let Disc { at, radius, .. } = self.perch;
+        let out = flat(self.pos - at).normalize_or(Vec2::X);
+        let stick = self.input.stick();
+        let to_stage = -stick.dot(out);
+        if self.pressed(b::JUMP) {
+            self.eat(b::JUMP);
+            self.leave_ledge();
+            self.vel = Vec3::new(-out.x * 0.55 * U, self.stats().full_hop, -out.y * 0.55 * U);
+            self.invuln = 12;
+            self.events.push(Cue::Jump);
+        } else if self.frame > 8 && (to_stage > 0.6 || self.pressed(b::SHIELD) || self.pressed(b::ATTACK)) {
+            let edge = out * (radius - 1.1).max(radius * 0.4);
+            let to = at + Vec3::new(edge.x, 0.0, edge.y);
+            self.set(Action::Climb { from: self.pos, to });
+        } else if self.frame > 8 && (to_stage < -0.6 || self.pressed(b::DOWN)) || self.frame > 300 {
+            self.leave_ledge();
+        }
+    }
+
+    fn leave_ledge(&mut self) {
+        self.ledge_cooldown = 30;
+        self.air_jumps = self.stats().air_jumps;
+        self.vel = Vec3::ZERO;
+        self.fast_fall = false;
+        self.set(Action::Air);
+    }
+
+    // --- motion --------------------------------------------------------------
+
+    fn physics(&mut self) {
+        let s = self.stats();
+        self.prev = self.pos;
+        let was = self.ecb;
+        self.ecb = Ecb::of(self);
+        if matches!(
+            self.action,
+            Action::Held | Action::Out | Action::Respawn | Action::Climb { .. } | Action::Ledge
+        ) {
+            self.vel = Vec3::ZERO;
+            self.knock = Vec3::ZERO;
+            return;
+        }
+        let stick = self.input.stick();
+        let mut v = flat(self.vel);
+        if self.grounded {
+            let slide = |v: Vec2, k: f32| approach2(v, Vec2::ZERO, s.traction * k);
+            // Pick up speed the way it faces, less and less toward the top, and lose any sideways slide.
+            let push = |v: Vec2, top: f32, gain: f32| {
+                let along = v.dot(self.facing);
+                let rate = gain * (1.0 - (along / top.max(1e-4)).clamp(0.0, 1.0) * 0.75);
+                self.facing * approach(along, top, rate) + approach2(v - self.facing * along, Vec2::ZERO, s.traction * 2.8)
+            };
+            v = match self.action {
+                Action::Walk => push(v, s.walk * stick.length(), s.traction * 2.2),
+                Action::Dash if stick.length() > 0.3 => push(v, s.run, s.traction * 2.0),
+                Action::Dash => slide(v, 1.5),
+                Action::Run => push(v, s.run, s.traction * 2.0),
+                Action::RunTurn { to } => approach2(v, to * s.run, s.traction * 2.4),
+                Action::Roll { dir } => {
+                    if (4..22).contains(&self.frame) {
+                        dir * 1.75 * U
+                    } else {
+                        Vec2::ZERO
+                    }
+                }
+                Action::GetUp { dir } => {
+                    if (3..20).contains(&self.frame) {
+                        dir * 1.4 * U
+                    } else {
+                        Vec2::ZERO
+                    }
+                }
+                Action::Skid | Action::Shield | Action::JumpSquat { .. } => slide(v, 1.3),
+                Action::Attack { m: Move::Rush, .. } => v,
+                _ => slide(v, 1.0),
+            };
+            self.vel = Vec3::new(v.x, 0.0, v.y);
+        } else {
+            match self.action {
+                Action::Fly => {
+                    let f = s.flight.expect("only fliers fly");
+                    v = approach2(v, stick * f.speed, f.accel);
+                    let up = match (self.input.held(b::DOWN), self.input.held(b::JUMP)) {
+                        (true, _) if self.kind == Kind::Flyer && self.pos.y < 0.5 => 0.0,
+                        (true, _) => f.sink,
+                        // Sinks back under its ceiling if something put it above.
+                        _ if self.pos.y > f.ceiling + 0.1 => f.sink * 0.5,
+                        (_, true) if self.pos.y < f.ceiling => f.rise,
+                        _ => 0.0,
+                    };
+                    self.vel.y = approach(self.vel.y, up, f.accel);
+                }
+                Action::AirDodge { .. } => {
+                    self.vel *= 0.92;
+                    v = flat(self.vel);
+                    if self.frame > 29 {
+                        self.vel.y -= s.gravity;
+                    }
+                }
+                Action::Attack { m: Move::Rush, .. } if self.frame <= 24 || (self.kind == Kind::Flyer && self.frame <= 36) => {}
+                // Lightning does not fall until it is spent.
+                Action::Attack { m: Move::Rise, .. } if self.kind == Kind::Third && self.frame <= 24 => {}
+                Action::Attack { m, .. } if m.sky() => {
+                    if m == Move::SkySpin {
+                        v = approach2(v, stick * s.air_speed, s.air_accel);
+                    }
+                }
+                // The flyer's leaves hold it up while it attacks.
+                Action::Attack { .. } if self.aloft() => {
+                    v = approach2(v, Vec2::ZERO, s.air_accel * 0.5);
+                    self.vel.y = approach(self.vel.y, 0.0, s.gravity);
+                }
+                _ => {
+                    let free = match self.action {
+                        Action::Hurt { frames, .. } => self.frame >= frames,
+                        Action::Blackout { .. } | Action::Dizzy => false,
+                        _ => true,
+                    };
+                    if free {
+                        let top = if self.action == Action::Helpless {
+                            s.air_speed * 0.7
+                        } else {
+                            s.air_speed
+                        };
+                        if stick.length() > 0.0 {
+                            // Speed from a dash fades by itself. Steering against it is what brakes.
+                            let fading = v.length() > top && v.normalize().dot(stick) > 0.5;
+                            v = approach2(v, stick * top, if fading { AIR_FRICTION } else { s.air_accel });
+                        } else {
+                            v = approach2(v, Vec2::ZERO, AIR_FRICTION);
+                        }
+                    }
+                    let terminal = if self.fast_fall { s.fast_fall } else { s.fall };
+                    self.vel.y = if self.fast_fall {
+                        -s.fast_fall
+                    } else {
+                        (self.vel.y - s.gravity).max(-terminal)
+                    };
+                }
+            }
+            (self.vel.x, self.vel.z) = (v.x, v.y);
+        }
+        // Knockback fades by a fixed amount each frame, whichever way it points.
+        let k = self.knock.length();
+        if k > 0.0 {
+            let fade = if self.grounded { s.traction * 1.2 } else { 0.051 * U };
+            self.knock *= (k - fade).max(0.0) / k;
+        }
+        let mut next = self.pos + self.vel + self.knock;
+        if self.grounded {
+            next.y = self.pos.y;
+            if self.knock.y > 0.0 {
+                self.grounded = false;
+            } else if !self.arena.supported(next) && !matches!(self.action, Action::JumpSquat { .. }) {
+                // Shields, attacks and stuns stop at the edge. Walking and dashing go over it.
+                let careful = matches!(
+                    self.action,
+                    Action::Attack { .. }
+                        | Action::Land { .. }
+                        | Action::Shield
+                        | Action::ShieldStun { .. }
+                        | Action::Roll { .. }
+                        | Action::GetUp { .. }
+                        | Action::Idle
+                        | Action::Grab
+                        | Action::Holding { .. }
+                        | Action::Throwing { .. }
+                        | Action::SpotDodge
+                        | Action::Down
+                        | Action::Blackout { .. }
+                );
+                // But nobody stands on air, wherever a jump or a hold has left them.
+                let stops = careful && self.arena.supported(self.pos);
+                if stops && !matches!(self.action, Action::Attack { m: Move::Rush, .. }) {
+                    next = self.pos;
+                    self.vel = Vec3::ZERO;
+                } else {
+                    self.grounded = false;
+                    if !matches!(self.action, Action::Attack { .. } | Action::Hurt { .. } | Action::Dizzy) {
+                        self.set(Action::Air);
+                    }
+                }
+            }
+        }
+        if !self.grounded {
+            if self.arena.keep_out(self.pos, &mut next, &self.ecb) {
+                self.vel.y = self.vel.y.min(0.0);
+                self.knock.y = self.knock.y.min(0.0);
+            }
+            let flying = self.aloft() && matches!(self.action, Action::Fly | Action::Attack { .. });
+            if flying && next.y < 0.25 && self.arena.over_main(next) && self.pos.y > -0.35 {
+                next.y = 0.25;
+                self.vel.y = self.vel.y.max(0.0);
+            }
+            let falling = next.y <= self.pos.y;
+            let (from, to) = (self.pos + Vec3::Y * was.low, next + Vec3::Y * self.ecb.low);
+            if falling && let Some(y) = self.arena.landing(from, to, self.ecb.lip, self.drop_through > 0) {
+                // The feet are there already. The rest of him comes down to where he stands.
+                self.body.drop(y - next.y);
+                next.y = y;
+                self.pos = next;
+                return self.land();
+            }
+        }
+        if let Some(back) = self.arena.fence(&mut next) {
+            // Bounce off the yard wall when launched into it.
+            let push = flat(self.knock).dot(-back).max(0.0) * 1.5;
+            self.knock += Vec3::new(back.x, 0.0, back.y) * push;
+        }
+        self.pos = next;
+        if !self.grounded && !self.aloft() && !self.arena.walled {
+            self.try_ledge();
+        }
+    }
+
+    fn land(&mut self) {
+        let impact = self.vel.y + self.knock.y;
+        self.grounded = true;
+        self.ecb = Ecb::standing(self.kind);
+        self.fast_fall = false;
+        self.air_jumps = self.stats().air_jumps;
+        self.vel.y = 0.0;
+        self.knock.y = 0.0;
+        self.events.push(Cue::Land);
+        match self.action {
+            Action::Attack { m: Move::Rise, .. } => {
+                let lag = move_data(self.kind, Move::Rise).map_or(16, |d| d.landing_lag);
+                self.set(Action::Land { lag });
+            }
+            Action::Attack { m, air: true } => {
+                let d = move_data(self.kind, m).unwrap_or(move_data(Kind::Third, Move::Nair).unwrap());
+                let auto = self.frame < d.auto_cancel.0 || self.frame > d.auto_cancel.1;
+                let mut lag = if auto { 4 } else { d.landing_lag.max(4) };
+                // L-cancel: shield just before landing halves the lag.
+                if lag > 4 && self.since[3] <= L_CANCEL_WINDOW {
+                    lag /= 2;
+                    self.eat(b::SHIELD);
+                    self.events.push(Cue::LCancel);
+                }
+                self.set(Action::Land { lag });
+            }
+            Action::Attack { .. } => {}
+            Action::AirDodge { .. } => self.set(Action::Land { lag: 10 }), // keeps its speed: the wavedash
+            Action::Helpless => self.set(Action::Land { lag: 14 }),
+            Action::Hurt { tumble: true, .. } => {
+                if self.since[3] <= TECH_WINDOW {
+                    self.knock = Vec3::ZERO;
+                    self.vel = Vec3::ZERO;
+                    let st = self.input.stick();
+                    let dir = if st.length() > 0.5 { st.normalize() } else { Vec2::ZERO };
+                    self.set(Action::GetUp { dir });
+                    self.events.push(Cue::Tech);
+                } else {
+                    self.set(Action::Down);
+                }
+            }
+            Action::Hurt { .. } | Action::Blackout { .. } | Action::Dizzy => {}
+            _ => self.set(Action::Land {
+                lag: if impact < -3.0 * U { 5 } else { 4 },
+            }),
+        }
+    }
+
+    fn try_ledge(&mut self) {
+        let falling = self.vel.y + self.knock.y < 0.0;
+        let can = matches!(self.action, Action::Air | Action::Helpless | Action::Fly)
+            || matches!(self.action, Action::Attack { m: Move::Rise, .. } if self.frame > 12);
+        if !can || !falling || self.ledge_cooldown > 0 || self.input.held(b::DOWN) {
+            return;
+        }
+        let stick = self.input.stick();
+        let reach = |d: &Disc| {
+            let f = flat(self.pos - d.at);
+            let hands = self.pos.y + self.stats().height - d.at.y;
+            // Around platforms there is a fight going on, so there you have to mean it.
+            let meant = d.at == Vec3::ZERO || stick.dot(-f.normalize_or_zero()) > 0.6;
+            meant && (-0.05..0.95).contains(&(f.length() - d.radius)) && (-0.5..0.75).contains(&hands)
+        };
+        let Some(d) = self.arena.ledges().find(reach) else { return };
+        let out = flat(self.pos - d.at).normalize();
+        let edge = out * (d.radius + 0.3);
+        self.pos = d.at + Vec3::new(edge.x, 0.1 - self.stats().height, edge.y);
+        self.perch = d;
+        self.facing = -out;
+        self.vel = Vec3::ZERO;
+        self.knock = Vec3::ZERO;
+        self.invuln = 34;
+        self.set(Action::Ledge);
+    }
+
+    // --- being hit -----------------------------------------------------------
+
+    /// Melee's knockback formula. `growth` and `base` are in percent and units.
+    pub fn knockback(&self, damage: f32, base: f32, growth: f32) -> f32 {
+        let p = self.percent + damage;
+        let w = 200.0 / (self.stats().weight + 100.0);
+        ((p / 10.0 + p * damage / 20.0) * w * 1.4 + 18.0) * growth / 100.0 + base
+    }
+
+    /// `away` is the horizontal direction from attacker to target.
+    pub fn hurt(&mut self, damage: f32, angle: f32, base: f32, growth: f32, away: Vec2) {
+        let mut kb = self.knockback(damage, base, growth);
+        if self.action == Action::Crouch {
+            kb *= 2.0 / 3.0;
+        }
+        if matches!(self.action, Action::Blackout { .. }) {
+            self.energy = START_ENERGY; // a hit wakes you up
+        }
+        self.percent = (self.percent + damage).min(999.0);
+        let a = angle.to_radians();
+        let mut dir = Vec3::new(away.x * a.cosine(), a.sine(), away.y * a.cosine());
+        if self.grounded && dir.y < 0.0 {
+            dir.y = -dir.y * 0.8; // spiked into the floor: bounce
+        }
+        let speed = kb * 0.03 * U;
+        self.knock = dir.normalize_or(Vec3::Y) * speed;
+        self.vel = Vec3::ZERO;
+        self.fast_fall = false;
+        let tumble = kb >= 80.0;
+        if self.knock.y > 0.0 && (kb > 32.0 || !self.grounded) {
+            self.grounded = false;
+        } else if self.grounded {
+            self.knock.y = 0.0;
+        }
+        self.set(Action::Hurt {
+            frames: (kb * 0.4) as u16,
+            tumble,
+        });
+    }
+
+    /// Wriggling: each new push of the stick during the freeze moves the victim a little.
+    pub fn wriggle(&mut self) {
+        let (now, before) = (self.input.stick(), self.last.stick());
+        if !matches!(self.action, Action::Hurt { .. }) || now.length() < 0.7 || (before.length() > 0.7 && now.dot(before) > 0.5) {
+            return;
+        }
+        let step = now.normalize() * 2.6 * U;
+        let mut to = self.pos + Vec3::new(step.x, 0.0, step.y);
+        if self.grounded && !self.arena.supported(to) {
+            return;
+        }
+        if !self.grounded {
+            self.arena.keep_out(self.pos, &mut to, &self.ecb);
+        }
+        self.arena.fence(&mut to);
+        self.pos = to;
+    }
+
+    /// Directional influence, applied as hitlag ends: the stick bends the launch up to 18 degrees.
+    pub fn influence(&mut self) {
+        let Action::Hurt { .. } = self.action else { return };
+        let s = self.input.stick();
+        let lift = if self.input.held(b::DOWN) {
+            -1.0
+        } else if self.input.held(b::JUMP) {
+            1.0
+        } else {
+            0.0
+        };
+        let want = Vec3::new(s.x, lift, s.y).clamp_length_max(1.0);
+        let Some(dir) = self.knock.try_normalize() else { return };
+        let side = want - dir * want.dot(dir);
+        if side.length() > 0.05 {
+            let axis = dir.cross(side).normalize();
+            let turn = Quat::from_axis_angle(axis, 18f32.to_radians() * side.length());
+            self.knock = turn * self.knock;
+        }
+    }
+}
+
+pub fn flat(v: Vec3) -> Vec2 {
+    Vec2::new(v.x, v.z)
+}
