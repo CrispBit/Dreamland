@@ -34,11 +34,14 @@ struct Bar(usize);
 struct Help;
 
 const LINES: usize = 11;
-const CONTROLS: usize = 9;
+pub const CONTROLS: usize = 9;
 
-const HELP: [[&str; 3]; 16] = [
+const HELP: [[&str; 3]; 19] = [
     ["", "Controller", "Keyboard"],
-    ["Move", "Left stick", "WASD (Alt: walk)"],
+    ["Move", "Left stick", "WASD"],
+    ["  gently", "a light tilt", "MX: Alt or X   MY: V or Z"],
+    ["  more angles", "any", "diagonal + MX or MY"],
+    ["  finer still", "", "and an arrow"],
     ["Attack", "A", "J (E: upward)"],
     ["Special", "B", "K"],
     ["Jump, hold to fly", "X or Y (let go: hover)", "Space"],

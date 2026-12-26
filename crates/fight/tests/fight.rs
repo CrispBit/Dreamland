@@ -55,6 +55,19 @@ fn attack_beats_grab() {
 }
 
 #[test]
+fn a_trade_hits_both_the_same() {
+    let sweep = Input::new(Vec2::ZERO, Vec2::new(0.0, -1.0), 0);
+    for i in [press(b::ATTACK), sweep] {
+        let mut w = close([Kind::Third, Kind::Third]);
+        let ev = run(&mut w, 60, |t| [if t == 0 { i } else { NONE }; 2]);
+        assert!(hit(&ev, 0) && hit(&ev, 1), "{ev:?}");
+        let [a, c] = &w.fighters;
+        assert_eq!(a.percent, c.percent);
+        assert!((a.pos.length() - c.pos.length()).abs() < 1e-3, "{} {}", a.pos, c.pos);
+    }
+}
+
+#[test]
 fn grab_beats_shield() {
     let mut w = close(T2);
     let ev = run(&mut w, 30, |i| [press(if i == 6 { b::GRAB } else { 0 }), press(b::SHIELD)]);
@@ -963,6 +976,242 @@ fn nobody_sinks_into_the_floor_or_jumps_on_landing() {
                 before = now;
             }
             assert!(w.fighters[0].grounded);
+        }
+    }
+}
+
+/// How someone caught in a move of many hits holds the stick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Escape {
+    Still,
+    /// Away all the time.
+    Hold,
+    /// Away again and again from long before, as fast as a thumb goes.
+    Mash,
+    /// Two pushes, but only well after each hit has landed.
+    Late,
+    /// Two pushes as each hit after the first lands.
+    Read,
+}
+
+/// Catch someone with the first hit of `m`, and count how many of its hits land.
+fn caught(by: Kind, m: Move, height: f32, how: Escape, side: Vec2) -> usize {
+    let mut w = World::new([by, Kind::Third]);
+    w.fighters[0].pos = Vec3::new(0.0, 3.0, 0.0);
+    w.fighters[1].pos = Vec3::new(0.45, 3.0 + height, 0.0);
+    for f in &mut w.fighters {
+        f.grounded = false;
+        f.vel = Vec3::ZERO;
+    }
+    w.fighters[0].facing = Vec2::X;
+    // Someone who mashes was already at it.
+    for i in 0..if how == Escape::Mash { 32 } else { 0 } {
+        w.step([NONE, Input::new(if i % 4 < 2 { side } else { Vec2::ZERO }, Vec2::ZERO, 0)]);
+    }
+    w.fighters[0].pos = Vec3::new(0.0, 3.0, 0.0);
+    w.fighters[0].vel = Vec3::ZERO;
+    w.fighters[0].grounded = false;
+    w.fighters[0].facing = Vec2::X;
+    w.fighters[1].grounded = false;
+    w.fighters[0].action = Action::Attack { m, air: true };
+    w.fighters[0].frame = 0;
+    let (mut hits, mut since) = (0, 99);
+    for i in 0..90usize {
+        let go = match how {
+            Escape::Still => false,
+            Escape::Hold => true,
+            Escape::Mash => i % 4 < 2,
+            Escape::Late => hits > 0 && (matches!(since, 7..=8) || since >= 10),
+            // Just before the hit, let go, and once more during the freeze.
+            Escape::Read => {
+                let f = &w.fighters[0];
+                let next = move_data(by, m).unwrap().hits.iter().map(|h| h.frames.0).find(|n| *n > f.frame);
+                hits > 0 && (next.is_some_and(|n| n - f.frame <= 2 && f.hitlag == 0) || f.hitlag > 0 && since >= 2)
+            }
+        };
+        let stick = if go { side } else { Vec2::ZERO };
+        if hits == 0 {
+            // Stays where it catches him.
+            w.fighters[1].pos = Vec3::new(0.45, 3.0 + height, 0.0);
+            w.fighters[1].vel = Vec3::ZERO;
+        }
+        w.step([NONE, Input::new(stick, Vec2::ZERO, 0)]);
+        since += 1;
+        if hit(&w.events, 1) {
+            hits += 1;
+            since = 0;
+        }
+        if !matches!(w.fighters[0].action, Action::Attack { .. }) {
+            break;
+        }
+    }
+    hits
+}
+
+#[test]
+fn a_move_of_many_hits_is_only_escaped_by_reading_it() {
+    for (by, m, height, side) in [
+        (Kind::Third, Move::SkySpin, 0.0, Vec2::X),
+        (Kind::Third, Move::Rise, 0.0, Vec2::X),
+        (Kind::Flyer, Move::Uair, 1.0, Vec2::Y),
+    ] {
+        let all = move_data(by, m).unwrap().hits.len();
+        for how in [Escape::Still, Escape::Hold, Escape::Mash, Escape::Late, Escape::Read] {
+            println!(
+                "{m:?} {how:?}: {:?} of {all}",
+                [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y].map(|s| caught(by, m, height, how, s))
+            );
+        }
+        for how in [Escape::Still, Escape::Hold, Escape::Mash, Escape::Late] {
+            assert_eq!(caught(by, m, height, how, side), all, "{m:?} {how:?}");
+        }
+        assert!(caught(by, m, height, Escape::Read, side) < all, "{m:?} cannot be escaped");
+    }
+}
+
+/// How far a hit moves its victim before the launch, with this stick on each frame of the freeze.
+fn nudge(stick: impl Fn(u16) -> Vec2) -> f32 {
+    let mut w = close(T2);
+    let smash = Input::new(Vec2::ZERO, Vec2::X, 0);
+    let (mut at, mut last) = (None, 0.0);
+    for i in 0..60 {
+        let f = &w.fighters[1];
+        let s = if at.is_some() { stick(f.hitlag) } else { Vec2::ZERO };
+        let before = f.pos;
+        w.step([if i == 0 { smash } else { NONE }, Input::new(s, Vec2::ZERO, 0)]);
+        if at.is_none() && hit(&w.events, 1) {
+            at = Some(before);
+        }
+        if let Some(from) = at {
+            last = (w.fighters[1].pos - from).x;
+            if w.fighters[1].hitlag == 0 {
+                break;
+            }
+        }
+    }
+    last.abs() / dreamland_fight::fighter::PUSH
+}
+
+#[test]
+fn two_pushes_count_and_holding_adds_half_of_one() {
+    let near = |a: f32, b: f32| assert!((a - b).abs() < 0.03, "{a} is not {b}");
+    // Pushed at the start and let go: one push.
+    near(nudge(|left| if left > 8 { Vec2::X } else { Vec2::ZERO }), 1.0);
+    // Held to the end: one, and half of one.
+    near(nudge(|_| Vec2::X), 1.5);
+    // Three pushes: two count. Holding still adds its half on top.
+    let three = |hold: bool| {
+        move |left: u16| {
+            if !left.is_multiple_of(3) && left > 2 || hold && left <= 2 {
+                Vec2::X
+            } else {
+                Vec2::ZERO
+            }
+        }
+    };
+    near(nudge(three(false)), 2.0);
+    near(nudge(three(true)), 2.5);
+}
+
+#[test]
+fn someone_reeling_can_be_grabbed_but_not_twice_in_a_row() {
+    let mut w = close(T2);
+    w.fighters[1].hurt(3.0, 72.0, 60.0, 0.0, Vec2::ZERO);
+    let ev = run(&mut w, 14, |i| [press(if i == 0 { b::GRAB } else { 0 }), NONE]);
+    assert!(ev.iter().any(|e| matches!(e, Event::Grab { by: 0, .. })), "caught out of hitstun");
+    // Thrown down, and grabbed at again at once.
+    let ev = run(&mut w, 60, |i| {
+        [
+            press(if i < 6 {
+                0
+            } else if i == 8 {
+                b::DOWN
+            } else if i.is_multiple_of(2) {
+                b::GRAB
+            } else {
+                0
+            }),
+            NONE,
+        ]
+    });
+    assert!(hit(&ev, 1));
+    assert!(!ev.iter().any(|e| matches!(e, Event::Grab { .. })), "no chain grabs");
+}
+
+#[test]
+fn the_same_move_over_and_over_gets_weaker() {
+    let mut f = Fighter::new(Kind::Third, Vec3::ZERO, Vec2::X);
+    let id = Move::UpTilt.id();
+    assert_eq!(f.freshness(id), 1.0);
+    let mut last = 1.0;
+    for _ in 0..9 {
+        f.wear(id);
+        assert!(f.freshness(id) < last);
+        last = f.freshness(id);
+    }
+    assert!(last > 0.5);
+    for _ in 0..9 {
+        f.wear(Move::Nair.id());
+    }
+    assert_eq!(f.freshness(id), 1.0);
+}
+
+#[test]
+fn three_punches_in_a_row_are_a_string() {
+    for foe in [Kind::Third, Kind::Robot] {
+        for percent in [0.0, 60.0] {
+            let mut w = close([Kind::Third, foe]);
+            w.fighters[1].percent = percent;
+            let ev = run(&mut w, 60, |i| [press(if i % 6 < 3 { b::ATTACK } else { 0 }), NONE]);
+            let best = ev.iter().map(|e| if let Event::Hit { strung, .. } = e { *strung } else { 0 }).max();
+            assert!(best >= Some(3), "{foe:?} at {percent}: {best:?}");
+        }
+    }
+}
+
+/// Whether some jump and some wait after it lands `c` out of a down throw before the victim can act.
+fn down_throw_into(foe: Kind, percent: f32, c: Vec2, buttons: u8) -> bool {
+    let mut w = close([Kind::Third, foe]);
+    w.fighters[1].percent = percent;
+    w.fighters[1].grounded = true;
+    w.fighters[1].pos = Vec3::new(0.0, 0.0, -0.4);
+    w.fighters[1].action = Action::Held;
+    w.fighters[0].action = Action::Throwing { t: data::Throw::Down };
+    run(&mut w, data::Throw::Down.total() as usize + 6, |_| [NONE; 2]);
+    [0, 2, 12].iter().any(|jump| {
+        (0..30).any(|wait| {
+            let mut w = w.clone();
+            for i in 0..wait + 14 {
+                let to = w.fighters[1].pos - w.fighters[0].pos;
+                let stick = Vec2::new(to.x, to.z).clamp_length_max(1.0);
+                let jump = if i < *jump { b::JUMP } else { 0 };
+                let go = i == wait;
+                w.step([
+                    Input::new(
+                        if go { Vec2::ZERO } else { stick },
+                        if go { c } else { Vec2::ZERO },
+                        jump | if go { buttons } else { 0 },
+                    ),
+                    NONE,
+                ]);
+                if w.events.iter().any(|e| matches!(e, Event::Hit { by: 0, strung: 2.., .. })) {
+                    return true;
+                }
+            }
+            false
+        })
+    })
+}
+
+#[test]
+fn a_down_throw_leads_on() {
+    for foe in [Kind::Third, Kind::Robot] {
+        for percent in [0.0, 30.0, 60.0, 90.0] {
+            let all = [("neutral air", Vec2::ZERO, b::ATTACK), ("up air", Vec2::Y, 0)];
+            assert!(
+                all.iter().any(|(_, c, k)| down_throw_into(foe, percent, *c, *k)),
+                "{foe:?} at {percent}"
+            );
         }
     }
 }

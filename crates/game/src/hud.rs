@@ -21,7 +21,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(FixedUpdate, struck.in_set(crate::Tick).after(crate::tick))
         .add_systems(
             Update,
-            (plates, numbers, markers, announce, result).run_if(resource_exists::<Match>),
+            (plates, numbers, combos, markers, announce, result).run_if(resource_exists::<Match>),
         );
 }
 
@@ -68,12 +68,23 @@ impl FromWorld for Art {
 
 /// How recently and how hard each fighter was hit, for the numbers to jump.
 #[derive(Resource, Default)]
-struct Pop([f32; 2]);
+struct Pop {
+    /// How freshly each has been hit.
+    hit: [f32; 2],
+    /// The string each is in, or was in last: hits, damage, and ticks since the last one.
+    string: [(u8, f32, u32); 2],
+}
+
+/// Ticks a finished string stays up.
+const SHOWN: u32 = 55;
 
 #[derive(Component)]
 pub struct Hud;
 #[derive(Component)]
 struct Percent(usize);
+/// Hits in a row taken by a fighter, over its plate.
+#[derive(Component)]
+struct Combo(usize);
 #[derive(Component)]
 struct Name(usize);
 #[derive(Component)]
@@ -208,6 +219,16 @@ fn plate(row: &mut ChildSpawnerCommands, art: &Art, who: usize, stocks: bool) {
         slab(side(who), 0.88),
     ))
     .with_children(|p| {
+        p.spawn((
+            Combo(who),
+            art.loud("", 5.2, Color::WHITE),
+            Node {
+                position_type: PositionType::Absolute,
+                left: vh(15.5),
+                top: vh(-7.4),
+                ..default()
+            },
+        ));
         p.spawn((
             Node {
                 border: UiRect::all(vh(0.55)),
@@ -349,13 +370,17 @@ fn banner(commands: &mut Commands, art: &Art) {
         });
 }
 
-fn struck(mut pop: ResMut<Pop>, mut happened: MessageReader<Happened>) {
-    for p in &mut pop.0 {
+fn struck(m: Res<Match>, mut pop: ResMut<Pop>, mut happened: MessageReader<Happened>) {
+    for p in &mut pop.hit {
         *p *= 0.86;
     }
+    for s in &mut pop.string {
+        s.2 = s.2.saturating_add(1);
+    }
     for Happened(e) in happened.read() {
-        if let Event::Hit { who, damage, .. } = e {
-            pop.0[*who] = pop.0[*who].max((0.35 + damage / 20.0).min(1.0));
+        if let Event::Hit { who, damage, strung, .. } = e {
+            pop.hit[*who] = pop.hit[*who].max((0.35 + damage / 20.0).min(1.0));
+            pop.string[*who] = (*strung, m.fight.fighters[*who].strung_damage, 0);
         }
     }
 }
@@ -382,7 +407,7 @@ fn numbers(m: Res<Match>, pop: Res<Pop>, time: Res<Time<Real>>, mut q: Query<(&P
     for (p, mut text, mut color, mut place) in &mut q {
         let f = &m.fight.fighters[p.0];
         text.set_if_neq(Text(format!("{:.0}%", f.percent.floor())));
-        let k = pop.0[p.0];
+        let k = pop.hit[p.0];
         let c = heat(f.percent).mix(&Color::srgb(1.0, 0.25, 0.2), (k - 0.5).max(0.0));
         color.set_if_neq(TextColor(c));
         let shake = if k > 0.05 { k * 1.3 } else { 0.0 };
@@ -392,6 +417,22 @@ fn numbers(m: Res<Match>, pop: Res<Pop>, time: Res<Time<Real>>, mut q: Query<(&P
             scale: Vec2::splat(1.0 + k * 0.24),
             rotation: Rot2::radians((t * 1.1).sin() * 0.07 * shake),
         };
+    }
+}
+
+/// "4 hits 31%" over the plate of whoever is taking them.
+fn combos(pop: Res<Pop>, mut q: Query<(&Combo, &mut Text, &mut TextColor, &mut UiTransform)>) {
+    for (c, mut text, mut color, mut place) in &mut q {
+        let (hits, damage, age) = pop.string[c.0];
+        let up = hits > 1 && age < SHOWN;
+        text.set_if_neq(Text(if up { format!("{hits} hits  {damage:.0}%") } else { String::new() }));
+        // Lands big on each hit, then fades.
+        let slam = (-(age as f32) * 0.35).exp();
+        let left = ((SHOWN as f32 - age as f32) / 12.0).clamp(0.0, 1.0);
+        // From yellow to red hot.
+        let tint = Color::srgb(1.0, 0.86, 0.30).mix(&Color::srgb(1.0, 0.36, 0.14), (f32::from(hits) * 0.12 - 0.24).clamp(0.0, 1.0));
+        color.set_if_neq(TextColor(tint.with_alpha(left)));
+        place.scale = Vec2::splat(1.0 + slam * 0.35 + (f32::from(hits) * 0.03).min(0.24));
     }
 }
 

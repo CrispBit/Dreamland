@@ -197,12 +197,16 @@ fn role(name: &str) -> Role {
     ron::from_str::<Named>(name).map_or(Role::Follow, Named::role)
 }
 
+/// What the dye of the second third's clothes does to the first's.
+const OTHER: Color = Color::linear_rgb(3.4, 0.55, 0.22);
+
 const FINGERS: [&str; 5] = ["thumb", "index", "middle", "ring", "pinky"];
 
 #[allow(clippy::too_many_arguments)]
 fn ready(
     on: On<WorldInstanceReady>,
     mut commands: Commands,
+    cast: Res<Cast>,
     bodies: Query<&Body>,
     children: Query<&Children>,
     nodes: Query<(&Name, &Transform)>,
@@ -211,6 +215,9 @@ fn ready(
     mut toons: ResMut<Assets<Toon>>,
 ) {
     let Ok(body) = bodies.get(on.entity) else { return };
+    // Two of the third in one fight: the other one wears red.
+    let third = |i: usize| cast.actors.get(i).is_some_and(|a| matches!(a.look, Look::Third { .. }));
+    let other = body.who == 1 && third(0) && third(1);
     let mut materials = vec![];
     let (mut hands, mut gloves) = (None, None);
     for e in children.iter_descendants(on.entity) {
@@ -227,6 +234,9 @@ fn ready(
             // Cloth has an inside: a high kick shows it.
             base.cull_mode = None;
             base.double_sided = true;
+        }
+        if other && base.base_color_texture.is_some() {
+            base.base_color = OTHER;
         }
         let h = toons.add(Toon {
             base,

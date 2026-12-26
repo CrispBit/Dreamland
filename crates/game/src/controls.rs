@@ -1,11 +1,15 @@
 //! Keyboard and controller to one [`Input`] per tick.
+//!
+//! A keyboard has eight directions, all the way or not at all. Two modifiers, MX and MY, give it the
+//! rest, as on the box controllers people play Melee with. See [`angle`].
 
 use crate::camera::Eye;
+use bevy::input::gamepad::{AxisSettings, GamepadSettings};
 use bevy::prelude::*;
 use dreamland_fight::{Input, button as b};
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<Controls>().add_systems(Update, read);
+    app.init_resource::<Controls>().add_systems(Update, (plug, read).chain());
 }
 
 #[derive(Resource, Default)]
@@ -62,19 +66,83 @@ const PAD: [(GamepadButton, u8); 9] = [
     (GamepadButton::DPadDown, b::DOWN),
 ];
 
-fn read(mut c: ResMut<Controls>, keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, eye: Res<Eye>) {
+const MX: [KeyCode; 2] = [KeyCode::AltLeft, KeyCode::KeyX];
+const MY: [KeyCode; 2] = [KeyCode::KeyV, KeyCode::KeyZ];
+
+/// How far one direction goes with MX, with MY, and any direction with both.
+const PART: (f32, f32, f32) = (0.66, 0.34, 0.5);
+
+/// The stick a keyboard means. `keys` are the directions held, -1 to 1 each way, and `tune` the arrows.
+///
+/// With one direction a modifier holds back: MX most of the way, MY a third. With two it turns the
+/// diagonal, at full strength: MX toward left and right, MY toward up and down. The arrows then
+/// tune that, so there is an angle every 7.5 degrees all the way round. Returns whether they did.
+fn angle(keys: Vec2, mx: bool, my: bool, tune: Vec2) -> (Vec2, bool) {
+    let way = keys.normalize_or_zero();
+    let diagonal = keys.x != 0.0 && keys.y != 0.0;
+    match (mx, my) {
+        (false, false) => (way, false),
+        (true, true) => (way * PART.2, false),
+        _ if !diagonal => (way * if mx { PART.0 } else { PART.1 }, false),
+        _ => {
+            // Down and left turn it nearer the modifier's own axis, up and right nearer the diagonal.
+            let step: f32 = match (tune.x, tune.y) {
+                (_, y) if y < 0.0 => -2.0,
+                (x, _) if x < 0.0 => -1.0,
+                (_, y) if y > 0.0 => 1.0,
+                (x, _) if x > 0.0 => 2.0,
+                _ => 0.0,
+            };
+            let off = (22.5 + 7.5 * step).to_radians();
+            let (far, near) = (off.cos(), off.sin());
+            let v = if mx { Vec2::new(far, near) } else { Vec2::new(near, far) };
+            (v * keys.signum(), tune != Vec2::ZERO)
+        }
+    }
+}
+
+/// A stick is dead in the middle and full a little before its rim, which worn ones never reach.
+const REST: f32 = 0.12;
+const RIM: f32 = 0.95;
+/// The fight takes less than this for nothing, so the lightest tilt starts there.
+const LEAST: f32 = 0.26;
+
+/// A controller's stick: any angle as it is, any strength from [`LEAST`] to all the way.
+fn tilt(raw: Vec2) -> Vec2 {
+    let far = raw.length();
+    if far < REST {
+        return Vec2::ZERO;
+    }
+    let k = ((far - REST) / (RIM - REST)).min(1.0);
+    raw / far * LEAST.lerp(1.0, k)
+}
+
+/// Bevy rounds small values off on each axis by itself, which bends every angle near up, down, left
+/// and right. [`tilt`] does it by distance instead.
+fn plug(mut pads: Query<&mut GamepadSettings, Added<GamepadSettings>>) {
+    for mut s in &mut pads {
+        if let Ok(raw) = AxisSettings::new(-1.0, 0.0, 0.0, 1.0, 0.0) {
+            s.default_axis_settings = raw;
+        }
+    }
+}
+
+fn read(mut c: ResMut<Controls>, keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, eye: Res<Eye>, mut tuning: Local<bool>) {
     let axis = |neg: KeyCode, pos: KeyCode| keys.pressed(pos) as i8 as f32 - keys.pressed(neg) as i8 as f32;
-    let mut stick = Vec2::new(axis(KeyCode::KeyA, KeyCode::KeyD), axis(KeyCode::KeyS, KeyCode::KeyW));
+    let way = Vec2::new(axis(KeyCode::KeyA, KeyCode::KeyD), axis(KeyCode::KeyS, KeyCode::KeyW));
     let mut cstick = Vec2::new(
         axis(KeyCode::ArrowLeft, KeyCode::ArrowRight),
         axis(KeyCode::ArrowDown, KeyCode::ArrowUp),
     );
+    let (mut stick, tuned) = angle(way, keys.any_pressed(MX), keys.any_pressed(MY), cstick);
+    // Arrows that turned the stick are no attack, not even if they are let go last.
+    *tuning = tuned || *tuning && cstick != Vec2::ZERO;
+    if *tuning {
+        cstick = Vec2::ZERO;
+    }
     // E is the up tilt: attack with the right stick held only part way.
     if keys.pressed(KeyCode::KeyE) {
         cstick = Vec2::new(0.0, 0.5);
-    }
-    if keys.pressed(KeyCode::AltLeft) {
-        stick *= 0.5; // walk
     }
     let (mut held, mut tapped) = (0, 0);
     for (k, bit) in KEYS {
@@ -82,11 +150,12 @@ fn read(mut c: ResMut<Controls>, keys: Res<ButtonInput<KeyCode>>, pads: Query<&G
         tapped |= if keys.just_pressed(k) { bit } else { 0 };
     }
     for pad in &pads {
-        if pad.left_stick().length() > stick.length() {
-            stick = pad.left_stick();
+        let (left, right) = (tilt(pad.left_stick()), tilt(pad.right_stick()));
+        if left.length() > stick.length() {
+            stick = left;
         }
-        if pad.right_stick().length() > cstick.length() {
-            cstick = pad.right_stick();
+        if right.length() > cstick.length() {
+            cstick = right;
         }
         for (k, bit) in PAD {
             held |= if pad.pressed(k) { bit } else { 0 };
@@ -178,5 +247,98 @@ mod tests {
         let i = app.world().resource::<Controls>().peek();
         assert!(i.stick().distance(Vec2::NEG_Y) < 0.02, "{}", i.stick());
         assert!(i.cstick().distance(Vec2::NEG_X) < 0.02, "{}", i.cstick());
+    }
+
+    fn hold(app: &mut App, held: &[KeyCode]) -> Input {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset_all();
+        for k in held {
+            keys.press(*k);
+        }
+        app.update();
+        app.world_mut().resource_mut::<Controls>().take()
+    }
+
+    #[test]
+    fn the_modifiers_reach_every_angle() {
+        use KeyCode::*;
+        let (mut app, _) = plugged();
+        app.world_mut().resource_mut::<Eye>().forward = Vec2::NEG_Y;
+        let mut found = vec![];
+        for way in [
+            vec![KeyD],
+            vec![KeyD, KeyW],
+            vec![KeyW],
+            vec![KeyW, KeyA],
+            vec![KeyA],
+            vec![KeyA, KeyS],
+            vec![KeyS],
+            vec![KeyS, KeyD],
+        ] {
+            for m in [None, Some(AltLeft), Some(KeyV)] {
+                for t in [None, Some(ArrowUp), Some(ArrowDown), Some(ArrowLeft), Some(ArrowRight)] {
+                    if t.is_some() && (m.is_none() || way.len() == 1) {
+                        continue; // the arrows attack
+                    }
+                    hold(&mut app, &[]);
+                    let i = hold(&mut app, &way.iter().copied().chain(m).chain(t).collect::<Vec<_>>());
+                    assert_eq!(i.cstick(), Vec2::ZERO);
+                    if m.is_none() || way.len() == 2 {
+                        assert!(i.stick().length() > 0.98, "{way:?} {m:?} {t:?}");
+                        found.push(i.stick().to_angle().to_degrees().rem_euclid(360.0));
+                    }
+                }
+            }
+        }
+        found.sort_by(f32::total_cmp);
+        assert_eq!(found.len(), 48);
+        for (n, a) in found.iter().enumerate() {
+            assert!((a - n as f32 * 7.5).abs() < 0.5, "{n}: {a}");
+        }
+    }
+
+    #[test]
+    fn the_modifiers_hold_back() {
+        use KeyCode::*;
+        let (mut app, _) = plugged();
+        for (keys, far) in [
+            (vec![KeyD, AltLeft], 0.66),
+            (vec![KeyD, KeyV], 0.34),
+            (vec![KeyD, KeyW, KeyX, KeyZ], 0.5),
+        ] {
+            let i = hold(&mut app, &keys);
+            assert!((i.stick().length() - far).abs() < 0.01, "{keys:?} {}", i.stick());
+        }
+    }
+
+    /// Letting go of the modifier before the arrow must not throw out a smash.
+    #[test]
+    fn an_arrow_that_tuned_the_angle_never_attacks() {
+        use KeyCode::*;
+        let (mut app, _) = plugged();
+        hold(&mut app, &[KeyD, KeyW, AltLeft, ArrowUp]);
+        assert_eq!(hold(&mut app, &[KeyD, KeyW, ArrowUp]).cstick(), Vec2::ZERO);
+        hold(&mut app, &[KeyD, KeyW]);
+        assert_eq!(hold(&mut app, &[KeyD, KeyW, ArrowUp]).cstick(), Vec2::Y);
+    }
+
+    #[test]
+    fn a_stick_gives_every_angle_and_strength() {
+        let (mut app, pad) = plugged();
+        app.world_mut().resource_mut::<Eye>().forward = Vec2::NEG_Y;
+        for deg in (0..360).step_by(3) {
+            let way = Vec2::from_angle((deg as f32).to_radians());
+            for far in [0.2, 0.5, 0.8, 1.0] {
+                axis(&mut app, pad, GamepadAxis::LeftStickX, way.x * far);
+                axis(&mut app, pad, GamepadAxis::LeftStickY, way.y * far);
+                app.update();
+                let s = app.world().resource::<Controls>().peek().stick();
+                // Up on the stick is away from the camera, so -Y here.
+                let off = Vec2::new(s.x, -s.y).angle_to(way).to_degrees().abs();
+                assert!(off < 1.5, "{deg} at {far}: {s}, {off} off");
+                let want = LEAST.lerp(1.0, ((far - REST) / (RIM - REST)).min(1.0));
+                assert!((s.length() - want).abs() < 0.01, "{deg} at {far}: {} for {want}", s.length());
+            }
+        }
     }
 }

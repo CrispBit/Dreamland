@@ -19,7 +19,25 @@ pub const STOCKS: u8 = 3;
 const BLACKOUT_FRAMES: u16 = 150;
 const L_CANCEL_WINDOW: u16 = 7;
 const TECH_WINDOW: u16 = 20;
-const BUFFER: u16 = 4;
+const BUFFER: u16 = 6;
+/// How far one push of the stick moves someone frozen by a hit. This is smash DI.
+pub const PUSH: f32 = 3.0 * U;
+/// Pushes that count for each hit.
+pub const PUSHES: f32 = 2.0;
+/// Holding the stick as the freeze ends moves half as far as a push, on top of the pushes. This is ASDI.
+const DRIFT: f32 = 0.5;
+/// A push this many frames before the hit counts too: seeing it coming is what smash DI is about.
+const FORESIGHT: u16 = 5;
+/// Pushing this often within a moment is flailing, not reading, and is worth only this much.
+const FLAILING: f32 = 2.4;
+const FLAIL_WORTH: f32 = 0.2;
+/// Frames a light hit leaves someone open for who was lying down.
+const RESET: u16 = 22;
+/// Frames after a hold in which nobody can be grabbed again.
+pub const GRAB_REST: u16 = 60;
+/// How much of its damage a move loses for each of the last nine hits that was the same move, the
+/// newest first, as in Melee.
+const STALE: [f32; 9] = [0.09, 0.08, 0.07, 0.06, 0.05, 0.04, 0.03, 0.02, 0.01];
 /// Energy at which the third drops out of flight.
 const LEAST_FLIGHT: f32 = 4.0;
 /// Frames the third stays level in flight after jump is let go.
@@ -129,6 +147,8 @@ pub struct Fighter {
     pub hitlag: u16,
     pub invuln: u16,
     pub fast_fall: bool,
+    /// Rushed since it last stood on the ground: once is all it gets.
+    pub rushed: bool,
     /// Turning over in a second jump: 1 forward, -1 backward, 0 not at all.
     pub flip: i8,
     pub charge: u16,
@@ -149,6 +169,25 @@ pub struct Fighter {
     /// What it meets the stage with.
     pub ecb: Ecb,
     pub mash: u16,
+    /// What its last hits were, the newest first.
+    recent: [u8; 9],
+    /// How fresh the move it is hitting with was.
+    pub fresh: f32,
+    /// Frames in which it cannot be grabbed.
+    pub grab_proof: u16,
+    /// Frames since the stick was last pushed, and how much of that there was lately.
+    pushed: u16,
+    flail: f32,
+    /// How many pushes have counted since the last hit.
+    nudged: f32,
+    /// A push made just before the hit, waiting for the freeze.
+    foreseen: Vec3,
+    /// Held by a move of many hits: frames left, and where, from the feet of whoever does it.
+    pub dragged: u16,
+    pub drag: Vec3,
+    /// Hits taken in a row without a chance to act, and the damage they did.
+    pub strung: u8,
+    pub strung_damage: f32,
     pub events: Vec<Cue>,
 }
 
@@ -173,6 +212,8 @@ pub enum Cue {
     /// The flyer's leaves gave out, or are ready again.
     Spent,
     Rested,
+    /// Out of the hold of a move of many hits.
+    Slip,
     /// A shield held up until it broke by itself.
     WornOut,
 }
@@ -219,6 +260,7 @@ impl Fighter {
             hitlag: 0,
             invuln: 0,
             fast_fall: false,
+            rushed: false,
             flip: 0,
             charge: 0,
             hit_groups: 0,
@@ -234,6 +276,17 @@ impl Fighter {
             perch: Arena::floating().floor_disc(),
             ecb: Ecb::standing(kind),
             mash: 0,
+            recent: [0; 9],
+            fresh: 1.0,
+            grab_proof: 0,
+            pushed: 999,
+            flail: 0.0,
+            nudged: 0.0,
+            foreseen: Vec3::ZERO,
+            dragged: 0,
+            drag: Vec3::ZERO,
+            strung: 0,
+            strung_damage: 0.0,
             events: vec![],
         }
     }
@@ -323,6 +376,31 @@ impl Fighter {
             }
     }
 
+    /// In no state to do anything about the next hit.
+    pub fn helpless(&self) -> bool {
+        match self.action {
+            Action::Hurt { frames, .. } => self.frame < frames,
+            Action::Held | Action::Dizzy | Action::Blackout { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// What is left of a move's damage after using it over and over.
+    pub fn freshness(&self, id: u8) -> f32 {
+        let stale = self.recent.iter().zip(STALE).filter(|(m, _)| **m == id);
+        1.0 - stale.map(|(_, s)| s).sum::<f32>()
+    }
+
+    /// Remember a hit with `id`, never 0.
+    pub fn wear(&mut self, id: u8) {
+        self.recent.rotate_right(1);
+        self.recent[0] = id;
+    }
+
+    pub fn refresh(&mut self) {
+        self.recent = [0; 9];
+    }
+
     pub fn shielding(&self) -> bool {
         matches!(self.action, Action::Shield | Action::ShieldStun { .. })
     }
@@ -360,11 +438,23 @@ impl Fighter {
         self.last = self.input;
         self.input = input;
         for i in 0..6 {
-            self.since[i] = if self.pressed(bit(i)) { 0 } else { self.since[i].saturating_add(1) };
+            self.since[i] = match self.pressed(bit(i)) {
+                true => 0,
+                // Presses wait out the freeze of a hit, so what comes next can be asked for during it.
+                false if self.hitlag > 0 => self.since[i],
+                false => self.since[i].saturating_add(1),
+            };
         }
         self.jump_held = if input.held(b::JUMP) { self.jump_held.saturating_add(1) } else { 0 };
         if self.input.buttons & !self.last.buttons != 0 {
             self.mash += 1;
+        }
+        self.flail = (self.flail - 0.06).max(0.0);
+        if self.pushes() {
+            self.pushed = 0;
+            self.flail = (self.flail + 1.0).min(FLAILING * 1.6);
+        } else {
+            self.pushed = self.pushed.saturating_add(1);
         }
         // Counted here, where presses during the freeze of a hit are seen too.
         if self.pressed(b::ATTACK)
@@ -385,6 +475,11 @@ impl Fighter {
         self.invuln = self.invuln.saturating_sub(1);
         self.drop_through = self.drop_through.saturating_sub(1);
         self.ledge_cooldown = self.ledge_cooldown.saturating_sub(1);
+        self.grab_proof = self.grab_proof.saturating_sub(1);
+        if self.grounded && self.move_data().is_none() || self.action == Action::Ledge {
+            self.rushed = false;
+        }
+        self.dragged = self.dragged.saturating_sub(1);
         self.air_time = if self.grounded { 0 } else { self.air_time.saturating_add(1) };
         if !self.shielding() {
             self.shield = (self.shield + 0.07).min(SHIELD_MAX);
@@ -403,6 +498,10 @@ impl Fighter {
         }
         self.tire();
         self.act(target);
+        if !self.helpless() {
+            self.strung = 0;
+            self.strung_damage = 0.0;
+        }
         self.physics();
     }
 
@@ -531,11 +630,15 @@ impl Fighter {
                 if self.special(target) {
                     return;
                 }
+                let c = self.input.cstick();
+                if c.y > 0.6 && self.last.cstick().y < 0.6 {
+                    return self.start_attack(Move::UpSmash, false, target);
+                }
                 if self.frame > s.jump_squat {
                     self.grounded = false;
                     self.vel.y = if short { s.short_hop } else { s.full_hop };
                     // Some ground speed carries into the jump, up to a little over air speed.
-                    let v = flat(self.vel) * 0.85 + stick * s.air_speed * 0.4;
+                    let v = flat(self.vel) * 0.85 + stick * s.air_speed * 0.6;
                     let v = v.clamp_length_max(s.air_speed * 1.7);
                     (self.vel.x, self.vel.z) = (v.x, v.y);
                     self.fast_fall = false;
@@ -635,8 +738,8 @@ impl Fighter {
             }
             // The world drives these two together.
             Action::Holding { .. } | Action::Held => {}
-            Action::Throwing { .. } => {
-                if self.frame >= THROW_TOTAL {
+            Action::Throwing { t } => {
+                if self.frame >= t.total() {
                     self.set(Action::Idle);
                 }
             }
@@ -758,10 +861,10 @@ impl Fighter {
             let flicked = stick.length() > 0.85 && self.last.stick().length() < 0.6;
             let m = if down {
                 Move::DownTilt
-            } else if !standing {
-                Move::DashAttack
             } else if c.y > 0.4 {
                 Move::UpTilt
+            } else if !standing {
+                Move::DashAttack
             } else if flicked {
                 Move::ForwardSmash
             } else if stick.length() > 0.3 {
@@ -787,7 +890,8 @@ impl Fighter {
         }
         let s = self.stats();
         let stick = self.input.stick();
-        if self.pressed(b::JUMP) && self.air_jumps > 0 {
+        if self.buffered(b::JUMP) && self.air_jumps > 0 {
+            self.eat(b::JUMP);
             self.air_jumps -= 1;
             self.vel.y = s.air_jump;
             let v = stick * s.air_speed;
@@ -907,7 +1011,7 @@ impl Fighter {
         } else {
             Move::Bolt
         };
-        if move_data(self.kind, m).is_none() {
+        if move_data(self.kind, m).is_none() || m == Move::Rush && self.rushed {
             return false;
         }
         self.eat(b::SPECIAL);
@@ -967,6 +1071,9 @@ impl Fighter {
             let special = matches!(m, Move::Bolt | Move::Rush | Move::Rise | Move::Discharge);
             let most = if special { data.energy } else { (self.energy - 1.0).max(0.0) };
             self.add_energy(-data.energy.min(most));
+        }
+        if m == Move::Rush && self.kind == Kind::Third {
+            self.rushed = true;
         }
         if matches!(m, Move::Rise | Move::Rush) {
             self.fast_fall = false;
@@ -1054,6 +1161,10 @@ impl Fighter {
                 } else {
                     self.vel *= 0.86;
                 }
+                // Stays with whoever it hit.
+                if self.hit_groups != 0 {
+                    self.vel *= 0.55;
+                }
             }
             // The third rides a bolt of lightning, bent by the stick as it goes.
             Move::Rise if self.kind == Kind::Third => {
@@ -1105,7 +1216,7 @@ impl Fighter {
             }
             Move::Rise => {
                 if self.frame == 6 {
-                    let s = self.input.stick() * 1.7 * U;
+                    let s = self.input.stick() * 2.2 * U;
                     self.grounded = false;
                     self.vel = Vec3::new(s.x, 4.4 * U, s.y);
                 }
@@ -1120,7 +1231,8 @@ impl Fighter {
         if matches!(m, Move::Nair | Move::Fair | Move::Bair | Move::Uair | Move::Dair) && !self.aloft() {
             self.try_fast_fall();
         }
-        if self.frame >= d.iasa {
+        let free = if self.hit_groups != 0 { d.after_hit.min(d.iasa) } else { d.iasa };
+        if self.frame >= free {
             let grounded = self.grounded;
             if grounded && !air {
                 if self.ground_options(target, true) {
@@ -1285,7 +1397,9 @@ impl Fighter {
                         }
                     }
                     let terminal = if self.fast_fall { s.fast_fall } else { s.fall };
-                    self.vel.y = if self.fast_fall {
+                    self.vel.y = if self.dragged > 0 {
+                        self.vel.y // set by whoever holds it
+                    } else if self.fast_fall {
                         -s.fast_fall
                     } else {
                         (self.vel.y - s.gravity).max(-terminal)
@@ -1453,6 +1567,11 @@ impl Fighter {
 
     /// `away` is the horizontal direction from attacker to target.
     pub fn hurt(&mut self, damage: f32, angle: f32, base: f32, growth: f32, away: Vec2) {
+        let caught = self.helpless();
+        self.strung = if caught { self.strung.saturating_add(1) } else { 1 };
+        self.strung_damage = if caught { self.strung_damage + damage } else { damage };
+        // A light hit on someone lying down lifts them to their feet, wide open: the jab reset.
+        let lying = self.action == Action::Down;
         let mut kb = self.knockback(damage, base, growth);
         if self.action == Action::Crouch {
             kb *= 2.0 / 3.0;
@@ -1467,6 +1586,9 @@ impl Fighter {
             dir.y = -dir.y * 0.8; // spiked into the floor: bounce
         }
         let speed = kb * 0.03 * U;
+        self.nudged = 0.0;
+        self.foreseen = if self.pushed <= FORESIGHT { self.leaning() } else { Vec3::ZERO };
+        self.dragged = 0;
         self.knock = dir.normalize_or(Vec3::Y) * speed;
         self.vel = Vec3::ZERO;
         self.fast_fall = false;
@@ -1476,42 +1598,85 @@ impl Fighter {
         } else if self.grounded {
             self.knock.y = 0.0;
         }
+        let least = if lying && !tumble { RESET } else { 0 };
         self.set(Action::Hurt {
-            frames: (kb * 0.4) as u16,
+            frames: ((kb * 0.4) as u16).max(least),
             tumble,
         });
     }
 
-    /// Wriggling: each new push of the stick during the freeze moves the victim a little.
-    pub fn wriggle(&mut self) {
+    /// Which way the stick asks to go, with jump for up and down for down.
+    fn leaning(&self) -> Vec3 {
+        let s = self.input.stick();
+        let lift = f32::from(self.input.held(b::JUMP)) - f32::from(self.input.held(b::DOWN));
+        Vec3::new(s.x, lift, s.y).clamp_length_max(1.0)
+    }
+
+    /// The stick was pushed somewhere new on this frame.
+    fn pushes(&self) -> bool {
         let (now, before) = (self.input.stick(), self.last.stick());
-        if !matches!(self.action, Action::Hurt { .. }) || now.length() < 0.7 || (before.length() > 0.7 && now.dot(before) > 0.5) {
+        let stick = now.length() > 0.7 && (before.length() < 0.7 || now.dot(before) < 0.5);
+        stick || self.pressed(b::DOWN) || self.pressed(b::JUMP)
+    }
+
+    /// Smash DI: each push during the freeze moves the victim a little, up to [`PUSHES`] for a hit.
+    pub fn wriggle(&mut self) {
+        // The push that saw it coming counts as soon as the hit lands.
+        let saw = std::mem::take(&mut self.foreseen);
+        let push = if self.pushed == 0 { self.leaning() } else { saw };
+        if !matches!(self.action, Action::Hurt { .. }) || push.length() < 0.7 {
             return;
         }
-        let step = now.normalize() * 2.6 * U;
-        let mut to = self.pos + Vec3::new(step.x, 0.0, step.y);
+        let worth = if self.flail > FLAILING { FLAIL_WORTH } else { 1.0 };
+        let step = worth.min(PUSHES - self.nudged);
+        if step > 0.0 {
+            let way = push.normalize();
+            self.nudged += step;
+            self.shove(way * step * PUSH);
+        }
+    }
+
+    /// Move by `by`, but not through anything.
+    fn shove(&mut self, mut by: Vec3) {
+        if self.grounded {
+            by.y = 0.0;
+        }
+        let mut to = self.pos + by;
         if self.grounded && !self.arena.supported(to) {
             return;
         }
         if !self.grounded {
             self.arena.keep_out(self.pos, &mut to, &self.ecb);
+            if let Some(y) = self.arena.landing(self.pos, to, 0.0, false) {
+                to.y = y + 0.01;
+            }
         }
         self.arena.fence(&mut to);
         self.pos = to;
     }
 
-    /// Directional influence, applied as hitlag ends: the stick bends the launch up to 18 degrees.
+    /// As the freeze ends, a held stick moves the victim half a push, either stick will do, and bends
+    /// the launch by up to 18 degrees.
     pub fn influence(&mut self) {
         let Action::Hurt { .. } = self.action else { return };
-        let s = self.input.stick();
-        let lift = if self.input.held(b::DOWN) {
-            -1.0
-        } else if self.input.held(b::JUMP) {
-            1.0
+        let (want, c) = (self.leaning(), self.input.cstick());
+        let drift = if c.length() > 0.6 {
+            Vec3::new(self.facing.x * c.x, c.y, self.facing.y * c.x)
         } else {
-            0.0
+            want
         };
-        let want = Vec3::new(s.x, lift, s.y).clamp_length_max(1.0);
+        self.shove(drift * DRIFT * PUSH);
+        // Both pushes on one hit of a long move: seen coming, so out of its hold.
+        if self.dragged > 0
+            && self.nudged >= PUSHES
+            && let Some(way) = want.try_normalize()
+        {
+            self.dragged = 0;
+            self.vel = way * 1.7 * U + Vec3::Y * 0.5 * U;
+            self.action = Action::Hurt { frames: 3, tumble: false };
+            self.events.push(Cue::Slip);
+            return;
+        }
         let Some(dir) = self.knock.try_normalize() else { return };
         let side = want - dir * want.dot(dir);
         if side.length() > 0.05 {

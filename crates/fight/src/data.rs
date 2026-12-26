@@ -102,21 +102,21 @@ const THIRD: Stats = Stats {
 };
 
 const ROBOT: Stats = Stats {
-    weight: 106.0,
+    weight: 120.0,
     gravity: 0.17 * U,
     fall: 2.7 * U,
     fast_fall: 3.4 * U,
     walk: 0.7 * U,
-    dash: 1.65 * U,
-    run: 1.7 * U,
+    dash: 1.8 * U,
+    run: 1.85 * U,
     traction: 0.07 * U,
     jump_squat: 4,
     short_hop: 1.95 * U,
     full_hop: 3.35 * U,
     air_jump: 3.0 * U,
     air_jumps: 1,
-    air_speed: 1.0 * U,
-    air_accel: 0.07 * U,
+    air_speed: 1.1 * U,
+    air_accel: 0.08 * U,
     radius: 0.46,
     height: 1.75,
     flight: None,
@@ -125,19 +125,19 @@ const ROBOT: Stats = Stats {
 };
 
 const FLYER: Stats = Stats {
-    weight: 124.0,
-    air_speed: 1.3 * U,
-    air_accel: 0.06 * U,
+    weight: 132.0,
+    air_speed: 1.4 * U,
+    air_accel: 0.07 * U,
     radius: 0.46,
     flight: Some(Flight {
-        speed: 1.45 * U,
+        speed: 1.6 * U,
         rise: 1.2 * U,
         sink: -2.0 * U,
         accel: 0.1 * U,
         cost: 0.0,
         hold: 0,
-        time: 480,
-        rest: 120,
+        time: 540,
+        rest: 90,
         ceiling: 4.6,
     }),
     breaks_at: 80.0,
@@ -195,6 +195,11 @@ pub enum Move {
 }
 
 impl Move {
+    /// What wears out when it is used too often, never 0.
+    pub fn id(self) -> u8 {
+        1 + self as u8
+    }
+
     /// Only while flying, and flight goes on after it.
     pub fn sky(self) -> bool {
         matches!(self, Move::SkySpin | Move::SkyLance | Move::SkyArc | Move::SkyDrop)
@@ -267,6 +272,13 @@ pub struct Hit {
     pub group: u8,
     #[serde(default)]
     pub electric: bool,
+    /// Frames its target cannot act for on top of what the launch gives.
+    #[serde(default)]
+    pub stun: u16,
+    /// Not a launch: holds the target near for the move's next hit, for this many frames. `World::pull`
+    /// says how to get out.
+    #[serde(default)]
+    pub drag: u16,
 }
 
 impl Hit {
@@ -281,6 +293,9 @@ pub struct MoveData {
     pub total: u16,
     /// First frame another action may interrupt.
     pub iasa: u16,
+    /// The same once it has hit something, for moves that are only safe when they land.
+    #[serde(default = "never")]
+    pub after_hit: u16,
     #[serde(default)]
     pub landing_lag: u16,
     /// Landing before the first or from the second frame gives only normal landing lag.
@@ -296,6 +311,10 @@ pub struct MoveData {
     pub energy: f32,
     #[serde(default, deserialize_with = "forever")]
     pub hits: &'static [Hit],
+}
+
+fn never() -> u16 {
+    999
 }
 
 fn whenever() -> (u16, u16) {
@@ -377,16 +396,28 @@ pub enum Throw {
 }
 
 pub const THROW_RELEASE: u16 = 12;
-pub const THROW_TOTAL: u16 = 30;
 
 impl Throw {
+    pub fn id(self) -> u8 {
+        100 + self as u8
+    }
+
     /// Damage, angle, base, growth.
     pub fn hit(self) -> (f32, f32, f32, f32) {
         match self {
             Throw::Forward => (7.0, 42.0, 58.0, 62.0),
             Throw::Back => (9.0, 135.0, 60.0, 68.0),
             Throw::Up => (6.0, 90.0, 68.0, 66.0),
-            Throw::Down => (5.0, 72.0, 52.0, 42.0),
+            Throw::Down => (5.0, 84.0, 74.0, 42.0),
+        }
+    }
+
+    /// Frames until the thrower can act. Down is the one to follow up, up the one for later.
+    pub fn total(self) -> u16 {
+        match self {
+            Throw::Forward | Throw::Back => 30,
+            Throw::Up => 28,
+            Throw::Down => 24,
         }
     }
 }

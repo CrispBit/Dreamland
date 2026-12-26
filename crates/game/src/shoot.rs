@@ -3,6 +3,7 @@
 //!   dreamland --shoot DIR fight 200,400,900    bots fighting, one image per listed tick (add `flyer` for that robot)
 //!   dreamland --shoot DIR hits                 the moments around the first heavy blows
 //!   dreamland --shoot DIR film 300,900         every other tick between two ticks, for a video
+//!   dreamland --shoot DIR film 990,1330 third seed=2568    the same from another match: any seed plays out its own way
 //!   dreamland --shoot DIR moves third          one image per action, at the moment it hits (or robot, flyer)
 //!   dreamland --shoot DIR gait [robot]           the main character walking, running, dashing and stopping, side on
 //!   dreamland --shoot DIR tour 150,560         dashing, turning, jumping, falling and a combo, every other tick
@@ -52,7 +53,9 @@ pub struct Plan {
     show: Show,
     frame: u32,
     taken: usize,
-    flyer: bool,
+    foe: Kind,
+    /// Which match of all the matches the bots could play.
+    seed: u32,
     tour: Option<fn(&World) -> Input>,
     seen: u32,
     /// Fight tick of the blow being watched.
@@ -116,7 +119,12 @@ impl Plan {
                 Some("ledge") => Some(ledge),
                 _ => None,
             },
-            flyer: args.get(4).is_some_and(|a| a == "flyer"),
+            foe: match args.get(4).map(String::as_str) {
+                Some("flyer") => Kind::Flyer,
+                Some("third") => Kind::Third,
+                _ => Kind::Robot,
+            },
+            seed: args.iter().find_map(|a| a.strip_prefix("seed=")?.parse().ok()).unwrap_or(77),
         })
     }
 
@@ -464,17 +472,19 @@ fn run(
             if frame == WARMUP + 10 || frame == WARMUP + 310 {
                 retro.0 = !retro.0;
             }
-            if frame == WARMUP + 300 || frame == WARMUP + 600 {
+            if frame == WARMUP + 610 {
+                commands.insert_resource(crate::menu::Cursor(crate::menu::CONTROLS));
+            }
+            if [300, 600, 640].contains(&(frame - WARMUP.min(frame))) {
                 shot(&mut commands, format!("menu-{}", frame - WARMUP));
             }
             done = frame > WARMUP + 900;
         }
         Show::Hits(after) => {
             if frame == WARMUP {
-                let foe = if plan.flyer { Kind::Flyer } else { Kind::Robot };
                 let mut m = Match::new(
-                    [Kind::Third, foe],
-                    [Some(Bot::new(Level::Hard, 77)), Some(Bot::new(Level::Normal, 5))],
+                    [Kind::Third, plan.foe],
+                    [Some(Bot::new(Level::Hard, plan.seed)), Some(Bot::new(Level::Normal, 5))],
                 );
                 m.as_player = true;
                 commands.insert_resource(m);
@@ -509,10 +519,9 @@ fn run(
                 done = plan.frame.is_multiple_of(150);
             }
             if frame == WARMUP {
-                let mine = Bot::new(Level::Hard, 77);
-                let foe = if plan.flyer { Kind::Flyer } else { Kind::Robot };
+                let mine = Bot::new(Level::Hard, plan.seed);
                 let level = if plan.tour.is_some() { Level::Dummy } else { Level::Normal };
-                let mut m = Match::new([Kind::Third, foe], [Some(mine), Some(Bot::new(level, 5))]);
+                let mut m = Match::new([Kind::Third, plan.foe], [Some(mine), Some(Bot::new(level, 5))]);
                 m.as_player = *play;
                 commands.insert_resource(m);
                 next.set(Screen::Fight);

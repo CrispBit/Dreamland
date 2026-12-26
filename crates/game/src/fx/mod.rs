@@ -297,6 +297,32 @@ impl Effects {
                 seed: self.tick,
             });
         }
+        if power > 0.85 {
+            // One that could end it: the light splits along the launch, and rings race after them.
+            for (long, thick, c) in [(5.5, 0.30, tint * 0.9), (4.0, 0.10, hot)] {
+                self.put(Bit {
+                    cell: Cell::Streak,
+                    at: at + away * 0.6,
+                    vel: away * 0.05,
+                    drag: 1.0,
+                    size: (thick, 0.0),
+                    color: (c, NONE),
+                    life: hold + 4.0,
+                    kind: Kindof::Dash(long * 9.0),
+                    ..default()
+                });
+            }
+            for k in 1..4 {
+                let k = k as f32;
+                self.ring(
+                    at + away * (k * 0.75),
+                    away,
+                    (0.2, 2.3 - k * 0.45),
+                    tint * (0.9 - k * 0.2),
+                    12.0 + k * 4.0,
+                );
+            }
+        }
         if power > 0.4 {
             for _ in 0..(power * 9.0) as u32 {
                 let d = self.dir();
@@ -575,6 +601,11 @@ fn cued(fx: &mut Effects, f: &Fighter, cue: Cue) {
             fx.ring(f.pos + Vec3::Y * 0.1, Vec3::Y, (0.15, 1.2), c, 14.0);
             fx.ring(f.pos - Vec3::Y * 0.1, Vec3::Y, (0.1, 0.7), c * 0.6, 18.0);
         }
+        // Slipped out of a long move: a pale ring left where it had hold of him.
+        Cue::Slip => {
+            fx.ring(f.centre(), f.vel, (0.3, 1.5), PALE * 1.6, 14.0);
+            fx.glint(f.centre(), 0.9, PALE * 3.0);
+        }
         Cue::FastFall => fx.glint(f.centre(), 0.55, PALE * 2.0),
         Cue::LCancel => fx.glint(f.pos + Vec3::Y * 0.3, 0.7, PALE * 3.0),
         Cue::Dodge if f.grounded => fx.dust(f.pos, Vec3::ZERO, 4, 0.7),
@@ -685,6 +716,16 @@ fn moving(fx: &mut Effects, i: usize, f: &Fighter, tick: u32) {
     }
 }
 
+/// Around the electric hits of a move that is not a special.
+fn sparking(f: &Fighter) -> bool {
+    let Some((m, d)) = f.move_data().filter(|_| f.uses_energy()) else {
+        return false;
+    };
+    let mut live = d.hits.iter().filter(|h| h.electric).map(|h| h.frames);
+    let special = matches!(m, Move::Bolt | Move::Rush | Move::Rise | Move::Discharge);
+    !special && live.any(|(from, to)| (from.saturating_sub(8)..=to + 4).contains(&f.frame))
+}
+
 fn charge_glow(f: &Fighter, m: Move) -> bool {
     f.charge > 0 && f.hit_groups == 0 && f.move_data().is_some_and(|(_, d)| f.frame <= d.charge_at) && m != Move::Bolt
 }
@@ -751,9 +792,9 @@ fn swings(m: Res<Match>, time: Res<Time>, mut fx: ResMut<Effects>, mut batch: Re
         let electric = f.uses_energy() && d.hits.iter().any(|h| h.electric);
         let strong = matches!(mv, Move::ForwardSmash | Move::UpSmash | Move::DownSmash);
         let tint = if electric {
-            BLUE * 0.4
+            BLUE * if strong { 0.75 } else { 0.55 }
         } else {
-            PALE * if strong { 0.55 } else { 0.3 }
+            PALE * if strong { 0.62 } else { 0.36 }
         };
         for (i, on) in limbs(f.kind, mv).into_iter().enumerate() {
             let Some((tip, mid)) = rig.tips[i] else { continue };
@@ -790,6 +831,15 @@ fn swings(m: Res<Match>, time: Res<Time>, mut fx: ResMut<Effects>, mut batch: Re
                 })
                 .collect();
             batch.swoosh(&sheet);
+            if electric && live {
+                // Lightning torn off the edge of the swing.
+                let mut r = Rand::new((now * 0.5) as u32, 40 + i as u32 + b.who as u32 * 4);
+                let (a, z) = (line[line.len().saturating_sub(3)].0, line[line.len() - 1].0);
+                for _ in 0..2 {
+                    let off = r.dir() * 0.12;
+                    arc(&mut batch, &mut r, a + off, z, 0.3, 1.1);
+                }
+            }
         }
     }
 }
@@ -885,6 +935,8 @@ fn crackle(b: &mut Batch, f: &Fighter, rig: &Rig, beat: u32, seed: u32, m: &Matc
         Action::Attack { m, .. } if m.sky() => (6, 1.1),
         Action::Attack { m: Move::Bolt, .. } => (3, 1.0),
         Action::Attack { .. } if f.charge > 0 => (4, 1.0),
+        // Gathering in his hands and feet before an electric blow, gone soon after it.
+        Action::Attack { .. } if sparking(f) => (3, 1.1),
         Action::Blackout { over: true } => (5, 0.7),
         _ if f.energy > 85.0 => (4, 0.8),
         _ if f.energy > 65.0 && beat.is_multiple_of(5) => (1, 0.5),
@@ -908,9 +960,17 @@ fn crackle(b: &mut Batch, f: &Fighter, rig: &Rig, beat: u32, seed: u32, m: &Matc
         }
     }
     if arcs > 0 && !shocked {
-        // Lit gloves.
-        for (end, _) in rig.tips.iter().take(2).flatten() {
-            b.sprite(Cell::Glow, *end, 0.24, 0.0, BLUE * (0.4 * bright), 0.1);
+        // Lit gloves, or whatever he hits with.
+        let used = f.move_data().map_or([false; 4], |(m, _)| limbs(f.kind, m));
+        let strikes = sparking(f) && used.contains(&true);
+        for (i, tip) in rig.tips.iter().enumerate() {
+            let Some((end, _)) = tip else { continue };
+            if strikes && used[i] {
+                b.sprite(Cell::Glow, *end, 0.3, 0.0, BLUE * 0.55, 0.12);
+                b.sprite(Cell::Glow, *end, 0.13, 0.0, CORE * 0.55, 0.15);
+            } else if !strikes && i < 2 {
+                b.sprite(Cell::Glow, *end, 0.24, 0.0, BLUE * (0.4 * bright), 0.1);
+            }
         }
     }
     if f.action == Action::Fly && f.uses_energy() {
@@ -945,6 +1005,7 @@ fn lights(
             } => 420_000.0,
             Action::Attack { m, .. } if m.sky() => 300_000.0,
             Action::Attack { m: Move::Bolt, .. } => 160_000.0,
+            Action::Attack { .. } if sparking(f) => 130_000.0,
             _ if f.energy > 85.0 => 90_000.0,
             _ => 0.0,
         };

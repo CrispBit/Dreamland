@@ -2,12 +2,14 @@
 
 use crate::level::part::Sky as Kind;
 use crate::place::Places;
+use crate::view::{Retro, grade};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::{EnvironmentMapLight, GeneratedEnvironmentMapLight, NotShadowCaster, NotShadowReceiver};
 use bevy::pbr::{Material, MaterialPlugin};
 use bevy::prelude::*;
 use bevy::render::render_resource::*;
+use bevy::render::view::ColorGrading;
 use bevy::shader::ShaderRef;
 
 /// Toward the sun you can see. The light on the stage comes from the same side but higher, so
@@ -19,7 +21,7 @@ const DAY: Vec3 = Vec3::new(9.0, 14.0, 11.0);
 pub fn plugin(app: &mut App) {
     app.add_plugins(MaterialPlugin::<Sky>::default())
         .add_systems(Startup, setup)
-        .add_systems(Update, (choose, reflect))
+        .add_systems(Update, (choose, reflect, tint))
         .add_systems(PostUpdate, follow.before(TransformSystems::Propagate));
 }
 
@@ -67,6 +69,15 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut skies: Re
 fn follow(cam: Single<&Transform, (With<Camera3d>, Without<Dome>)>, mut domes: Query<&mut Transform, With<Dome>>) {
     for mut dome in &mut domes {
         dome.translation = cam.translation;
+    }
+}
+
+/// The grade that suits the place. Retro mode has none.
+fn tint(places: Res<Places>, retro: Res<Retro>, mut cam: Single<&mut ColorGrading, With<Camera3d>>, mut done: Local<Option<(Kind, bool)>>) {
+    let now = (places.air().sky, retro.0);
+    if *done != Some(now) {
+        *done = Some(now);
+        **cam = if retro.0 { ColorGrading::default() } else { grade(now.0) };
     }
 }
 

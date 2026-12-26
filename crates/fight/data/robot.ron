@@ -33,7 +33,7 @@
         Jab1: (
             total: 21, iasa: 18,
             hits: [
-                (frames: (5, 7), a: On(foot_l), b: Near(foot_l, (0, -0.04, 0.3)), radius: 0.28, damage: 5, angle: 65, base: 18, growth: 45),
+                (frames: (4, 7), a: On(foot_l), b: Near(foot_l, (0, -0.04, 0.3)), radius: 0.3, damage: 5, angle: 65, base: 18, growth: 45, stun: 8),
             ],
         ),
         Jab2: (
@@ -43,37 +43,44 @@
             ],
         ),
         ForwardTilt: (
-            total: 34, iasa: 31, push: (7, 1.4, 0),
+            total: 33, iasa: 27, push: (6, 1.5, 0),
             hits: [
-                (frames: (9, 12), a: On(foot_r), b: Near(foot_r, (0, -0.04, 0.3)), radius: 0.36, damage: 13, angle: 40, base: 30, growth: 85),
+                (frames: (8, 11), a: On(foot_r), b: Near(foot_r, (0, -0.04, 0.3)), radius: 0.38, damage: 13, angle: 40, base: 30, growth: 85),
+            ],
+        ),
+        // Runs a foot in under them and lifts.
+        DashAttack: (
+            total: 34, iasa: 29, after_hit: 25, push: (4, 2.0, 0),
+            hits: [
+                (frames: (8, 14), a: On(foot_r), b: Near(foot_r, (0, -0.04, 0.3)), radius: 0.4, damage: 10, angle: 74, base: 60, growth: 54),
             ],
         ),
         // Both feet at once. Slow and committed: this is the one to shield and punish.
         ForwardSmash: (
-            total: 78, iasa: 76, push: (24, 2.4, 0),
+            total: 74, iasa: 70, push: (22, 2.4, 0),
             hits: [
-                (frames: (26, 31), a: Near(foot_l, (0, -0.04, 0.2)), b: Near(foot_r, (0, -0.04, 0.2)), radius: 0.55, damage: 20, angle: 38, base: 32, growth: 96),
+                (frames: (24, 29), a: Near(foot_l, (0, -0.04, 0.2)), b: Near(foot_r, (0, -0.04, 0.2)), radius: 0.55, damage: 20, angle: 38, base: 32, growth: 96),
             ],
         ),
         // A headbutt, leaves first.
         UpTilt: (
-            total: 37, iasa: 34,
+            total: 35, iasa: 27,
             hits: [
                 (frames: (9, 15), a: On(body), b: On(rotor), radius: 0.5, damage: 13, angle: 86, base: 34, growth: 88),
             ],
         ),
-        // Spins on one foot with the other out.
+        // Spins on one foot with the other out: round once to catch, and once more to send off.
         DownTilt: (
-            total: 40, iasa: 37,
+            total: 38, iasa: 33,
             hits: [
-                (frames: (12, 16), a: On(foot_r), b: Near(foot_r, (0, -0.04, 0.3)), radius: 0.4, damage: 13, angle: 50, base: 34, growth: 84),
-                (frames: (17, 21), a: On(foot_r), b: Near(foot_r, (0, -0.04, 0.3)), radius: 0.4, damage: 13, angle: 50, base: 34, growth: 84),
+                (frames: (12, 14), a: On(foot_r), b: Near(foot_r, (0, -0.04, 0.3)), radius: 0.4, damage: 4, angle: 80, base: 20, growth: 0, drag: 8),
+                (frames: (18, 22), a: On(foot_r), b: Near(foot_r, (0, -0.04, 0.3)), radius: 0.42, damage: 10, angle: 72, base: 44, growth: 76, group: 1),
             ],
         ),
         Nair: (
-            total: 36, iasa: 32, landing_lag: 14, auto_cancel: (4, 30),
+            total: 36, iasa: 31, landing_lag: 12, auto_cancel: (4, 30),
             hits: [
-                (frames: (6, 14), a: On(foot_r), b: Near(foot_r, (0, -0.04, 0.3)), radius: 0.4, damage: 13, angle: 44, base: 26, growth: 86),
+                (frames: (5, 14), a: On(foot_r), b: Near(foot_r, (0, -0.04, 0.3)), radius: 0.44, damage: 12, angle: 54, base: 30, growth: 80),
             ],
         ),
         Bair: (
@@ -105,7 +112,6 @@
     // Moves borrowed whole.
     same: {
         Jab3: (Robot, Jab2),
-        DashAttack: (Robot, ForwardTilt),
         UpSmash: (Robot, UpTilt),
         DownSmash: (Robot, DownTilt),
         SpinKick: (Robot, DownTilt),

@@ -1,7 +1,7 @@
 # Music
 
 `main-menu.ogg` is the main menu song from I am Synthetic, made for the game by Luis Kim.
-Converted from `audio/music/main-menu/intro.wav` in <https://github.com/Abrahamh08/i-am-synthetic-assets> (July 2017 version), which is the lossless original.
+The lossless original is `art/sound/main-menu.flac`: the same samples as `intro.wav` from the assets of I am Synthetic (July 2017). Start from that one for any new version, never from the ogg.
 
 Credit: Luis Kim, who is okay with it being used in Dreamland.
 

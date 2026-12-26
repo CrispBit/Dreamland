@@ -218,6 +218,7 @@ fn cued(f: &Fighter, cue: Cue, say: &mut impl FnMut(&'static str, f32, f32)) {
         Cue::Land if matches!(f.action, Action::Down) => say("thud", 0.8, 0.06),
         Cue::Land => say(if metal { "land_metal" } else { "land" }, 0.8, 0.1),
         Cue::Dash => say("dash", 0.8, 0.1),
+        Cue::Slip => say("air_jump", 0.7, 0.05),
         Cue::Dodge => say("dodge", 0.9, 0.08),
         Cue::FastFall => say("swing_light", 0.35, 0.05),
         Cue::Tech | Cue::LCancel => say("tech", 0.7, 0.05),

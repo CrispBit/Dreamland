@@ -2,7 +2,7 @@
 
 ## Code: MIT
 
-All source code, build files, shaders (`assets/shaders/`) and the scripts in `art/` and `tools/` are under the MIT licence in [LICENSE](LICENSE).
+All source code, build files, shaders (`assets/shaders/`) and the scripts in `art/` and `tools/` (not the recording in `art/sound/`) are under the MIT licence in [LICENSE](LICENSE).
 
 ## Story, art, levels, music and sounds: all rights reserved
 
@@ -15,7 +15,7 @@ You may look at these files, and download them to build and play Dreamland for y
 - `levels/`
 - `assets/`, except `assets/shaders/` and `assets/fonts/`
 
-`assets/music/main-menu.ogg` is by Luis Kim and is used in Dreamland with permission. Any other use needs permission from Luis Kim.
+`assets/music/main-menu.ogg` and its original `art/sound/main-menu.flac` are by Luis Kim and are used in Dreamland with permission. Any other use needs permission from Luis Kim.
 
 ## Made by others
 

@@ -1,7 +1,7 @@
 //! The match: two fighters, their projectiles, and everything that happens between them.
 
 use crate::data::*;
-use crate::fighter::{Action, Cue, Fighter, START_ENERGY, flat};
+use crate::fighter::{Action, Cue, Fighter, GRAB_REST, START_ENERGY, flat};
 use crate::pose::Manner;
 use crate::stage::Arena;
 use crate::{Input, button as b, stage};
@@ -42,6 +42,8 @@ pub enum Event {
         /// Frames both fighters freeze for.
         lag: u16,
         electric: bool,
+        /// How many hits in a row this makes without a chance to act.
+        strung: u8,
     },
     Block {
         who: usize,
@@ -86,6 +88,25 @@ fn touches(was: [Vec3; 2], now: [Vec3; 2], radius: f32, f: &Fighter) -> Option<V
         .map(|(_, p)| p)
 }
 
+/// One hit about to be dealt.
+#[derive(Clone, Copy)]
+struct Blow {
+    damage: f32,
+    angle: f32,
+    base: f32,
+    growth: f32,
+    electric: bool,
+    stun: u16,
+    /// Which move it belongs to, and whether that move has hit already.
+    id: u8,
+    again: bool,
+}
+
+/// How hard a move of many hits pulls its target back to where it caught it, each frame. Between two
+/// hits it undoes a held stick, or one push. Two pushes, made as the hit lands, are out: see
+/// `Fighter::influence`.
+const PULL: f32 = 0.11;
+
 /// A hitbox that is out, in the world.
 #[derive(Clone, Copy, Debug)]
 pub struct Live {
@@ -103,6 +124,17 @@ fn hitlag(damage: f32, electric: bool) -> u16 {
 /// In the yard there is nowhere to fall, so enough damage ends it, once the last hit has played out.
 fn broken(f: &Fighter) -> bool {
     f.arena.walled && f.percent >= f.stats().breaks_at && f.hitlag == 0 && !matches!(f.action, Action::Hurt { .. } | Action::Held)
+}
+
+/// A hit about to be dealt, and what its owner was doing.
+struct Landed {
+    hit: Hit,
+    at: Vec3,
+    behind: bool,
+    m: Move,
+    charge: u16,
+    again: bool,
+    face: Vec2,
 }
 
 impl World {
@@ -142,10 +174,17 @@ impl World {
         for (f, input) in self.fighters.iter_mut().zip(inputs) {
             f.read(input);
         }
-        for i in 0..2 {
-            let o = &self.fighters[1 - i];
-            let target = (o.alive() && o.action != Action::Out).then_some(o.pos);
+        // Neither may see where the other has got to in this tick, or one side would be ahead.
+        let targets = [1, 0].map(|i: usize| {
+            let o = &self.fighters[i];
+            (o.alive() && o.action != Action::Out).then_some(o.pos)
+        });
+        let pulls = [0, 1].map(|i| self.pull(i));
+        for (i, target) in targets.into_iter().enumerate() {
             let f = &mut self.fighters[i];
+            if let Some(vel) = pulls[i] {
+                f.vel = vel;
+            }
             if f.hitlag > 0 {
                 f.hitlag -= 1;
                 f.prev = f.pos;
@@ -167,6 +206,19 @@ impl World {
         self.cues();
         self.move_bolts();
         self.knockouts();
+    }
+
+    /// How `i` is carried along if it is caught in the middle of a move.
+    fn pull(&mut self, i: usize) -> Option<Vec3> {
+        let (f, o) = (&self.fighters[i], &self.fighters[1 - i]);
+        if f.dragged == 0 || f.hitlag > 0 {
+            return None;
+        }
+        if !matches!(o.action, Action::Attack { .. }) {
+            self.fighters[i].dragged = 0;
+            return None;
+        }
+        Some(o.vel + (o.pos + f.drag - f.pos) * PULL)
     }
 
     /// Fighters are solid to each other on the ground.
@@ -222,7 +274,7 @@ impl World {
 
     fn attacks(&mut self) {
         // Work out both sides before applying either, so trades are fair.
-        let mut landed: [Option<(Hit, Vec3, bool)>; 2] = [None, None];
+        let mut landed: [Option<Landed>; 2] = [None, None];
         for (i, landed) in landed.iter_mut().enumerate() {
             let (f, o) = (&self.fighters[i], &self.fighters[1 - i]);
             if f.hitlag > 0 || o.intangible() || !o.alive() {
@@ -231,22 +283,41 @@ impl World {
             *landed = Self::live_hits(f).find_map(|l| {
                 let at = touches(l.was, l.now, l.hit.radius, o)?;
                 let behind = flat(l.now[1] - f.pos).dot(f.facing) < -0.2;
-                Some((l.hit, at, behind))
+                Some(Landed {
+                    hit: l.hit,
+                    at,
+                    behind,
+                    m: f.move_data()?.0,
+                    charge: f.charge,
+                    again: f.hit_groups != 0,
+                    face: f.facing,
+                })
             });
         }
         for (i, landed) in landed.into_iter().enumerate() {
-            let Some((h, point, behind)) = landed else { continue };
-            let f = &mut self.fighters[i];
-            f.hit_groups |= 1 << h.group;
-            let boost = 1.0 + f.charge as f32 / 60.0 * 0.37;
-            let mut away = flat(self.fighters[1 - i].pos - self.fighters[i].pos).normalize_or(self.fighters[i].facing);
+            // Both can land at once. Then both are hit, though the first has already knocked the second
+            // out of its move, so what matters about that was noted above.
+            let Some(Landed {
+                hit: h,
+                at: point,
+                behind,
+                m,
+                charge,
+                again,
+                face,
+            }) = landed
+            else {
+                continue;
+            };
+            self.fighters[i].hit_groups |= 1 << h.group;
+            let boost = 1.0 + charge as f32 / 60.0 * 0.37;
+            let mut away = flat(self.fighters[1 - i].pos - self.fighters[i].pos).normalize_or(face);
             // Mostly the way the attacker faces, bent a little by where the target stands.
-            let face = self.fighters[i].facing;
             let along = if behind { -face } else { face };
             away = (along * 0.65 + away * 0.35).normalize_or(along);
             // The rise takes its target along, whichever way it is steered.
             let steer = self.fighters[i].input.stick() * crate::fighter::RISE_STEER;
-            let rising = matches!(self.fighters[i].action, Action::Attack { m: Move::Rise, .. }) && h.growth == 0.0;
+            let rising = m == Move::Rise && h.growth == 0.0;
             let (angle, away) = if rising && steer.length() > 0.1 {
                 (libm::atan2f(1.0, steer.length()).to_degrees(), steer.normalize())
             } else if h.angle > 90.0 && behind {
@@ -254,12 +325,50 @@ impl World {
             } else {
                 (h.angle, away)
             };
-            self.strike(i, 1 - i, h.damage * boost, angle, h.base, h.growth, away, point, h.electric);
+            let blow = Blow {
+                damage: h.damage * boost,
+                angle,
+                base: h.base,
+                growth: h.growth,
+                electric: h.electric,
+                stun: h.stun,
+                id: m.id(),
+                again,
+            };
+            let clean = !self.fighters[1 - i].shielding();
+            self.strike(i, 1 - i, blow, away, point);
+            if h.drag > 0 && clean {
+                let [f, o] = [&self.fighters[i], &self.fighters[1 - i]];
+                let caught = o.pos - f.pos;
+                let o = &mut self.fighters[1 - i];
+                o.drag = caught.clamp_length_max(0.75);
+                o.dragged = h.drag;
+                o.knock = Vec3::ZERO;
+                o.grounded = false;
+                o.action = Action::Hurt {
+                    frames: h.drag + 2,
+                    tumble: false,
+                };
+            }
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn strike(&mut self, by: usize, who: usize, damage: f32, angle: f32, base: f32, growth: f32, away: Vec2, at: Vec3, electric: bool) {
+    fn strike(&mut self, by: usize, who: usize, blow: Blow, away: Vec2, at: Vec3) {
+        let Blow {
+            angle,
+            base,
+            growth,
+            electric,
+            id,
+            ..
+        } = blow;
+        let f = &mut self.fighters[by];
+        // The hits of one move wear it out together.
+        if !blow.again {
+            f.fresh = f.freshness(id);
+            f.wear(id);
+        }
+        let damage = blow.damage * f.fresh;
         let lag = hitlag(damage, electric);
         let o = &mut self.fighters[who];
         if o.shielding() {
@@ -289,6 +398,13 @@ impl World {
         // Whoever was in a hold comes out of it.
         let was = o.action;
         o.hurt(damage, angle, base, growth, away);
+        if let Action::Hurt { frames, .. } = &mut o.action {
+            *frames += blow.stun;
+        }
+        if was == Action::Held {
+            o.grab_proof = GRAB_REST;
+        }
+        let strung = o.strung;
         // Being hit wears him down but never knocks him out: only his own specials do.
         o.add_energy(-(damage * 0.35).min((o.energy - 1.0).max(0.0)));
         o.hitlag = lag;
@@ -311,6 +427,7 @@ impl World {
             away: launch,
             lag,
             electric,
+            strung,
         });
     }
 
@@ -330,10 +447,14 @@ impl World {
             let (f, o) = (&self.fighters[i], &self.fighters[1 - i]);
             let Some(now) = Self::live_grab(f) else { return false };
             let was = if f.frame > GRAB_LIVE.0 { Self::grab(f, true) } else { now };
+            // Reeling from a hit, or in the air within reach: both can be caught, as in Melee.
             let free = !o.intangible()
                 && o.alive()
-                && o.grounded
-                && !matches!(o.action, Action::Held | Action::Hurt { .. } | Action::Down | Action::Holding { .. });
+                && o.grab_proof == 0
+                && !matches!(
+                    o.action,
+                    Action::Held | Action::Down | Action::Holding { .. } | Action::Throwing { .. }
+                );
             free && touches(was, now, GRAB_RADIUS, o).is_some()
         });
         // Two at once: their hands meet, and neither has hold of the other.
@@ -346,6 +467,9 @@ impl World {
             o.energy = START_ENERGY;
         }
         o.set(Action::Held);
+        o.grounded = true;
+        o.hitlag = 0;
+        o.dragged = 0;
         o.mash = 0;
         let frames = 80 + (o.percent * 0.9) as u16;
         self.fighters[i].set(Action::Holding { frames });
@@ -377,6 +501,7 @@ impl World {
                     if let Some(t) = throw.filter(|_| f.frame > 4) {
                         self.fighters[i].set(Action::Throwing { t });
                     } else if f.frame + self.fighters[j].mash * 7 >= frames {
+                        self.fighters[j].grab_proof = GRAB_REST;
                         for k in [i, j] {
                             self.fighters[k].set(Action::Land { lag: 14 });
                             let back = self.fighters[k].facing * -0.9 * U;
@@ -391,7 +516,17 @@ impl World {
                         let away = self.fighters[i].facing;
                         let at = self.fighters[j].centre();
                         self.fighters[j].grounded = false;
-                        self.strike(i, j, damage, angle, base, growth, away, at, false);
+                        let blow = Blow {
+                            damage,
+                            angle,
+                            base,
+                            growth,
+                            electric: false,
+                            stun: 0,
+                            id: t.id(),
+                            again: false,
+                        };
+                        self.strike(i, j, blow, away, at);
                     }
                 }
                 // The holder was knocked away.
@@ -443,7 +578,17 @@ impl World {
                         if o.alive() && !o.intangible() && touches([at; 2], [at; 2], radius, o).is_some() {
                             let away = flat(o.pos - at).normalize_or(self.fighters[i].facing);
                             let point = at.lerp(o.centre(), 0.6);
-                            self.strike(i, 1 - i, 5.0 + spent * 0.2, 48.0, 40.0, 60.0 + spent * 0.4, away, point, true);
+                            let blow = Blow {
+                                damage: 5.0 + spent * 0.2,
+                                angle: 48.0,
+                                base: 40.0,
+                                growth: 60.0 + spent * 0.4,
+                                electric: true,
+                                stun: 0,
+                                id: Move::Discharge.id(),
+                                again: false,
+                            };
+                            self.strike(i, 1 - i, blow, away, point);
                         }
                     }
                     _ => {}
@@ -473,7 +618,17 @@ impl World {
         self.bolts.retain(|p| p.life > 0);
         for (by, at, away) in hits {
             let lag = self.fighters[by].hitlag;
-            self.strike(by, 1 - by, 6.0, 40.0, 14.0, 45.0, away, at, true);
+            let blow = Blow {
+                damage: 6.0,
+                angle: 40.0,
+                base: 14.0,
+                growth: 45.0,
+                electric: true,
+                stun: 0,
+                id: Move::Bolt.id(),
+                again: false,
+            };
+            self.strike(by, 1 - by, blow, away, at);
             self.fighters[by].hitlag = lag; // the shooter is far away, no freeze
         }
     }
@@ -493,6 +648,7 @@ impl World {
             let at = f.pos;
             f.stocks -= 1;
             f.percent = 0.0;
+            f.refresh();
             f.energy = START_ENERGY;
             f.lift = 100.0;
             f.spent = false;

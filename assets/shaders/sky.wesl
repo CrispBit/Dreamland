@@ -38,9 +38,31 @@ fn air(d: vec3<f32>) -> vec3<f32> {
     let horizon = mix(vec3(0.085, 0.115, 0.215), vec3(0.88, 0.36, 0.15), pow(toward, 5.0) * 0.9);
     let middle = mix(vec3(0.035, 0.06, 0.15), vec3(0.17, 0.12, 0.20), toward * toward * 0.8);
     var c = mix(horizon, middle, smoothstep(0.0, 0.26, up));
+    // Across from the sun the last light lies in a rose band over the blue shadow of the earth.
+    let across = max(-dot(normalize(d.xz + vec2(1e-5)), normalize(sun.xz)), 0.0);
+    let band = smoothstep(0.02, 0.13, up) * (1.0 - smoothstep(0.13, 0.36, up));
+    c += vec3(0.17, 0.065, 0.10) * band * (0.35 + 0.65 * across) * (1.0 - toward);
     c = mix(c, vec3(0.008, 0.016, 0.055), smoothstep(0.16, 0.85, up));
     let s = max(dot(d, normalize(sun.xyz)), 0.0);
     return c + vec3(1.0, 0.55, 0.28) * (pow(s, 14.0) * 0.30 + pow(s, 260.0) * 1.2) + vec3(9.0, 6.0, 3.6) * smoothstep(0.9993, 0.9997, s);
+}
+
+// Far lightning inside the clouds: every few seconds one of them lights up from within.
+fn storm(d: vec3<f32>, high: f32, t: f32) -> vec3<f32> {
+    var sum = 0.0;
+    for (var i = 0; i < 3; i++) {
+        let k = f32(i);
+        let clock = t * (0.19 + 0.05 * k) + k * 3.7;
+        let n = floor(clock);
+        let age = fract(clock) * 5.0;
+        let turn = hash(vec2(n, k + 1.0)) * 6.2832;
+        let at = normalize(vec3(cos(turn), -0.05 - 0.16 * hash(vec2(n, k + 9.0)), sin(turn)));
+        // Two or three quick flashes, the last one dying slowly.
+        let flick = exp(-age * 9.0) + 0.7 * exp(-abs(age - 0.42) * 16.0) + 0.5 * exp(-abs(age - 0.62) * 9.0);
+        let near = max(1.0 - distance(d, at) * 2.4, 0.0);
+        sum += near * near * flick;
+    }
+    return vec3(0.34, 0.46, 1.0) * sum * (0.25 + 1.5 * high * high);
 }
 
 // Damp daylight: haze at the skyline the colour of the fog, broken cloud that the sun shines through.
@@ -87,10 +109,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let high = fbm(p + warp);
         let slope = high - fbm(p + warp + toward);
         let shade = clamp(0.42 + slope * 3.4 + (high - 0.5) * 0.9, 0.0, 1.0);
-        let dark = vec3(0.012, 0.02, 0.05);
-        let bright = mix(vec3(0.11, 0.145, 0.25), vec3(0.82, 0.40, 0.26), pow(lit, 3.0) * 0.9);
+        let dark = vec3(0.022, 0.034, 0.078);
+        let bright = mix(vec3(0.135, 0.165, 0.29), vec3(0.82, 0.40, 0.26), pow(lit, 3.0) * 0.9);
         let cloud = mix(dark, bright, shade);
-        c = mix(c, cloud, smoothstep(0.0, 0.13, -d.y));
+        c = mix(c, cloud + storm(d, high, t), smoothstep(0.0, 0.13, -d.y));
     }
     return vec4<f32>(c, 1.0);
 }

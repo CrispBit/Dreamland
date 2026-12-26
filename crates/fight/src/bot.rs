@@ -1,9 +1,10 @@
 //! A simple scripted opponent. A trained agent only has to implement [`Policy`] to replace it.
 
+use crate::data::U;
 use crate::data::move_data;
 use crate::fighter::{Action, Fighter, flat};
 use crate::{Input, Kind, Move, World, button as b};
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 
 pub trait Policy {
     fn act(&mut self, world: &World, me: usize) -> Input;
@@ -26,6 +27,11 @@ pub struct Bot {
     last: u8,
     /// Frames spent walking up to a heavy blow.
     wait: u16,
+    /// Hits in the string it is in the middle of, and whether it means to go on with it.
+    string: u8,
+    chase: bool,
+    /// How it holds the stick while it is hit: 1 away, -1 toward.
+    lean: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -60,6 +66,9 @@ impl Bot {
             left: 40,
             last: 0,
             wait: 0,
+            string: 0,
+            chase: false,
+            lean: 1.0,
         }
     }
 
@@ -79,14 +88,19 @@ impl Bot {
         let (f, o) = (&world.fighters[me], &world.fighters[1 - me]);
         let gap = flat(o.pos - f.pos).length();
         let r = self.roll();
+        // The robot has no tricks to wait for, so it keeps coming.
+        let robot = f.kind != Kind::Third;
         let pace = match self.level {
+            Level::Hard if robot => 0.15,
             Level::Hard => 0.45,
+            Level::Normal if robot => 0.4,
             Level::Normal => 1.0,
             _ => 1.9,
         };
         let flier = f.kind == Kind::Third;
         let above = o.pos.y - f.pos.y > 0.9 && !o.grounded;
         let eager = match self.level {
+            Level::Hard if o.kind == Kind::Flyer => 0.35,
             Level::Hard => 0.75,
             Level::Normal => 0.6,
             _ => 0.8,
@@ -152,7 +166,7 @@ impl Bot {
         // Slip away from an attack that is on its way, some of the time.
         let threat = matches!(o.action, Action::Attack { .. }) && o.frame == 4 && to.length() < 2.8;
         let sharp = match self.level {
-            Level::Hard => 0.65,
+            Level::Hard => 0.85,
             Level::Normal => 0.4,
             _ => 0.05,
         };
@@ -163,22 +177,32 @@ impl Bot {
         // Someone has come up to it: fight back.
         let close = to.length() < 2.1 && (o.pos.y - f.pos.y).abs() < 1.8 && !o.intangible();
         let quick = match self.level {
-            Level::Hard => 0.22,
-            Level::Normal => 0.16,
+            Level::Hard => 0.5,
+            Level::Normal => 0.2,
             _ => 0.03,
         };
         if close && f.action == Action::Fly && matches!(self.plan, Plan::Hover(_) | Plan::Rest) && self.roll() < quick {
             (self.plan, self.left) = (Plan::Stab, 27);
         }
+        // After someone it has just hit, before they are over it.
+        if self.chase
+            && f.action == Action::Fly
+            && matches!(o.action, Action::Hurt { .. })
+            && gap < 5.0
+            && matches!(self.plan, Plan::Hover(_) | Plan::Swoop | Plan::Rest)
+            && o.arena.over_main(o.pos)
+        {
+            (self.plan, self.left) = (Plan::Stab, 62);
+        }
         if self.left == 0 {
             let r = self.roll();
             let rest = match self.level {
-                Level::Hard => 16.0,
+                Level::Hard => 11.0,
                 Level::Normal => 26.0,
                 _ => 24.0,
             };
             let bold = match self.level {
-                Level::Hard => 0.88,
+                Level::Hard => 0.95,
                 Level::Normal => 0.78,
                 _ => 0.9,
             };
@@ -266,7 +290,126 @@ fn beneath(f: &Fighter) -> bool {
     !hanging && !f.arena.walled && f.pos.y < -0.3 && flat(f.pos).length() < f.arena.radius + 0.5
 }
 
+/// Where a fighter that cannot act will be in `n` frames, if nothing gets in the way.
+fn ahead(f: &Fighter, n: u16) -> Vec3 {
+    let s = f.stats();
+    let (mut pos, mut fall, mut knock) = (f.pos, f.vel.y, f.knock);
+    for _ in 0..n.saturating_sub(f.hitlag) {
+        if !f.grounded {
+            fall = (fall - s.gravity).max(-s.fall);
+        }
+        let k = knock.length();
+        knock *= (k - 0.051 * U).max(0.0) / k.max(1e-6);
+        pos += knock + Vec3::Y * fall;
+        let floor = f.arena.floor(f.pos);
+        if pos.y < floor && f.arena.over_main(pos) {
+            pos.y = floor;
+        }
+    }
+    pos
+}
+
+/// When a fighter can next do something, in frames.
+fn busy(f: &Fighter) -> u16 {
+    let rest = match f.action {
+        Action::Land { lag } => lag.saturating_sub(f.frame),
+        Action::Throwing { t } => t.total().saturating_sub(f.frame),
+        Action::JumpSquat { .. } => f.stats().jump_squat.saturating_sub(f.frame),
+        _ => f.move_data().map_or(0, |(_, d)| {
+            let end = if f.hit_groups != 0 { d.after_hit.min(d.iasa) } else { d.iasa };
+            end.saturating_sub(f.frame)
+        }),
+    };
+    rest + f.hitlag
+}
+
 impl Bot {
+    /// Go on with a string: whatever reaches them before they can act again. None if nothing does.
+    fn string(&mut self, f: &Fighter, o: &Fighter) -> Option<Input> {
+        let Action::Hurt { frames, .. } = o.action else { return None };
+        let left = frames.saturating_sub(o.frame) + o.hitlag;
+        let wait = busy(f);
+        // Let the landing of an aerial come early.
+        let aerial = !f.grounded && f.move_data().is_some();
+        if wait > 0 {
+            let low = aerial && f.vel.y < 0.0 && f.pos.y - f.arena.floor(f.pos) < 0.7 && self.level != Level::Easy;
+            let to = flat(ahead(o, 8) - f.pos);
+            let mut buttons = if low { self.tap(b::SHIELD) } else { 0 };
+            if aerial && f.vel.y < 0.0 && f.hit_groups != 0 && !f.fast_fall && o.pos.y < f.pos.y + 0.3 {
+                buttons |= self.tap(b::DOWN);
+            }
+            self.last = buttons;
+            return Some(Input::new(to.clamp_length_max(1.0), Vec2::ZERO, buttons));
+        }
+        // How far they will be, and how high above, when a move that starts now comes out.
+        let at = |n: u16| {
+            let p = ahead(o, n) - f.pos - f.vel * n as f32 * if f.grounded { 0.4 } else { 1.0 };
+            (flat(p), flat(p).length(), p.y)
+        };
+        let ready = o.percent > 85.0;
+        let (_, d5, h5) = at(5);
+        let dir = flat(o.pos - f.pos).normalize_or(f.facing);
+        let before = self.last;
+        let mut go = |stick: Vec2, c: Vec2, buttons: u8| {
+            self.last = buttons;
+            Some(Input::new(stick, c, buttons))
+        };
+        if f.grounded {
+            let (_, d8, h8) = at(8);
+            if left > 8 && d8 < 1.0 && (0.3..2.3).contains(&h8) && (ready || o.percent > 40.0) {
+                return go(Vec2::ZERO, Vec2::Y, 0);
+            }
+            if left > 7 && d8 < 1.35 && h8 < 0.5 && f.stats().can_grab && o.grab_proof == 0 {
+                return go(Vec2::ZERO, Vec2::ZERO, b::GRAB);
+            }
+            if left > 5 && d5 < 1.1 && (0.2..1.7).contains(&h5) {
+                return go(Vec2::ZERO, Vec2::Y * 0.5, b::ATTACK);
+            }
+            if left > 6 && d5 < 1.5 && h5 < 0.7 {
+                return go(Vec2::ZERO, Vec2::ZERO, b::ATTACK | b::DOWN);
+            }
+            // Up after them if there is time for it.
+            let (_, d, h) = at(16);
+            if left > 13 && d < 2.6 && h > 0.7 {
+                return go(at(12).0.clamp_length_max(1.0), Vec2::ZERO, b::JUMP);
+            }
+            return (left > 8).then(|| go(at(10).0.clamp_length_max(1.0), Vec2::ZERO, 0)).flatten();
+        }
+        let (to, d, h) = at(6);
+        if d < 0.95 && (0.5..2.1).contains(&h) {
+            return go(to.clamp_length_max(1.0), Vec2::Y, 0);
+        }
+        if d < 1.35 && h.abs() < 0.9 {
+            // Hard when it would finish them, otherwise whatever is quick.
+            return if ready || d > 0.9 {
+                go(dir, Vec2::X, 0)
+            } else {
+                go(Vec2::ZERO, Vec2::ZERO, b::ATTACK)
+            };
+        }
+        if left > 14 && h > 1.7 && f.air_jumps > 0 && f.vel.y < 0.05 {
+            return go(
+                to.clamp_length_max(1.0),
+                Vec2::ZERO,
+                if before & b::JUMP == 0 { b::JUMP } else { 0 },
+            );
+        }
+        let hold = if h > 1.2 && f.vel.y > 0.0 { before & b::JUMP } else { 0 };
+        go((to * 1.5).clamp_length_max(1.0), Vec2::ZERO, hold)
+    }
+
+    /// What to do with the stick while frozen by a hit: lean out of the string, or toward the stage when
+    /// it could be the last one. The best also see the next hit of a long move coming.
+    fn endure(&mut self, f: &Fighter, dir: Vec2, home: Vec2) -> Input {
+        let stick = if f.percent > 90.0 { home } else { -dir * self.lean };
+        let sharp = if self.level == Level::Hard { 0.22 } else { 0.06 };
+        let push = f.dragged > 0 && self.roll() < sharp;
+        self.last = 0;
+        // Letting go and pushing again is what counts as a push.
+        let hold = if f.dragged > 0 && !push { 0.4 } else { 1.0 };
+        Input::new(if self.level == Level::Easy { Vec2::ZERO } else { stick * hold }, Vec2::ZERO, 0)
+    }
+
     fn come_back(&mut self, f: &Fighter, home: Vec2, edge: f32) -> Input {
         let (mut stick, mut buttons) = (home, 0);
         let sinking = f.vel.y + f.knock.y < 0.0;
@@ -312,6 +455,17 @@ impl Policy for Bot {
         if self.level == Level::Dummy && f.grounded {
             return Input::default();
         }
+        if o.strung != self.string {
+            // Once for each hit: see it through, or not.
+            self.string = o.strung;
+            let will = match self.level {
+                Level::Hard => 0.85,
+                Level::Normal => 0.5,
+                _ => 0.12,
+            };
+            self.chase = o.strung > 0 && self.roll() < will;
+            self.lean = if self.roll() < 0.7 { 1.0 } else { -1.0 };
+        }
         if f.kind == Kind::Flyer {
             if self.level == Level::Dummy {
                 return Input::default();
@@ -335,6 +489,21 @@ impl Policy for Bot {
             return self.come_back(f, home, edge);
         }
 
+        if matches!(f.action, Action::Hurt { .. }) && f.hitlag > 0 {
+            return self.endure(f, dir, home);
+        }
+        let able = !f.helpless()
+            && !matches!(
+                f.action,
+                Action::Holding { .. } | Action::Down | Action::GetUp { .. } | Action::Ledge
+            );
+        if self.chase
+            && able
+            && let Some(i) = self.string(f, o)
+        {
+            return i;
+        }
+
         match f.action {
             Action::Respawn if f.frame > 60 => stick = dir,
             Action::Down if f.frame > 20 => stick = home,
@@ -344,6 +513,15 @@ impl Policy for Bot {
                 }
             }
             Action::Holding { .. } => {
+                // Down leads on while they are fresh, up a little later.
+                if f.frame > 10 && self.chase && o.percent < 60.0 {
+                    self.last = b::DOWN;
+                    return Input::new(Vec2::ZERO, Vec2::NEG_Y, 0);
+                }
+                if f.frame > 10 && self.chase && o.percent < 100.0 {
+                    self.last = 0;
+                    return Input::new(Vec2::ZERO, Vec2::Y, 0);
+                }
                 if f.frame > 18 {
                     // Throw toward the nearest edge.
                     stick = if home.dot(f.facing) > 0.0 { -f.facing } else { f.facing };

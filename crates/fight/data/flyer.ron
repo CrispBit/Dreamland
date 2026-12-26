@@ -31,16 +31,18 @@
     moves: {
         // Folds its feet together and dives through you.
         Rush: (
-            total: 46, iasa: 42,
+            total: 46, iasa: 40, after_hit: 36,
             hits: [
-                (frames: (18, 34), a: Near(foot_l, (0, -0.04, 0.2)), b: Near(foot_r, (0, -0.04, 0.2)), radius: 0.45, damage: 13, angle: 48, base: 44, growth: 72),
+                (frames: (18, 34), a: Near(foot_l, (0, -0.04, 0.2)), b: Near(foot_r, (0, -0.04, 0.2)), radius: 0.45, damage: 15, angle: 52, base: 48, growth: 78),
             ],
         ),
         // Tips over and cuts with the leaves.
         Uair: (
-            total: 40, iasa: 38,
+            total: 40, iasa: 40,
             hits: [
-                (frames: (9, 20), a: Near(rotor, (-0.7, 0.05, 0)), b: Near(rotor, (0.7, 0.05, 0)), radius: 0.32, damage: 14, angle: 80, base: 34, growth: 96),
+                (frames: (9, 11), a: Near(rotor, (-0.7, 0.05, 0)), b: Near(rotor, (0.7, 0.05, 0)), radius: 0.34, damage: 3, angle: 85, base: 20, growth: 0, drag: 8),
+                (frames: (15, 16), a: Near(rotor, (-0.7, 0.05, 0)), b: Near(rotor, (0.7, 0.05, 0)), radius: 0.34, damage: 3, angle: 85, base: 20, growth: 0, group: 1, drag: 8),
+                (frames: (21, 24), a: Near(rotor, (-0.7, 0.05, 0)), b: Near(rotor, (0.7, 0.05, 0)), radius: 0.36, damage: 9, angle: 80, base: 62, growth: 102, group: 2),
             ],
         ),
     },
