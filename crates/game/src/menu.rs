@@ -1,6 +1,8 @@
 use crate::arena::{Stages, enter};
 use crate::hud::{self, Art, text};
+use crate::pads::Pads;
 use crate::sound::Play;
+use crate::training::Training;
 use crate::{Match, Screen, Setup, View};
 use bevy::prelude::*;
 use dreamland_engine::place::Places;
@@ -13,8 +15,12 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                navigate.run_if(in_state(Screen::Menu)),
-                in_fight.run_if(resource_exists::<Match>.and_then(in_state(Screen::Fight))),
+                navigate.run_if(in_state(Screen::Menu).and_then(not(resource_exists::<Pads>))),
+                in_fight.run_if(
+                    resource_exists::<Match>
+                        .and_then(in_state(Screen::Fight))
+                        .and_then(not(resource_exists::<Training>)),
+                ),
             ),
         )
         .init_resource::<Cursor>();
@@ -30,33 +36,16 @@ struct Line(usize);
 struct Value(usize);
 #[derive(Component)]
 struct Bar(usize);
-#[derive(Component)]
-struct Help;
-
-const LINES: usize = 11;
-pub const CONTROLS: usize = 9;
-
-const HELP: [[&str; 3]; 19] = [
-    ["", "Controller", "Keyboard"],
-    ["Move", "Left stick", "WASD"],
-    ["  gently", "a light tilt", "MX: Alt or X   MY: V or Z"],
-    ["  more angles", "any", "diagonal + MX or MY"],
-    ["  finer still", "", "and an arrow"],
-    ["Attack", "A", "J (E: upward)"],
-    ["Special", "B", "K"],
-    ["Jump, hold to fly", "X or Y (let go: hover)", "Space"],
-    ["Shield", "Triggers", "Shift"],
-    ["Grab", "RB", "L"],
-    ["Down / crouch", "LB", "C or Ctrl"],
-    ["Smash", "Right stick", "Arrows"],
-    ["", "", ""],
-    ["Special", "bolt", ""],
-    ["  + direction", "rush", ""],
-    ["  + jump", "lightning rise", ""],
-    ["  + down", "discharge", ""],
-    ["Attack in flight", "spin", ""],
-    ["  + direction, up, down", "lance, arc, drop", ""],
+#[cfg(not(target_arch = "wasm32"))]
+const WORDS: [&str; 12] = [
+    "Story", "Training", "Fight", "Opponent", "Level", "Stage", "Watch", "Camera", "Look", "Music", "Controls", "Quit",
 ];
+/// On the web page there is only the fight, one on one.
+#[cfg(target_arch = "wasm32")]
+const WORDS: [&str; 9] = [
+    "Fight", "Training", "Opponent", "Level", "Watch", "Camera", "Look", "Music", "Controls",
+];
+const LINES: usize = WORDS.len();
 
 fn build(mut commands: Commands, art: Res<Art>) {
     // Shade behind the words, clear on the side where the fighters stand.
@@ -100,7 +89,7 @@ fn build(mut commands: Commands, art: Res<Art>) {
                     Bar(i),
                     Node {
                         width: vw(44),
-                        height: vh(5.5),
+                        height: vh(5.0),
                         align_items: AlignItems::Center,
                         padding: UiRect::left(vw(7)),
                         border: UiRect::left(vh(0.9)),
@@ -136,33 +125,6 @@ fn build(mut commands: Commands, art: Res<Art>) {
             },
         ))
         .with_child(text("Music: Luis Kim", 1.7, Color::srgba(0.75, 0.82, 0.92, 0.75)));
-    commands
-        .spawn((
-            Help,
-            DespawnOnExit(Screen::Menu),
-            Visibility::Hidden,
-            Node {
-                position_type: PositionType::Absolute,
-                right: vw(4),
-                top: vh(16),
-                column_gap: vh(4),
-                padding: UiRect::all(vh(4)),
-                border_radius: BorderRadius::all(vh(1.2)),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.008, 0.014, 0.04, 0.9)),
-        ))
-        .with_children(|p| {
-            for i in 0..3 {
-                let column = HELP.map(|row| row[i]).join("\n");
-                let tint = if i == 0 {
-                    Color::srgb(0.6, 0.82, 1.0)
-                } else {
-                    Color::srgb(0.88, 0.92, 0.98)
-                };
-                p.spawn(text(column, 2.15, tint));
-            }
-        });
 }
 
 /// (x, y, confirm, back, pause) pressed this frame.
@@ -197,13 +159,18 @@ fn navigate(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
     mut cursor: ResMut<Cursor>,
-    (mut setup, mut retro, mut places, stages): (ResMut<Setup>, ResMut<Retro>, ResMut<Places>, Res<Stages>),
+    (mut setup, mut retro, mut places, stages, binds): (
+        ResMut<Setup>,
+        ResMut<Retro>,
+        ResMut<Places>,
+        Res<Stages>,
+        Res<crate::binds::Binds>,
+    ),
     mut commands: Commands,
     mut next: ResMut<NextState<Screen>>,
     mut lines: Query<(&Line, &mut Text, &mut TextColor), Without<Value>>,
     mut values: Query<(&Value, &mut Text), Without<Line>>,
     mut bars: Query<(&Bar, &mut BackgroundGradient, &mut BorderColor, &mut Node)>,
-    mut help: Single<&mut Visibility, With<Help>>,
     mut sounds: MessageWriter<Play>,
     mut exit: MessageWriter<AppExit>,
     mut stick: Local<bool>,
@@ -223,13 +190,22 @@ fn navigate(
     let step = if x != 0 { x } else { go as i32 };
     if y != 0 {
         sounds.write(Play::new("menu_move"));
-    } else if go || (x != 0 && matches!(cursor.0, 2 | 3 | 4 | 6 | 7 | 8)) {
+    } else if go || (x != 0 && matches!(WORDS[cursor.0], "Opponent" | "Level" | "Stage" | "Camera" | "Look" | "Music")) {
         sounds.write(Play::new(if go { "menu_ok" } else { "menu_move" }));
     }
-    match cursor.0 {
-        0 if go => next.set(Screen::Story),
-        1 | 5 if go => {
-            setup.watch = cursor.0 == 5;
+    match WORDS[cursor.0] {
+        "Story" if go => next.set(Screen::Story),
+        "Training" if go => {
+            if let Err(e) = enter(&mut places, "floating") {
+                error!("{e}");
+            }
+            let t = Training::new(binds.alone);
+            commands.insert_resource(t.build());
+            commands.insert_resource(t);
+            next.set(Screen::Fight);
+        }
+        word @ ("Fight" | "Watch") if go => {
+            setup.watch = word == "Watch";
             match enter(&mut places, &stages.0[setup.stage]) {
                 Ok(arena) => {
                     commands.insert_resource(setup.build(arena));
@@ -238,24 +214,25 @@ fn navigate(
                 Err(e) => error!("{}: {e}", stages.0[setup.stage]),
             }
         }
-        2 if step != 0 => {
+        "Opponent" if step != 0 => {
             let i = FOES.iter().position(|(k, _)| *k == setup.foe).unwrap_or(0) as i32;
             setup.foe = FOES[(i + step).rem_euclid(FOES.len() as i32) as usize].0;
         }
-        3 if step != 0 => {
+        "Level" if step != 0 => {
             let i = LEVELS.iter().position(|l| *l == setup.level).unwrap_or(0) as i32;
             setup.level = LEVELS[(i + step).rem_euclid(4) as usize];
         }
-        4 if step != 0 => setup.stage = (setup.stage as i32 + step).rem_euclid(stages.0.len() as i32) as usize,
-        6 if step != 0 => {
+        "Stage" if step != 0 => setup.stage = (setup.stage as i32 + step).rem_euclid(stages.0.len() as i32) as usize,
+        "Camera" if step != 0 => {
             setup.view = if setup.view == View::Side { View::Behind } else { View::Side };
         }
-        7 if step != 0 => retro.0 = !retro.0,
-        8 if step != 0 => {
+        "Look" if step != 0 => retro.0 = !retro.0,
+        "Music" if step != 0 => {
             let i = LOUD.iter().position(|(l, _)| *l == setup.music).unwrap_or(0) as i32;
             setup.music = LOUD[(i - step).rem_euclid(3) as usize].0;
         }
-        10 if go => {
+        "Controls" if go => commands.insert_resource(Pads::default()),
+        "Quit" if go => {
             exit.write(AppExit::Success);
         }
         _ => {}
@@ -263,9 +240,6 @@ fn navigate(
     if start && cursor.0 != 0 {
         cursor.0 = 0;
     }
-    const WORDS: [&str; LINES] = [
-        "Story", "Fight", "Opponent", "Level", "Stage", "Watch", "Camera", "Look", "Music", "Controls", "Quit",
-    ];
     for (l, mut t, mut c) in &mut lines {
         t.set_if_neq(Text(WORDS[l.0].into()));
         c.set_if_neq(TextColor(if l.0 == cursor.0 {
@@ -275,16 +249,16 @@ fn navigate(
         }));
     }
     for (v, mut t) in &mut values {
-        let s = match v.0 {
-            2 => FOES.iter().find(|(k, _)| *k == setup.foe).map_or("", |f| f.1).to_string(),
-            3 if setup.level == Level::Dummy => "Stands still".into(),
-            3 => format!("{:?}", setup.level),
-            4 => title(&stages.0[setup.stage]),
-            6 if setup.view == View::Side => "From the side".into(),
-            6 => "Behind you".into(),
-            7 if retro.0 => "Retro".into(),
-            7 => "Modern".into(),
-            8 => LOUD.iter().find(|(l, _)| *l == setup.music).map_or("", |l| l.1).into(),
+        let s = match WORDS[v.0] {
+            "Opponent" => FOES.iter().find(|(k, _)| *k == setup.foe).map_or("", |f| f.1).to_string(),
+            "Level" if setup.level == Level::Dummy => "Stands still".into(),
+            "Level" => format!("{:?}", setup.level),
+            "Stage" => title(&stages.0[setup.stage]),
+            "Camera" if setup.view == View::Side => "From the side".into(),
+            "Camera" => "Behind you".into(),
+            "Look" if retro.0 => "Retro".into(),
+            "Look" => "Modern".into(),
+            "Music" => LOUD.iter().find(|(l, _)| *l == setup.music).map_or("", |l| l.1).into(),
             _ => String::new(),
         };
         let s = if s.is_empty() || v.0 != cursor.0 {
@@ -305,11 +279,6 @@ fn navigate(
             node.padding.left = shift;
         }
     }
-    help.set_if_neq(if cursor.0 == CONTROLS {
-        Visibility::Visible
-    } else {
-        Visibility::Hidden
-    });
 }
 
 fn in_fight(

@@ -148,9 +148,10 @@ fn build(mut commands: Commands) {
             ..default()
         },
         CascadeShadowConfigBuilder {
-            num_cascades: 3,
+            // WebGL has one, so there it covers the fight and no more.
+            num_cascades: if dreamland_engine::WEBGL { 1 } else { 3 },
             first_cascade_far_bound: 14.0,
-            maximum_distance: 60.0,
+            maximum_distance: if dreamland_engine::WEBGL { 40.0 } else { 60.0 },
             ..default()
         }
         .build(),

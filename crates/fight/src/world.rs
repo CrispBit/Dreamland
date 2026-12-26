@@ -451,6 +451,8 @@ impl World {
             let free = !o.intangible()
                 && o.alive()
                 && o.grab_proof == 0
+                // From the air only somebody else in the air: a shield has nothing to fear from above.
+                && (f.grounded || !o.grounded)
                 && !matches!(
                     o.action,
                     Action::Held | Action::Down | Action::Holding { .. } | Action::Throwing { .. }
@@ -461,18 +463,22 @@ impl World {
         let Some(i) = [0, 1].into_iter().find(|i| caught[*i] && !caught[1 - *i]) else {
             return;
         };
+        let high = (!self.fighters[i].grounded).then_some(HANG);
         let o = &mut self.fighters[1 - i];
         if matches!(o.action, Action::Blackout { .. }) {
             // Cut short, so it must not start over when they are let go.
             o.energy = START_ENERGY;
         }
         o.set(Action::Held);
-        o.grounded = true;
+        o.grounded = high.is_none();
         o.hitlag = 0;
         o.dragged = 0;
         o.mash = 0;
-        let frames = 80 + (o.percent * 0.9) as u16;
-        self.fighters[i].set(Action::Holding { frames });
+        let frames = high.unwrap_or(80 + (o.percent * 0.9) as u16);
+        let f = &mut self.fighters[i];
+        f.set(Action::Holding { frames });
+        f.fast_fall = false;
+        f.vel.y = f.vel.y.max(0.0);
         self.events.push(Event::Grab { by: i, who: 1 - i });
     }
 
@@ -498,7 +504,23 @@ impl World {
                     } else {
                         None
                     };
-                    if let Some(t) = throw.filter(|_| f.frame > 4) {
+                    if !f.grounded {
+                        // Nobody breaks out of this one: it is over too soon.
+                        let t = match throw {
+                            Some(Throw::Up) => Throw::AirUp,
+                            Some(Throw::Forward | Throw::Back) => Throw::AirSide,
+                            Some(_) => Throw::AirDown,
+                            None if f.frame >= frames => Throw::AirDown,
+                            None => continue,
+                        };
+                        if f.frame > 4 {
+                            let f = &mut self.fighters[i];
+                            if t == Throw::AirSide {
+                                f.facing = s.normalize();
+                            }
+                            f.set(Action::Throwing { t });
+                        }
+                    } else if let Some(t) = throw.filter(|_| f.frame > 4) {
                         self.fighters[i].set(Action::Throwing { t });
                     } else if f.frame + self.fighters[j].mash * 7 >= frames {
                         self.fighters[j].grab_proof = GRAB_REST;
@@ -533,7 +555,8 @@ impl World {
                 _ if self.fighters[j].action == Action::Held
                     && !matches!(self.fighters[i].action, Action::Holding { .. } | Action::Throwing { .. }) =>
                 {
-                    self.fighters[j].set(Action::Idle);
+                    let o = &mut self.fighters[j];
+                    o.set(if o.grounded { Action::Idle } else { Action::Air });
                 }
                 _ => {}
             }

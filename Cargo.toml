@@ -12,3 +12,12 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 debug = false
+
+# The web page: it has to come over the wire.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+codegen-units = 4
+strip = "debuginfo"
+panic = "abort"

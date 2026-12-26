@@ -987,7 +987,7 @@ pub fn goal(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
             (p, 0.15)
         }
         Action::Grab => {
-            let mut p = rest;
+            let mut p = if f.grounded { rest } else { air };
             let out = (5.0..16.0).contains(&frame);
             let reach = if out { 0.95 } else { 0.3 };
             p.hands = [v(-0.2, 1.2, reach), v(0.2, 1.2, reach)];
@@ -997,20 +997,21 @@ pub fn goal(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
             (p, 0.45)
         }
         Action::Holding { .. } => {
-            let mut p = rest;
+            let mut p = if f.grounded { rest } else { air };
             p.hands = [v(-0.18, 1.3, 0.68), v(0.18, 1.3, 0.68)];
             p.chest = v(0.1, 0.0, 0.0);
             (p, 0.4)
         }
         Action::Throwing { t: throw } => {
-            let mut p = rest;
+            let mut p = if f.grounded { rest } else { air };
             let go = frame >= THROW_RELEASE as f32 - 3.0;
             p.chest = v(-0.15, 0.7, 0.0);
             p.hands = [v(-0.1, 1.2, 0.5), v(0.3, 1.2, 0.35)];
             if go {
                 p.chest = v(0.35, -0.5, 0.0);
                 let to = match throw {
-                    Throw::Up => v(0.0, 2.1, 0.15),
+                    Throw::Up | Throw::AirUp => v(0.0, 2.1, 0.15),
+                    Throw::AirDown => v(0.0, 0.2, 0.6),
                     Throw::Down => v(0.0, 0.5, 0.6),
                     _ => v(0.0, 1.3, 0.95),
                 };

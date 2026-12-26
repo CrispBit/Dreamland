@@ -5,7 +5,7 @@ use crate::place::Places;
 use crate::view::{Retro, grade};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
-use bevy::light::{EnvironmentMapLight, GeneratedEnvironmentMapLight, NotShadowCaster, NotShadowReceiver};
+use bevy::light::{EnvironmentMapLight, NotShadowCaster, NotShadowReceiver};
 use bevy::pbr::{Material, MaterialPlugin};
 use bevy::prelude::*;
 use bevy::render::render_resource::*;
@@ -140,6 +140,7 @@ fn reflect(
     cam: Single<Entity, With<Camera3d>>,
     places: Res<Places>,
     mut made: Local<Option<(bool, Vec3)>>,
+    #[cfg(all(target_arch = "wasm32", not(feature = "webgpu")))] fills: Query<(Entity, &DirectionalLight, &Transform)>,
 ) {
     // Indoors nothing of it is seen, so there it can stay as it was.
     let outside = match places.air().sky {
@@ -151,23 +152,52 @@ fn reflect(
         return;
     }
     *made = Some((outside, sun));
+    // WebGL has one directional light and cannot work out a map from the sky, so there it is all
+    // done here, with the lights that throw no shadow as part of the sky.
+    #[cfg(all(target_arch = "wasm32", not(feature = "webgpu")))]
+    {
+        let mut lamps = Vec::new();
+        for (e, l, at) in fills.iter().filter(|(_, l, _)| !l.shadow_maps_enabled) {
+            let c = l.color.to_linear().to_vec3() * l.illuminance / places.air().reflections.max(1.0);
+            lamps.push((*at.back(), c));
+            commands.entity(e).remove::<DirectionalLight>();
+        }
+        let map = baked::map(&mut images, |d| {
+            let sky = if outside { day(d, sun) } else { light(d) };
+            lamps.iter().fold(sky, |c, (to, l)| c + *l * baked::lobe(d.dot(*to)))
+        });
+        commands.entity(*cam).insert(map);
+        return;
+    }
+    #[cfg(not(all(target_arch = "wasm32", not(feature = "webgpu"))))]
+    commands
+        .entity(*cam)
+        .remove::<EnvironmentMapLight>()
+        .insert(generated(&mut images, |d| if outside { day(d, sun) } else { light(d) }));
+}
+
+/// The direction a pixel of a cubemap looks in. Cubemaps look along +Z, Bevy along -Z.
+fn looks(face: usize, x: usize, y: usize, n: usize) -> Vec3 {
+    let (u, v) = (((x as f32 + 0.5) / n as f32) * 2.0 - 1.0, ((y as f32 + 0.5) / n as f32) * 2.0 - 1.0);
+    let d = match face {
+        0 => Vec3::new(1.0, -v, -u),
+        1 => Vec3::new(-1.0, -v, u),
+        2 => Vec3::new(u, 1.0, v),
+        3 => Vec3::new(u, -1.0, -v),
+        4 => Vec3::new(u, -v, 1.0),
+        _ => Vec3::new(-u, -v, -1.0),
+    };
+    (d * Vec3::new(1.0, 1.0, -1.0)).normalize()
+}
+
+#[cfg(not(all(target_arch = "wasm32", not(feature = "webgpu"))))]
+fn generated(images: &mut Assets<Image>, sky: impl Fn(Vec3) -> Vec3) -> bevy::light::GeneratedEnvironmentMapLight {
     const N: usize = 128;
     let mut data = Vec::with_capacity(N * N * 6 * 16);
     for face in 0..6 {
         for y in 0..N {
             for x in 0..N {
-                let (u, v) = (((x as f32 + 0.5) / N as f32) * 2.0 - 1.0, ((y as f32 + 0.5) / N as f32) * 2.0 - 1.0);
-                let d = match face {
-                    0 => Vec3::new(1.0, -v, -u),
-                    1 => Vec3::new(-1.0, -v, u),
-                    2 => Vec3::new(u, 1.0, v),
-                    3 => Vec3::new(u, -1.0, -v),
-                    4 => Vec3::new(u, -v, 1.0),
-                    _ => Vec3::new(-u, -v, -1.0),
-                };
-                // Cubemaps look along +Z, Bevy along -Z.
-                let d = (d * Vec3::new(1.0, 1.0, -1.0)).normalize();
-                let c = if outside { day(d, sun) } else { light(d) };
+                let c = sky(looks(face, x, y, N));
                 for f in [c.x, c.y, c.z, 1.0] {
                     data.extend(f.to_le_bytes());
                 }
@@ -191,12 +221,148 @@ fn reflect(
         ..default()
     });
     // Bevy only works out a new one when the old one is gone.
-    commands
-        .entity(*cam)
-        .remove::<EnvironmentMapLight>()
-        .insert(GeneratedEnvironmentMapLight {
-            environment_map: images.add(image),
-            intensity: 0.0,
+    bevy::light::GeneratedEnvironmentMapLight {
+        environment_map: images.add(image),
+        intensity: 0.0,
+        ..default()
+    }
+}
+
+/// The light of the sky, worked out without the GPU.
+#[cfg_attr(not(all(target_arch = "wasm32", not(feature = "webgpu"))), allow(dead_code))]
+mod baked {
+    use super::*;
+    use std::f32::consts::TAU;
+
+    /// How narrow a lamp in the sky is. Wide enough to be sampled well, and to look like a soft light.
+    const NARROW: f32 = 24.0;
+
+    /// How bright a lamp is, seen `cos` away from its middle. All of it together is 1.
+    pub fn lobe(cos: f32) -> f32 {
+        cos.max(0.0).powf(NARROW) * (NARROW + 1.0) / TAU
+    }
+
+    /// Half a float, for numbers from 0 up.
+    pub fn half(x: f32) -> u16 {
+        let x = x.clamp(0.0, 65504.0);
+        if x < 6.2e-5 {
+            return (x * 16_777_216.0) as u16;
+        }
+        (((x.to_bits() >> 13) as i32) - ((127 - 15) << 10)) as u16
+    }
+
+    /// Point `i` of `n`, spread evenly over a square.
+    fn spread(i: u32, n: u32) -> (f32, f32) {
+        ((i as f32 + 0.5) / n as f32, i.reverse_bits() as f32 / 4_294_967_296.0)
+    }
+
+    /// What comes from all around `n`, the more the closer.
+    pub fn soft(n: Vec3, sky: &impl Fn(Vec3) -> Vec3) -> Vec3 {
+        const MANY: u32 = 512;
+        let (a, b) = n.any_orthonormal_pair();
+        (0..MANY).fold(Vec3::ZERO, |sum, i| {
+            let (u, v) = spread(i, MANY);
+            let (s, c) = (TAU * v).sin_cos();
+            sum + sky((a * c + b * s) * u.sqrt() + n * (1.0 - u).sqrt())
+        }) / MANY as f32
+    }
+
+    /// What a surface this rough mirrors, looked at from straight above.
+    pub fn rough(n: Vec3, roughness: f32, sky: &impl Fn(Vec3) -> Vec3) -> Vec3 {
+        const MANY: u32 = 96;
+        let a2 = roughness.powi(4);
+        let (a, b) = n.any_orthonormal_pair();
+        let (mut sum, mut all) = (Vec3::ZERO, 0.0);
+        for i in 0..MANY {
+            let (u, v) = spread(i, MANY);
+            let cos = ((1.0 - u) / (1.0 + (a2 - 1.0) * u)).sqrt();
+            let (s, c) = (TAU * v).sin_cos();
+            let h = (a * c + b * s) * (1.0 - cos * cos).max(0.0).sqrt() + n * cos;
+            let l = h * (2.0 * cos) - n;
+            let w = l.dot(n);
+            if w > 0.0 {
+                sum += sky(l.normalize()) * w;
+                all += w;
+            }
+        }
+        sum / f32::max(all, 1e-6)
+    }
+
+    fn cube(images: &mut Assets<Image>, n: usize, mips: u32, at: impl Fn(Vec3, u32) -> Vec3) -> Handle<Image> {
+        let mut data = Vec::new();
+        for face in 0..6 {
+            for mip in 0..mips {
+                let n = n >> mip;
+                for (y, x) in (0..n).flat_map(|y| (0..n).map(move |x| (y, x))) {
+                    let c = at(looks(face, x, y, n), mip);
+                    for f in [c.x, c.y, c.z, 1.0] {
+                        data.extend(half(f).to_le_bytes());
+                    }
+                }
+            }
+        }
+        let size = Extent3d {
+            width: n as u32,
+            height: n as u32,
+            depth_or_array_layers: 6,
+        };
+        let mut image = Image::new_uninit(
+            size,
+            TextureDimension::D2,
+            TextureFormat::Rgba16Float,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        image.data = Some(data);
+        image.texture_descriptor.mip_level_count = mips;
+        image.sampler = bevy::image::ImageSampler::linear();
+        image.texture_view_descriptor = Some(TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::Cube),
             ..default()
         });
+        images.add(image)
+    }
+
+    pub fn map(images: &mut Assets<Image>, sky: impl Fn(Vec3) -> Vec3) -> EnvironmentMapLight {
+        const N: usize = 64;
+        let mips = N.ilog2() + 1;
+        EnvironmentMapLight {
+            diffuse_map: cube(images, 8, 1, |d, _| soft(d, &sky)),
+            specular_map: cube(images, N, mips, |d, mip| match mip {
+                0 => sky(d),
+                _ => rough(d, mip as f32 / (mips - 1) as f32, &sky),
+            }),
+            intensity: 0.0,
+            ..default()
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn light_is_neither_lost_nor_made() {
+            for d in [Vec3::Y, Vec3::X, Vec3::new(1.0, -2.0, 0.5).normalize()] {
+                assert!((soft(d, &|_| Vec3::ONE) - Vec3::ONE).length() < 1e-3);
+                assert!((rough(d, 0.5, &|_| Vec3::ONE) - Vec3::ONE).length() < 1e-3);
+            }
+            // A lamp straight above gives a white floor what the same directional light would.
+            let lit = soft(Vec3::Y, &|d| Vec3::splat(lobe(d.y))).x * std::f32::consts::PI;
+            assert!((lit - 1.0).abs() < 0.06, "{lit}");
+        }
+
+        #[test]
+        fn halves() {
+            for (x, h) in [
+                (0.0, 0),
+                (1.0, 0x3C00),
+                (0.5, 0x3800),
+                (6.0, 0x4600),
+                (65504.0, 0x7BFF),
+                (1e9, 0x7BFF),
+            ] {
+                assert_eq!(half(x), h, "{x}");
+            }
+        }
+    }
 }

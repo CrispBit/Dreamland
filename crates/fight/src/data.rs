@@ -393,9 +393,17 @@ pub enum Throw {
     Back,
     Up,
     Down,
+    /// Out of a grab in the air: whichever way the stick points, up, or flat onto the floor.
+    AirSide,
+    AirUp,
+    AirDown,
 }
 
 pub const THROW_RELEASE: u16 = 12;
+/// How long two in the air hang there while the grabber picks a way to throw. Then it is down.
+pub const HANG: u16 = 22;
+/// Waiting on the floor after a grab in the air that missed.
+pub const GRAB_LAG: u16 = 12;
 
 impl Throw {
     pub fn id(self) -> u8 {
@@ -409,6 +417,10 @@ impl Throw {
             Throw::Back => (9.0, 135.0, 60.0, 68.0),
             Throw::Up => (6.0, 90.0, 68.0, 66.0),
             Throw::Down => (5.0, 84.0, 74.0, 42.0),
+            Throw::AirSide => (7.0, 40.0, 56.0, 60.0),
+            Throw::AirUp => (5.0, 90.0, 58.0, 58.0),
+            // Always hard enough to knock them flat, never much harder.
+            Throw::AirDown => (6.0, -90.0, 80.0, 12.0),
         }
     }
 
@@ -417,7 +429,8 @@ impl Throw {
         match self {
             Throw::Forward | Throw::Back => 30,
             Throw::Up => 28,
-            Throw::Down => 24,
+            Throw::Down | Throw::AirUp | Throw::AirDown => 24,
+            Throw::AirSide => 28,
         }
     }
 }

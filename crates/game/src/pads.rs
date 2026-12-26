@@ -1,0 +1,782 @@
+//! The controls page: a keyboard, a mouse and a controller, painted with what each key and button does, and a
+//! list to change it from. Pick something in the list, then press a key, or click one in the drawing.
+
+use crate::Screen;
+use crate::binds::{Act, Binds, Press, key_name};
+use crate::hud::Art;
+use crate::menu::pressed;
+use crate::sound::Play;
+use bevy::picking::events::PointerPress;
+use bevy::prelude::*;
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(
+        Update,
+        (work, draw)
+            .chain()
+            // Asked for each: the first may just have closed the page.
+            .distributive_run_if(resource_exists::<Pads>.and_then(in_state(Screen::Menu))),
+    )
+    .add_systems(OnExit(Screen::Menu), |mut c: Commands| c.remove_resource::<Pads>());
+}
+
+/// The page is open while this is around.
+#[derive(Resource, Default)]
+pub struct Pads {
+    row: usize,
+    /// Waiting for a key for the action in this row.
+    listen: bool,
+    /// Something was clicked in the drawing.
+    clicked: Option<Click>,
+    /// What there is to say about the last change.
+    said: String,
+    old: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Click {
+    Row(usize),
+    Press(Press),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Row {
+    Act(Act),
+    Swap,
+    Keys,
+    Pad,
+    Done,
+}
+
+/// The two keyboards do not have quite the same actions.
+fn rows(b: &Binds) -> Vec<Row> {
+    let all = b.acts().map(Row::Act);
+    all.chain([Row::Swap, Row::Keys, Row::Pad, Row::Done]).collect()
+}
+
+#[derive(Component)]
+struct Page;
+
+#[allow(clippy::too_many_arguments)]
+fn work(
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    pads: Query<&Gamepad>,
+    mut page: ResMut<Pads>,
+    mut binds: ResMut<Binds>,
+    shown: Query<Entity, With<Page>>,
+    mut commands: Commands,
+    mut sounds: MessageWriter<Play>,
+    shoot: Option<Res<crate::shoot::Plan>>,
+    mut pushed: Local<bool>,
+) {
+    if !page.old {
+        // Opened by this very press.
+        page.old = true;
+        return;
+    }
+    let click = page.bypass_change_detection().clicked.take();
+    let before = binds.clone();
+    let rows = rows(&binds);
+    let at = rows[page.row.min(rows.len() - 1)];
+    if let (true, Row::Act(act)) = (page.listen, at) {
+        let key = keys.get_just_pressed().map(|k| Press::Key(*k));
+        let button = pads.iter().flat_map(|p| p.get_just_pressed()).map(|g| Press::Pad(*g));
+        // The left one is for clicking, so it is given by clicking it in the drawing.
+        let other = mouse
+            .get_just_pressed()
+            .filter(|m| **m != MouseButton::Left && !binds.alone)
+            .map(|m| Press::Mouse(*m));
+        let hit = key.chain(button).chain(other).next().or(match click {
+            Some(Click::Press(p)) => Some(p),
+            _ => None,
+        });
+        match hit {
+            Some(Press::Key(KeyCode::Escape) | Press::Pad(GamepadButton::Start)) => {
+                page.listen = false;
+                page.said.clear();
+                sounds.write(Play::new("menu_back"));
+            }
+            Some(p) if p.free() => {
+                page.listen = false;
+                page.said = match binds.of(p) {
+                    Some(a) if a == act => format!("{} is off {}", p.name(), act.name()),
+                    Some(a) if before.all(a).count() == 1 => format!("{} now has nothing", a.name()),
+                    Some(a) => format!("{} was on {}", p.name(), a.name()),
+                    None => String::new(),
+                };
+                binds.give(act, p);
+                sounds.write(Play::new("menu_ok"));
+            }
+            Some(p) => page.said = format!("{} cannot be changed", p.name()),
+            None => {
+                if let Some(Click::Row(i)) = click {
+                    page.row = i;
+                    page.listen = matches!(rows[i], Row::Act(_));
+                }
+            }
+        }
+    } else {
+        let (x, mut y, mut go, back, start) = pressed(&keys, &pads);
+        let s = pads.iter().map(|p| p.left_stick().y).find(|y| y.abs() > 0.6);
+        if let (Some(s), false) = (s, *pushed) {
+            y = -s.signum() as i32;
+        }
+        *pushed = s.is_some();
+        let cancel = back || start || pads.iter().any(|p| p.just_pressed(GamepadButton::East));
+        if y != 0 {
+            page.row = (page.row as i32 + y).rem_euclid(rows.len() as i32) as usize;
+            sounds.write(Play::new("menu_move"));
+        }
+        match click {
+            Some(Click::Row(i)) => {
+                page.row = i;
+                go = true;
+            }
+            // Show what a key does.
+            Some(Click::Press(p)) => {
+                if let Some(i) = binds.of(p).and_then(|a| rows.iter().position(|b| *b == Row::Act(a))) {
+                    page.row = i;
+                }
+            }
+            None => {}
+        }
+        let clear =
+            keys.any_just_pressed([KeyCode::Backspace, KeyCode::Delete]) || pads.iter().any(|p| p.just_pressed(GamepadButton::West));
+        // These have two sides.
+        let at = rows[page.row];
+        go |= x != 0 && matches!(at, Row::Swap | Row::Keys | Row::Pad);
+        if go {
+            sounds.write(Play::new("menu_ok"));
+            page.said.clear();
+        }
+        match at {
+            _ if cancel => {
+                sounds.write(Play::new("menu_back"));
+                shown.iter().for_each(|e| commands.entity(e).despawn());
+                commands.remove_resource::<Pads>();
+            }
+            Row::Act(a) if clear => {
+                binds.clear(a);
+                page.said = format!("{} now has nothing", a.name());
+            }
+            Row::Act(_) if go => page.listen = true,
+            Row::Swap if go => binds.swap = !binds.swap,
+            Row::Keys if go => {
+                binds.alone = !binds.alone;
+                // Still this line, though there may be more over it now.
+                page.row = self::rows(&binds).iter().position(|r| *r == at).unwrap_or(0);
+            }
+            Row::Pad if go => binds.cube = !binds.cube,
+            Row::Keys | Row::Pad if clear => {
+                binds.reset(at == Row::Pad);
+                page.said = "Back to how it was at first".into();
+            }
+            Row::Done if go => {
+                shown.iter().for_each(|e| commands.entity(e).despawn());
+                commands.remove_resource::<Pads>();
+            }
+            _ => {}
+        }
+    }
+    if *binds != before && shoot.is_none() {
+        binds.save();
+    }
+}
+
+/// The keys of a keyboard, row by row: how wide each is, in keys. No key is a gap.
+pub fn keyboard() -> Vec<Vec<(Option<KeyCode>, f32)>> {
+    use KeyCode::*;
+    let row = |first: &[(KeyCode, f32)], plain: &[KeyCode], last: &[(KeyCode, f32)], side: [Option<KeyCode>; 3]| {
+        let ends = |l: &[(KeyCode, f32)]| l.iter().map(|(k, w)| (Some(*k), *w)).collect::<Vec<_>>();
+        let mut all = ends(first);
+        all.extend(plain.iter().map(|k| (Some(*k), 1.0)));
+        all.extend(ends(last));
+        if side.iter().any(Option::is_some) {
+            all.push((None, 0.3));
+            all.extend(side.map(|k| (k, 1.0)));
+        }
+        all
+    };
+    let digits = [
+        Backquote, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9, Digit0, Minus, Equal,
+    ];
+    let top = [
+        KeyQ,
+        KeyW,
+        KeyE,
+        KeyR,
+        KeyT,
+        KeyY,
+        KeyU,
+        KeyI,
+        KeyO,
+        KeyP,
+        BracketLeft,
+        BracketRight,
+    ];
+    let home = [KeyA, KeyS, KeyD, KeyF, KeyG, KeyH, KeyJ, KeyK, KeyL, Semicolon, Quote];
+    let low = [KeyZ, KeyX, KeyC, KeyV, KeyB, KeyN, KeyM, Comma, Period, Slash];
+    let none = [None; 3];
+    vec![
+        row(&[], &digits, &[(Backspace, 2.0)], [Some(Insert), Some(Home), Some(PageUp)]),
+        row(&[(Tab, 1.5)], &top, &[(Backslash, 1.5)], [Some(Delete), Some(End), Some(PageDown)]),
+        row(&[(CapsLock, 1.75)], &home, &[(Enter, 2.25)], none),
+        row(&[(ShiftLeft, 2.25)], &low, &[(ShiftRight, 2.75)], [None, Some(ArrowUp), None]),
+        row(
+            &[(ControlLeft, 1.25), (SuperLeft, 1.25), (AltLeft, 1.25), (Space, 6.25)],
+            &[],
+            &[(AltRight, 1.25), (SuperRight, 1.25), (ContextMenu, 1.25), (ControlRight, 1.25)],
+            [Some(ArrowLeft), Some(ArrowDown), Some(ArrowRight)],
+        ),
+    ]
+}
+
+pub const DARK: Color = Color::srgb(0.085, 0.10, 0.145);
+pub const SHELL: Color = Color::srgb(0.15, 0.17, 0.225);
+pub const EDGE: Color = Color::srgb(0.28, 0.32, 0.42);
+pub const PALE: Color = Color::srgb(0.88, 0.92, 0.98);
+pub const SOFT: Color = Color::srgba(0.75, 0.82, 0.92, 0.62);
+
+/// Draws on a page 1600 by 900, at whatever size the window makes that.
+#[derive(Clone, Copy)]
+pub struct Pen {
+    pub k: f32,
+    /// The action being looked at stands out.
+    pub lit: Option<Act>,
+}
+
+impl Pen {
+    pub fn at(self, x: f32, y: f32, w: f32, h: f32) -> Node {
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(x * self.k),
+            top: px(y * self.k),
+            width: px(w * self.k),
+            height: px(h * self.k),
+            ..default()
+        }
+    }
+
+    pub fn block(self, x: f32, y: f32, w: f32, h: f32, round: f32) -> Node {
+        Node {
+            border: UiRect::all(px(1.5 * self.k)),
+            border_radius: BorderRadius::all(px(round * self.k)),
+            ..self.at(x, y, w, h)
+        }
+    }
+
+    pub fn text(self, s: impl Into<String>, size: f32, color: Color) -> impl Bundle {
+        (
+            Text::new(s),
+            TextFont {
+                font_size: FontSize::Px(size * self.k),
+                ..default()
+            },
+            TextColor(color),
+            Pickable::IGNORE,
+        )
+    }
+
+    /// The paint of a key: what it does, brighter if that is what is being looked at.
+    fn paint(self, act: Option<Act>, plain: Color) -> (BackgroundColor, BorderColor) {
+        let Some(a) = act else {
+            return (BackgroundColor(plain), BorderColor::all(EDGE.with_alpha(0.55)));
+        };
+        let lit = self.lit == Some(a);
+        let k = if lit || self.lit.is_none() { 0.0 } else { 0.42 };
+        let edge = if lit {
+            Color::WHITE
+        } else {
+            a.color().mix(&Color::WHITE, 0.35 * (1.0 - k))
+        };
+        (BackgroundColor(a.color().mix(&DARK, k)), BorderColor::all(edge))
+    }
+
+    /// A button with its letter, and beside it what it does.
+    fn button(self, p: &mut ChildSpawnerCommands, b: &Binds, g: GamepadButton, letter: &str, node: Node) {
+        let act = b.of(Press::Pad(g));
+        p.spawn((
+            Node {
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..node
+            },
+            self.paint(act, DARK),
+        ))
+        .with_child(self.text(letter, 17.0, PALE))
+        .observe(click(Click::Press(Press::Pad(g))));
+    }
+
+    /// A line beside the controller: the button's name and what it does.
+    #[allow(clippy::too_many_arguments)]
+    fn note(self, p: &mut ChildSpawnerCommands, x: f32, y: f32, left: bool, name: &str, act: Option<Act>, says: Option<&str>) {
+        let does = says.or(act.map(Act::short)).unwrap_or("-").to_string();
+        let tint = act.map_or(SOFT, |a| {
+            a.color().mix(&Color::WHITE, if self.lit == Some(a) { 0.75 } else { 0.42 })
+        });
+        let mut node = self.at(x, y, 320.0, 26.0);
+        node.column_gap = px(10.0 * self.k);
+        node.align_items = AlignItems::Center;
+        node.flex_direction = if left { FlexDirection::RowReverse } else { FlexDirection::Row };
+        p.spawn(node).with_children(|p| {
+            p.spawn(self.text(name, 15.0, SOFT));
+            p.spawn(self.text(does, 19.0, tint));
+        });
+    }
+}
+
+fn click(c: Click) -> impl Fn(On<PointerPress>, Option<ResMut<Pads>>) {
+    move |on, page| {
+        if let Some(mut p) = page.filter(|_| on.button == PointerButton::Primary) {
+            p.clicked = Some(c);
+        }
+    }
+}
+
+fn draw(
+    page: Res<Pads>,
+    binds: Res<Binds>,
+    art: Res<Art>,
+    cams: Query<&Camera>,
+    shown: Query<Entity, With<Page>>,
+    mut commands: Commands,
+    mut size: Local<Vec2>,
+) {
+    let Some(room) = cams.iter().filter(|c| c.is_active).find_map(Camera::logical_viewport_size) else {
+        return;
+    };
+    if !shown.is_empty() && !page.is_changed() && !binds.is_changed() && *size == room {
+        return;
+    }
+    *size = room;
+    shown.iter().for_each(|e| commands.entity(e).despawn());
+    let k = (room.x / 1600.0).min(room.y / 900.0);
+    let pen = Pen {
+        k,
+        lit: binds.acts().nth(page.row),
+    };
+    commands
+        .spawn((
+            Page,
+            DespawnOnExit(Screen::Menu),
+            GlobalZIndex(20),
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(100),
+                height: percent(100),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            BackgroundColor(Color::srgb(0.012, 0.018, 0.042)),
+        ))
+        .with_children(|p| {
+            p.spawn(Node {
+                position_type: PositionType::Relative,
+                width: px(1600.0 * k),
+                height: px(900.0 * k),
+                ..default()
+            })
+            .with_children(|p| {
+                p.spawn((
+                    pen.at(60.0, 26.0, 600.0, 80.0),
+                    Text::new("CONTROLS"),
+                    TextFont {
+                        font: art.heavy.clone().into(),
+                        font_size: FontSize::Px(60.0 * k),
+                        weight: FontWeight::BLACK,
+                        ..default()
+                    },
+                    TextColor(Color::WHITE),
+                ));
+                list(p, pen, &page, &binds);
+                keys(p, pen, &binds);
+                if !binds.alone {
+                    mouse(p, pen, &binds);
+                }
+                controller(p, pen, &binds);
+                words(p, pen, &page, &binds);
+            });
+        });
+}
+
+/// The name of a set, and whether it has been changed.
+fn said(name: &str, changed: bool) -> String {
+    format!("{}\u{2039}  {name}  \u{203a}", if changed { "changed   " } else { "" })
+}
+
+/// Every action, and what it is on.
+fn list(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
+    for (i, r) in rows(b).into_iter().enumerate() {
+        let on = i == page.row;
+        let y = 118.0 + i as f32 * 32.4 + if matches!(r, Row::Act(_)) { 0.0 } else { 14.0 };
+        let mut node = pen.block(52.0, y, 440.0, 31.0, 6.0);
+        node.align_items = AlignItems::Center;
+        node.column_gap = px(12.0 * pen.k);
+        node.padding = UiRect::horizontal(px(10.0 * pen.k));
+        let act = if let Row::Act(a) = r { Some(a) } else { None };
+        let (name, value) = match r {
+            Row::Act(a) => {
+                let all: Vec<_> = b.all(a).map(Press::name).collect();
+                let has = if all.is_empty() { "nothing".into() } else { all.join("   ") };
+                (a.name(), if on && page.listen { "press something ...".into() } else { has })
+            }
+            Row::Swap => (
+                "Sticks",
+                if b.swap {
+                    "\u{2039}  right moves, left smashes  \u{203a}"
+                } else {
+                    "\u{2039}  left moves, right smashes  \u{203a}"
+                }
+                .into(),
+            ),
+            Row::Keys => (
+                "Keyboard",
+                said(if b.alone { "keyboard only" } else { "with mouse" }, b.changed().0),
+            ),
+            Row::Pad => ("Controller", said(if b.cube { "GameCube" } else { "standard" }, b.changed().1)),
+            Row::Done => ("Done", String::new()),
+        };
+        p.spawn((
+            node,
+            BackgroundColor(if on {
+                Color::srgba(0.10, 0.26, 0.56, 0.85)
+            } else {
+                Color::srgba(0.08, 0.10, 0.16, 0.55)
+            }),
+            BorderColor::all(if on { Color::srgb(0.45, 0.78, 1.0) } else { Color::NONE }),
+        ))
+        .with_children(|p| {
+            p.spawn((
+                Node {
+                    width: px(13.0 * pen.k),
+                    height: px(13.0 * pen.k),
+                    border_radius: BorderRadius::all(px(4.0 * pen.k)),
+                    ..default()
+                },
+                BackgroundColor(act.map_or(Color::NONE, Act::color)),
+                Pickable::IGNORE,
+            ));
+            p.spawn(pen.text(name, 19.0, if on { Color::WHITE } else { PALE }));
+            let missing = act.is_some_and(|a| b.at_desk(a).next().is_none());
+            let tint = match () {
+                _ if on && page.listen => Color::srgb(1.0, 0.86, 0.30),
+                _ if missing => Color::srgb(1.0, 0.45, 0.38),
+                _ => SOFT,
+            };
+            p.spawn((
+                Node {
+                    margin: UiRect::left(auto()),
+                    ..default()
+                },
+                pen.text(value, 16.0, tint),
+            ));
+        })
+        .observe(click(Click::Row(i)));
+    }
+}
+
+fn keys(p: &mut ChildSpawnerCommands, pen: Pen, b: &Binds) {
+    const KEY: f32 = 54.0;
+    let (left, top) = (540.0, 60.0);
+    p.spawn((
+        pen.block(left - 14.0, top - 14.0, 18.3 * KEY + 26.0, 5.0 * KEY + 26.0, 14.0),
+        BackgroundColor(SHELL),
+        BorderColor::all(EDGE),
+    ));
+    for (r, row) in keyboard().into_iter().enumerate() {
+        let mut x = left;
+        for (key, wide) in row {
+            if let Some(key) = key {
+                let act = b.of(Press::Key(key));
+                let mut node = pen.block(x, top + r as f32 * KEY, wide * KEY - 4.0, KEY - 4.0, 6.0);
+                node.flex_direction = FlexDirection::Column;
+                node.padding = UiRect::axes(px(5.0 * pen.k), px(2.0 * pen.k));
+                node.overflow = Overflow::clip();
+                let name = match key {
+                    KeyCode::Insert => "Ins".into(),
+                    KeyCode::Delete => "Del".into(),
+                    KeyCode::PageUp => "PgUp".into(),
+                    KeyCode::PageDown => "PgDn".into(),
+                    k => key_name(k).trim_start_matches("R ").to_string(),
+                };
+                p.spawn((node, pen.paint(act, DARK)))
+                    .with_children(|p| {
+                        p.spawn(pen.text(name, 14.0, if act.is_some() { Color::WHITE } else { SOFT }));
+                        if let Some(a) = act {
+                            p.spawn(pen.text(a.short(), 12.0, Color::WHITE));
+                        }
+                    })
+                    .observe(click(Click::Press(Press::Key(key))));
+            }
+            x += wide * KEY;
+        }
+    }
+}
+
+fn mouse(p: &mut ChildSpawnerCommands, pen: Pen, b: &Binds) {
+    use MouseButton as M;
+    let (x, y) = (1424.0, 420.0);
+    for (m, name, at) in [
+        // The two by the thumb stick out from under the body.
+        (M::Forward, "", (x - 12.0, y + 62.0, 24.0, 36.0, 7.0)),
+        (M::Back, "", (x - 12.0, y + 101.0, 24.0, 36.0, 7.0)),
+        (M::Left, "L", (x, y, 58.0, 76.0, 26.0)),
+        (M::Right, "R", (x + 60.0, y, 58.0, 76.0, 26.0)),
+        (M::Middle, "", (x + 48.0, y + 16.0, 22.0, 42.0, 11.0)),
+    ] {
+        if m == M::Left {
+            p.spawn((pen.block(x, y, 118.0, 186.0, 50.0), BackgroundColor(SHELL), BorderColor::all(EDGE)));
+        }
+        let mut node = pen.block(at.0, at.1, at.2, at.3, at.4);
+        node.align_items = AlignItems::Center;
+        node.justify_content = JustifyContent::Center;
+        p.spawn((node, pen.paint(b.of(Press::Mouse(m)), DARK)))
+            .with_child(pen.text(name, 17.0, PALE))
+            .observe(click(Click::Press(Press::Mouse(m))));
+    }
+    for (i, m) in [M::Left, M::Right, M::Middle, M::Forward, M::Back].into_iter().enumerate() {
+        let (press, y) = (Press::Mouse(m), y + 200.0 + i as f32 * 25.0);
+        pen.note(p, x - 6.0, y, false, &press.name(), b.of(press), None);
+    }
+}
+
+fn controller(p: &mut ChildSpawnerCommands, pen: Pen, b: &Binds) {
+    use GamepadButton as G;
+    // The middle of the controller.
+    let (cx, cy) = (944.0, 565.0);
+    let of = |g: G| b.of(Press::Pad(g));
+    let body = (BackgroundColor(SHELL), BorderColor::all(EDGE));
+    // Triggers and shoulders first: the body lies over them.
+    for (side, trigger, shoulder, names) in [
+        (-1.0, G::LeftTrigger2, G::LeftTrigger, ["LT", "LB"]),
+        (1.0, G::RightTrigger2, G::RightTrigger, ["RT", "RB"]),
+    ] {
+        pen.button(
+            p,
+            b,
+            trigger,
+            names[0],
+            pen.block(cx + side * 118.0 - 38.0, cy - 172.0, 76.0, 46.0, 18.0),
+        );
+        pen.button(
+            p,
+            b,
+            shoulder,
+            names[1],
+            pen.block(cx + side * 118.0 - 56.0, cy - 128.0, 112.0, 38.0, 14.0),
+        );
+    }
+    // The grips lean outward, and the middle covers where they meet.
+    for side in [-1.0, 1.0] {
+        p.spawn((
+            pen.block(cx + side * 146.0 - 60.0, cy - 66.0, 120.0, 196.0, 60.0),
+            UiTransform::from_rotation(Rot2::degrees(side * -21.0)),
+            body,
+        ));
+    }
+    p.spawn((pen.block(cx - 190.0, cy - 100.0, 380.0, 176.0, 84.0), body));
+    // Hides the edges of the grips where they pass under the middle.
+    p.spawn((pen.block(cx - 150.0, cy - 30.0, 300.0, 98.0, 40.0), BackgroundColor(SHELL)));
+
+    // Sticks: their name says what they do, pressing them is a button.
+    let (moves, hits) = ("Move", "Smash, look");
+    let does = if b.swap { [hits, moves] } else { [moves, hits] };
+    for (x, y, press, act) in [
+        (cx - 118.0, cy - 36.0, G::LeftThumb, if b.swap { Act::SmashUp } else { Act::Up }),
+        (cx + 58.0, cy + 34.0, G::RightThumb, if b.swap { Act::Up } else { Act::SmashUp }),
+    ] {
+        p.spawn((
+            pen.block(x - 36.0, y - 36.0, 72.0, 72.0, 36.0),
+            BackgroundColor(DARK),
+            BorderColor::all(act.color().mix(&Color::WHITE, 0.2)),
+        ));
+        let letter = if press == G::LeftThumb { "L" } else { "R" };
+        let mut node = pen.block(x - 23.0, y - 23.0, 46.0, 46.0, 23.0);
+        node.border = UiRect::all(px(3.0 * pen.k));
+        pen.button(p, b, press, letter, node);
+    }
+    let (dx, dy) = (cx - 58.0, cy + 34.0);
+    for (g, x, y) in [
+        (G::DPadUp, 0.0, -1.0),
+        (G::DPadDown, 0.0, 1.0),
+        (G::DPadLeft, -1.0, 0.0),
+        (G::DPadRight, 1.0, 0.0),
+    ] {
+        pen.button(p, b, g, "", pen.block(dx + x * 24.0 - 12.0, dy + y * 24.0 - 12.0, 24.0, 24.0, 5.0));
+    }
+    let (fx, fy) = (cx + 118.0, cy - 36.0);
+    for (g, x, y, letter) in [
+        (G::North, 0.0, -1.0, "Y"),
+        (G::South, 0.0, 1.0, "A"),
+        (G::West, -1.0, 0.0, "X"),
+        (G::East, 1.0, 0.0, "B"),
+    ] {
+        pen.button(
+            p,
+            b,
+            g,
+            letter,
+            pen.block(fx + x * 33.0 - 18.0, fy + y * 33.0 - 18.0, 36.0, 36.0, 18.0),
+        );
+    }
+    pen.button(p, b, G::Select, "", pen.block(cx - 42.0, cy - 48.0, 26.0, 16.0, 8.0));
+    p.spawn((
+        pen.block(cx + 16.0, cy - 48.0, 26.0, 16.0, 8.0),
+        BackgroundColor(DARK),
+        BorderColor::all(EDGE),
+    ));
+
+    // What everything does, beside it.
+    let (l, r) = (cx - 556.0, cx + 236.0);
+    let first = cy - 164.0;
+    let thumb = |g: G, stick: &str| of(g).map(|a| format!("{stick}; press: {}", a.short())).unwrap_or(stick.into());
+    pen.note(p, l, first, true, "LT", of(G::LeftTrigger2), None);
+    pen.note(p, l, first + 40.0, true, "LB", of(G::LeftTrigger), None);
+    let (la, ra) = if b.swap { (Act::SmashUp, Act::Up) } else { (Act::Up, Act::SmashUp) };
+    pen.note(
+        p,
+        l,
+        first + 104.0,
+        true,
+        "Left stick",
+        Some(la),
+        Some(&thumb(G::LeftThumb, does[0])),
+    );
+    for (i, (g, name)) in [
+        (G::DPadUp, "D-pad up"),
+        (G::DPadDown, "D-pad down"),
+        (G::DPadLeft, "D-pad left"),
+        (G::DPadRight, "D-pad right"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        pen.note(p, l, first + 152.0 + i as f32 * 27.0, true, name, of(g), None);
+    }
+    pen.note(p, r, first, false, "RT", of(G::RightTrigger2), None);
+    pen.note(p, r, first + 40.0, false, "RB", of(G::RightTrigger), None);
+    for (i, (g, name)) in [(G::North, "Y"), (G::East, "B"), (G::West, "X"), (G::South, "A")]
+        .into_iter()
+        .enumerate()
+    {
+        pen.note(p, r, first + 86.0 + i as f32 * 27.0, false, name, of(g), None);
+    }
+    pen.note(
+        p,
+        r,
+        first + 206.0,
+        false,
+        "Right stick",
+        Some(ra),
+        Some(&thumb(G::RightThumb, does[1])),
+    );
+}
+
+/// What to press now, and what cannot be drawn on a key.
+fn words(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
+    let act = b.acts().nth(page.row).map_or("", |a| a.name());
+    let how = if page.listen {
+        format!(
+            "Press a key or button for \u{201c}{act}\u{201d}, or click one. Press one it has to take it off.    Esc / Start: never mind"
+        )
+    } else if matches!(rows(b)[page.row], Row::Keys | Row::Pad) {
+        "Enter / A: the other one      Backspace / X: as it was at first      Esc / B: back".into()
+    } else {
+        "Enter / A: change      Backspace / X: take all off      Esc / B: back".into()
+    };
+    let tint = if page.listen { Color::srgb(1.0, 0.86, 0.30) } else { PALE };
+    p.spawn(pen.at(540.0, 768.0, 1030.0, 24.0)).with_child(pen.text(how, 17.0, tint));
+    p.spawn(pen.at(540.0, 740.0, 1030.0, 24.0))
+        .with_child(pen.text(page.said.clone(), 17.0, Color::srgb(0.6, 0.82, 1.0)));
+    for (i, (what, how)) in [
+        (
+            "Special",
+            "bolt.  With a direction: rush.  With jump: lightning rise.  With crouch: discharge".to_string(),
+        ),
+        (
+            "Attack in flight",
+            "spin.  With a direction: lance.  Upward: arc.  With crouch: drop".to_string(),
+        ),
+        if b.alone {
+            (
+                "Veering",
+                "turns the way you go a little to its left or right.  One direction key is always straight at them".to_string(),
+            )
+        } else {
+            (
+                "The mouse aims",
+                "hold any direction, and what you do goes where it points.  An aimed smash always does".to_string(),
+            )
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut node = pen.at(540.0, 804.0 + i as f32 * 26.0, 1030.0, 24.0);
+        node.column_gap = px(12.0 * pen.k);
+        p.spawn(node).with_children(|p| {
+            p.spawn(pen.text(what, 16.0, Color::srgb(0.6, 0.82, 1.0)));
+            p.spawn(pen.text(how, 16.0, SOFT));
+        });
+    }
+}
+
+/// For pictures of the page: open it with something chosen, waiting for a key or not.
+pub fn pose(row: usize, listen: bool) -> Pads {
+    Pads {
+        row,
+        listen,
+        old: true,
+        ..default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::state::app::StatesPlugin;
+
+    /// Opened, changed and left by every way out, with nothing left behind.
+    #[test]
+    fn the_page_opens_and_closes() {
+        for (out, row) in [(KeyCode::Escape, Row::Act(Act::Up)), (KeyCode::Enter, Row::Done)] {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, StatesPlugin, AssetPlugin::default()))
+                .init_asset::<Font>()
+                .init_asset::<Image>()
+                .add_plugins(plugin)
+                .init_state::<Screen>()
+                .init_resource::<ButtonInput<KeyCode>>()
+                .init_resource::<ButtonInput<MouseButton>>()
+                .init_resource::<Binds>()
+                .init_resource::<Art>()
+                .add_message::<Play>();
+            app.world_mut().resource_mut::<NextState<Screen>>().set(Screen::Menu);
+            app.update();
+            let find = |app: &App, r: Row| rows(app.world().resource::<Binds>()).iter().position(|x| *x == r).unwrap();
+            let row_of_keys = find(&app, Row::Keys);
+            app.insert_resource(Pads {
+                row: row_of_keys,
+                ..default()
+            });
+            app.update();
+            let press = |app: &mut App, k: KeyCode| {
+                let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                keys.reset_all();
+                keys.press(k);
+                app.update();
+                app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+            };
+            press(&mut app, KeyCode::ArrowRight);
+            assert!(app.world().resource::<Binds>().alone);
+            assert_eq!(app.world().resource::<Pads>().row, find(&app, Row::Keys));
+            let row = find(&app, row);
+            app.world_mut().resource_mut::<Pads>().row = row;
+            press(&mut app, out);
+            app.update();
+            assert!(!app.world().contains_resource::<Pads>(), "{out:?}");
+        }
+    }
+}

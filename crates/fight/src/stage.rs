@@ -195,7 +195,7 @@ impl Stage {
 
     /// The main stage is a slab: nobody flies up through it or into its side. True if a head hit the
     /// underside, which ends a jump. The side only ever pushes sideways.
-    pub fn keep_out(&self, from: Vec3, to: &mut Vec3, ecb: &Ecb) -> bool {
+    pub fn keep_out(&self, from: Vec3, to: &mut Vec3, was: &Ecb, ecb: &Ecb) -> bool {
         let height = ecb.high;
         if self.walled {
             return false;
@@ -203,6 +203,10 @@ impl Stage {
         if self.over_main(*to) && from.y + height <= -THICK + 0.05 && to.y + height > -THICK {
             to.y = -THICK - height;
             return true;
+        }
+        // Coming down onto it from above, however fast, is landing.
+        if self.over_main(*to) && from.y + was.low >= 0.0 && to.y < from.y {
+            return false;
         }
         // Side of the slab.
         let flat = Vec2::new(to.x, to.z);

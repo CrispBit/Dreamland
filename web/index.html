@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dreamland</title>
+<meta name="description" content="A 3D fighter, one on one, in the browser.">
+<style>
+  @font-face { font-family: Heavy; src: url(assets/fonts/SourceSans3-BlackIt.ttf); }
+  html, body { margin: 0; height: 100%; background: #04060d; color: #dfe9fa; overflow: hidden; font: 17px/1.5 system-ui, sans-serif; }
+  #room, canvas { width: 100%; height: 100%; }
+  canvas { display: block; outline: none; }
+  #front { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 18px; text-align: center; padding: 24px;
+    background: radial-gradient(ellipse at 50% 120%, #7a4a35 0%, #2a2440 38%, #04060d 75%); }
+  h1 { font: 900 clamp(52px, 11vw, 130px)/1 Heavy, sans-serif; margin: 0; color: #fff; }
+  p { margin: 0; color: #a9b8d2; max-width: 34em; }
+  button { font: 900 34px/1 Heavy, sans-serif; color: #fff; background: #1c58c8; border: 2px solid #74c4ff; border-radius: 10px; padding: 14px 46px; cursor: pointer; }
+  button:hover, button:focus-visible { background: #2c6fe8; }
+  button:disabled { visibility: hidden; }
+  #bar { width: min(420px, 70vw); height: 6px; border-radius: 3px; background: #1a2238; overflow: hidden; }
+  #bar i { display: block; height: 100%; width: 0; background: #74c4ff; }
+  .done #bar { visibility: hidden; }
+  a { color: #8fd0ff; }
+</style>
+</head>
+<body>
+<div id="room"><canvas id="dreamland" tabindex="0"></canvas></div>
+<div id="front">
+  <h1>DREAMLAND</h1>
+  <p id="say">Loading</p>
+  <div id="bar"><i></i></div>
+  <button id="play" disabled>PLAY</button>
+  <p>Mouse and keyboard, keyboard only, or a controller. Training teaches everything, and Controls changes any key.</p>
+</div>
+<script type="module">
+  const $ = (id) => document.getElementById(id);
+  const front = $("front"), say = $("say"), play = $("play"), bar = document.querySelector("#bar i");
+  const fail = (why) => {
+    front.hidden = false; front.style.display = ""; front.classList.add("done");
+    play.disabled = true;
+    say.textContent = why;
+    if (kind === "webgpu") {
+      const a = document.createElement("a");
+      a.href = "?webgl";
+      a.textContent = "Try it with simpler graphics";
+      say.append(" ", a);
+    }
+  };
+
+  // Browsers keep sound off until somebody presses something, so wake it then.
+  const heard = [];
+  for (const name of ["AudioContext", "webkitAudioContext"]) {
+    const Real = window[name];
+    if (Real) window[name] = class extends Real { constructor(...a) { super(...a); heard.push(this); } };
+  }
+  const wake = () => heard.forEach((c) => c.state === "suspended" && c.resume());
+  for (const e of ["pointerdown", "keydown"]) addEventListener(e, wake);
+
+  // Keys the browser has its own ideas about.
+  addEventListener("keydown", (e) => {
+    if (front.style.display === "none" && !e.ctrlKey && !e.metaKey && !["F5", "F11", "F12"].includes(e.code)) e.preventDefault();
+  });
+  // The buttons by the thumb would leave the page, and the wheel would start scrolling.
+  for (const e of ["mousedown", "mouseup", "auxclick"]) addEventListener(e, (m) => m.button && m.preventDefault());
+  addEventListener("contextmenu", (e) => e.target.id === "dreamland" && e.preventDefault());
+
+  // WebGPU is Vulkan, Direct3D 12 or Metal underneath. Where there is none, WebGL 2 does.
+  // ?webgl or ?webgpu at the end of the address decides it by hand.
+  let kind = "webgl";
+  const pick = async () => {
+    const asked = new URLSearchParams(location.search);
+    for (const k of ["webgl", "webgpu"]) if (asked.has(k)) return k;
+    try {
+      const a = await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" });
+      return a && !(a.info?.isFallbackAdapter ?? a.isFallbackAdapter) ? "webgpu" : "webgl";
+    } catch {
+      return "webgl";
+    }
+  };
+
+  // If it ever breaks, say so rather than stand still.
+  addEventListener("error", (e) => {
+    if (front.style.display === "none" && !String(e.message).includes("control flow")) fail("The game stopped. Reload the page to try again.");
+  });
+
+  const load = async () => {
+    kind = await pick();
+    if (kind === "webgl" && !document.createElement("canvas").getContext("webgl2")) throw "This browser has no WebGL 2, and the game draws with it.";
+    const { default: init } = await import(`./${kind}/dreamland.js?v=VERSION`);
+    const r = await fetch(`./${kind}/dreamland_bg.wasm?v=VERSION`);
+    if (!r.ok) throw `The game could not be loaded (${r.status}).`;
+    const all = kind === "webgpu" ? SIZE_GPU : SIZE_GL, parts = [], from = r.body.getReader();
+    let got = 0;
+    for (;;) {
+      const { done, value } = await from.read();
+      if (done) break;
+      parts.push(value);
+      got += value.length;
+      bar.style.width = `${Math.min(100, (got / all) * 100)}%`;
+    }
+    const bytes = await new Blob(parts, { type: "application/wasm" }).arrayBuffer();
+    return () => init({ module_or_path: bytes });
+  };
+
+  load().then((start) => {
+    front.classList.add("done");
+    say.textContent = "One on one";
+    play.disabled = false;
+    play.focus();
+    play.onclick = () => {
+      say.textContent = "Starting";
+      play.disabled = true;
+      // Let the words show first: it is busy for a moment.
+      requestAnimationFrame(() => setTimeout(() => {
+        front.style.display = "none";
+        $("dreamland").focus();
+        start().catch((e) => {
+          // That is how it hands over to the browser, not a mistake.
+          if (!String(e).includes("control flow")) { console.error(e); fail("The game stopped. Reload the page to try again."); }
+        });
+      }, 30));
+    };
+  }).catch((e) => { console.error(e); fail(typeof e === "string" ? e : "The game could not be loaded."); });
+</script>
+</body>
+</html>

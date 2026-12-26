@@ -6,7 +6,7 @@ All source code, build files, shaders (`assets/shaders/`) and the scripts in `ar
 
 ## Story, art, levels, music and sounds: all rights reserved
 
-Copyright (c) 2026 a6b6f64a, except where another author is named below. All rights reserved.
+Copyright (c) 2026 CrispBit, except where another author is named below. All rights reserved.
 
 You may look at these files, and download them to build and play Dreamland for yourself. You may not otherwise copy, change, share, sell or use them in other work without written permission.
 

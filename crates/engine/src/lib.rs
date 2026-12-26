@@ -36,8 +36,18 @@ impl Plugin for EnginePlugin {
     }
 }
 
+/// Runs the game. In a page it goes on by itself.
+/// Drawing with WebGL 2: one directional light with one cascade, and no compute shaders.
+pub const WEBGL: bool = cfg!(all(target_arch = "wasm32", not(feature = "webgpu")));
+
+#[cfg(target_arch = "wasm32")]
+pub fn run(mut app: App) {
+    app.run();
+}
+
 /// Runs the game and ends the program. Some graphics drivers fall over when a program ends while they
 /// are still busy with a shader, as when somebody quits during loading, so leave without waking them.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn run(mut app: App) -> ! {
     use std::io::Write;
     let code = match app.run() {

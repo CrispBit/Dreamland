@@ -520,7 +520,12 @@ fn markers(m: Res<Match>, cam: Single<(&Camera, &GlobalTransform), With<Camera3d
 }
 
 /// The count, GO, GAME and the pause notice.
-fn announce(m: Res<Match>, mut q: Single<(&mut Text, &mut TextColor, &mut UiTransform), With<Banner>>, fixed: Res<Time<Fixed>>) {
+fn announce(
+    m: Res<Match>,
+    training: Option<Res<crate::training::Training>>,
+    mut q: Single<(&mut Text, &mut TextColor, &mut UiTransform), With<Banner>>,
+    fixed: Res<Time<Fixed>>,
+) {
     let (text, color, place) = &mut *q;
     let k = fixed.overstep_fraction();
     let beat = (COUNT - m.intro) as f32 + k;
@@ -530,7 +535,7 @@ fn announce(m: Res<Match>, mut q: Single<(&mut Text, &mut TextColor, &mut UiTran
         let leave = ((t - long + 8.0) / 8.0).clamp(0.0, 1.0);
         (settle + leave * 0.5, 1.0 - leave)
     };
-    let (s, (scale, alpha), tint) = if m.paused {
+    let (s, (scale, alpha), tint) = if m.paused && training.is_none() {
         ("PAUSED\n".into(), (0.45, 1.0), Color::WHITE)
     } else if m.fight.winner.is_some() && m.over < 90 {
         // The clock is slow here at first.

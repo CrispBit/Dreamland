@@ -1215,3 +1215,122 @@ fn a_down_throw_leads_on() {
         }
     }
 }
+
+/// Whenever a fast fall is asked for, in a short jump or a full one, it ends on the floor.
+#[test]
+fn a_fast_fall_never_misses_the_stage() {
+    for kind in [Kind::Third, Kind::Robot] {
+        for up in [1, 6] {
+            for when in 0..50 {
+                for tap in [1, 2, 40] {
+                    let mut w = World::new([kind, Kind::Robot]);
+                    w.fighters[0].pos = Vec3::new(1.0, 0.0, 1.0);
+                    run(&mut w, 90, |i| {
+                        let mut buttons = if i < up { b::JUMP } else { 0 };
+                        if i >= when && i < when + tap || tap == 2 && i >= when && i % 2 == 0 {
+                            buttons |= b::DOWN;
+                        }
+                        [press(buttons), NONE]
+                    });
+                    let f = &w.fighters[0];
+                    assert!(
+                        f.grounded && f.pos.x.hypot(f.pos.z) < 2.0,
+                        "{kind:?} {up} {when} {tap}: {:?} {}",
+                        f.action,
+                        f.pos
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Both in the air next to each other, and a grab.
+fn air_grab(foe: Kind, percent: f32, then: Input) -> (World, Vec<Event>) {
+    let mut w = close([Kind::Third, foe]);
+    for f in &mut w.fighters {
+        f.pos.y = 2.0;
+        f.pos.z *= 0.6;
+        f.prev = f.pos;
+        f.grounded = false;
+        f.set(Action::Air);
+    }
+    w.fighters[1].percent = percent;
+    let ev = run(&mut w, 26, |i| {
+        [
+            if i < 2 {
+                press(b::GRAB)
+            } else if i > 14 {
+                then
+            } else {
+                NONE
+            },
+            NONE,
+        ]
+    });
+    (w, ev)
+}
+
+#[test]
+fn a_grab_in_the_air_throws_any_way() {
+    let mut mine = NONE;
+    let launch = |ev: &[Event]| {
+        ev.iter()
+            .find_map(|e| if let Event::Hit { away, .. } = e { Some(*away) } else { None })
+    };
+    let go = |x: f32, z: f32| Input::new(Vec2::new(x, z), Vec2::ZERO, 0);
+    let mut all = vec![(press(b::DOWN), Vec3::NEG_Y), (press(b::JUMP), Vec3::Y)];
+    for (x, z) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+        all.push((go(x, z), Vec3::new(x, 0.8, z)));
+    }
+    for (input, way) in all {
+        let (mut w, mut ev) = air_grab(Kind::Third, 40.0, input);
+        assert!(ev.iter().any(|e| matches!(e, Event::Grab { by: 0, .. })));
+        ev.extend(run(&mut w, 20, |_| [NONE; 2]));
+        let to = launch(&ev).expect("thrown");
+        assert!(to.dot(way.normalize()) > 0.95, "{way}: {to}");
+        mine = input;
+    }
+    // Somebody standing is out of its reach.
+    let mut w = close([Kind::Third, Kind::Robot]);
+    w.fighters[0].grounded = false;
+    w.fighters[0].pos.y = 0.6;
+    w.fighters[0].set(Action::Air);
+    let ev = run(&mut w, 30, |i| [if i < 2 { press(b::GRAB) } else { mine }, NONE]);
+    assert!(!ev.iter().any(|e| matches!(e, Event::Grab { .. })));
+}
+
+/// Thrown onto the floor you lie there, or land on your feet if you were ready for it. Either way
+/// the thrower is there in time.
+#[test]
+fn a_throw_down_from_the_air_is_a_tech_chase() {
+    for foe in [Kind::Third, Kind::Robot, Kind::Flyer] {
+        for percent in [0.0, 60.0, 150.0] {
+            for tech in [false, true] {
+                let (mut w, _) = air_grab(foe, percent, press(b::DOWN));
+                let mut floor = 0;
+                let mut ready = 0;
+                for i in 0..70 {
+                    let [a, o] = &w.fighters;
+                    if floor == 0 && matches!(o.action, Action::Down | Action::GetUp { .. }) {
+                        assert_eq!(matches!(o.action, Action::GetUp { .. }), tech, "{foe:?} {percent}");
+                        floor = i;
+                    }
+                    if floor > 0 && ready == 0 && a.grounded && a.action == Action::Idle {
+                        ready = i;
+                    }
+                    let shield = if tech && !w.fighters[1].grounded && i % 30 == 4 {
+                        b::SHIELD
+                    } else {
+                        0
+                    };
+                    w.step([press(b::DOWN), press(shield)]);
+                }
+                assert!(
+                    floor > 0 && ready > 0 && ready < floor + 26,
+                    "{foe:?} {percent} {tech}: {floor} {ready}"
+                );
+            }
+        }
+    }
+}

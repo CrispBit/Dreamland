@@ -41,7 +41,8 @@ fn start(
     packed: Option<Res<CompressedImageFormatSupport>>,
     mut work: ResMut<Work>,
 ) {
-    let packed = packed.is_some_and(|p| p.0.contains(CompressedImageFormats::BC));
+    // A web page has one thread for everything, and packing takes too long on it.
+    let packed = !cfg!(target_arch = "wasm32") && packed.is_some_and(|p| p.0.contains(CompressedImageFormats::BC));
     let mut normals: Option<HashSet<AssetId<Image>>> = None;
     for e in events.read() {
         // A model loaded a second time may take the place of the first.

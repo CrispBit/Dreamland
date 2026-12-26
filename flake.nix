@@ -92,6 +92,11 @@
           buildInputs = runtime;
           LD_LIBRARY_PATH = lib.makeLibraryPath runtime;
         };
+        # For the web page: ./dev nix develop .#web -c web/build.sh
+        # The version of wasm-bindgen has to be the one in crates/game/Cargo.toml.
+        web = pkgs.mkShell {
+          nativeBuildInputs = [ toolchain pkgs.pkg-config pkgs.clang pkgs.mold pkgs.wasm-bindgen-cli_0_2_130 pkgs.binaryen (pkgs.python3.withPackages (p: [ p.pillow ])) ];
+        };
         # For remaking the sound effects: ./dev nix develop .#sound -c python art/sound/make.py
         sound = pkgs.mkShell {
           packages = [ (pkgs.python3.withPackages (p: [ p.numpy ])) pkgs.ffmpeg-headless ];

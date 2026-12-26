@@ -1,18 +1,23 @@
 mod arena;
+mod binds;
 mod boxes;
 mod camera;
 mod controls;
 mod fx;
 mod hud;
+mod lessons;
 mod menu;
 mod music;
+mod pads;
 mod part;
 mod rig;
 mod roam;
 mod shoot;
 mod soft;
 mod sound;
+mod store;
 mod story;
+mod training;
 mod walk;
 
 use bevy::prelude::*;
@@ -120,9 +125,7 @@ pub struct Setup {
 
 impl Setup {
     pub fn build(&self, arena: Arena) -> Match {
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(1, |d| d.subsec_nanos());
+        let seed = store::now().subsec_nanos();
         let mine = self.watch.then(|| Bot::new(Level::Hard, seed.rotate_left(9)));
         let mut m = Match::at(arena, [Kind::Third, self.foe], [mine, Some(Bot::new(self.level, seed))]);
         m.intro = COUNT;
@@ -138,6 +141,7 @@ pub struct Tick;
 #[derive(Message, Clone, Copy)]
 pub struct Happened(pub Event);
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The list of parts for Blender and how each starts out, in the form Skein reads: `--registry tools/level`.
 fn registry(path: &str) {
     use bevy::remote::{builtin_methods::export_registry_types, schemas::SchemaTypesMetadata};
@@ -185,6 +189,7 @@ fn registry(path: &str) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(not(target_arch = "wasm32"))]
     if args.get(1).is_some_and(|a| a == "--registry") {
         return registry(&args[2]);
     }
@@ -195,15 +200,26 @@ fn main() {
     let shoot = shoot::Plan::from_args();
     let window = Window {
         title: "Dreamland".into(),
+        // On a web page: this one, as large as the page lets it be.
+        canvas: Some("#dreamland".into()),
+        fit_canvas_to_parent: true,
         ..default()
     };
     if let Some(plan) = shoot {
         plan.install(&mut app);
     } else {
-        app.add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(window),
-            ..default()
-        }));
+        app.add_plugins(
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: Some(window),
+                    ..default()
+                })
+                .set(AssetPlugin {
+                    // Nothing here has settings of its own, and asking a server for each takes time.
+                    meta_check: bevy::asset::AssetMetaCheck::Never,
+                    ..default()
+                }),
+        );
     }
     if std::env::args().any(|a| a == "--fps") {
         app.add_plugins((
@@ -231,11 +247,12 @@ fn main() {
             (sound::plugin, music::plugin),
             rig::plugin,
             camera::plugin,
-            controls::plugin,
+            (binds::plugin, controls::plugin, pads::plugin),
             fx::plugin,
             hud::plugin,
             menu::plugin,
             story::plugin,
+            training::plugin,
             roam::plugin,
         ))
         .add_systems(FixedUpdate, tick.in_set(Tick))
@@ -397,20 +414,7 @@ fn save(m: &mut Match) {
         return;
     }
     m.saved = true;
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|h| h.join(".local/share")));
-    let Some(dir) = base.map(|b| b.join("dreamland/replays")) else {
-        return;
-    };
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let path = dir.join(format!("{stamp}.dlr"));
-    match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, m.replay.to_bytes())) {
-        Ok(()) => info!("saved replay {}", path.display()),
-        Err(e) => warn!("could not save replay {}: {e}", path.display()),
-    }
+    store::keep_replay(&m.replay.to_bytes());
 }
 
 fn leave(mut commands: Commands, m: Option<ResMut<Match>>, mut clock: ResMut<Time<Virtual>>, mut places: ResMut<Places>) {

@@ -36,6 +36,9 @@ use std::time::Duration;
 #[derive(Clone, PartialEq)]
 enum Show {
     Menu,
+    /// Lesson times ten, plus the step.
+    /// Which, and whether with the keyboard only.
+    Training(Vec<u32>, bool),
     Fight(Vec<u32>, bool),
     /// Ticks after each blow to look at.
     Hits(Vec<u32>),
@@ -85,6 +88,7 @@ impl Plan {
         let ticks = || extra.split(',').filter_map(|s| s.parse().ok()).collect::<Vec<u32>>();
         let show = match args.get(2).map(String::as_str) {
             Some("menu") => Show::Menu,
+            Some("training") => Show::Training(ticks(), args.get(4).is_some_and(|a| a == "alone")),
             Some("moves") => Show::Moves(match extra.as_str() {
                 "robot" => Kind::Robot,
                 "flyer" => Kind::Flyer,
@@ -464,6 +468,35 @@ fn run(
     };
     let mut done = false;
     match &show {
+        // Each lesson asked for is shown being done.
+        Show::Training(all, alone) => {
+            const LONG: u32 = 130;
+            let now = frame.saturating_sub(WARMUP);
+            let (i, t) = ((now / LONG) as usize, now % LONG);
+            match all.get(i) {
+                Some(n) if t == 0 && frame >= WARMUP => {
+                    let (lesson, step) = ((n / 10) as usize, (n % 10) as usize);
+                    let (t, m) = crate::training::Training::pose(lesson, step, true, *alone);
+                    let alone = *alone;
+                    commands.queue(move |w: &mut bevy::prelude::World| w.resource_mut::<crate::binds::Binds>().alone = alone);
+                    commands.insert_resource(t);
+                    commands.insert_resource(m);
+                    // Set again, it would be left and entered anew.
+                    if i == 0 {
+                        next.set(Screen::Fight);
+                    }
+                }
+                Some(n) if [70, 120].contains(&t) => shot(&mut commands, format!("lesson-{n}-{t}")),
+                None if t == 1 => {
+                    commands.queue(|w: &mut bevy::prelude::World| {
+                        w.resource_scope(|w, mut t: Mut<crate::training::Training>| t.open(&mut w.resource_mut::<Match>()));
+                    });
+                }
+                None if t == 30 => shot(&mut commands, "lessons".into()),
+                None => done = t > 90,
+                _ => {}
+            }
+        }
         Show::Menu => {
             if frame == WARMUP {
                 shot(&mut commands, "menu".into());
@@ -473,9 +506,19 @@ fn run(
                 retro.0 = !retro.0;
             }
             if frame == WARMUP + 610 {
-                commands.insert_resource(crate::menu::Cursor(crate::menu::CONTROLS));
+                commands.insert_resource(crate::pads::pose(7, false));
             }
-            if [300, 600, 640].contains(&(frame - WARMUP.min(frame))) {
+            if frame == WARMUP + 660 {
+                commands.insert_resource(crate::pads::pose(4, true));
+            }
+            if frame == WARMUP + 700 {
+                commands.insert_resource(crate::pads::pose(9, false));
+                commands.queue(|w: &mut bevy::prelude::World| {
+                    let mut b = w.resource_mut::<crate::binds::Binds>();
+                    (b.alone, b.cube) = (true, true);
+                });
+            }
+            if [300, 600, 640, 680, 730].contains(&(frame - WARMUP.min(frame))) {
                 shot(&mut commands, format!("menu-{}", frame - WARMUP));
             }
             done = frame > WARMUP + 900;

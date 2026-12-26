@@ -504,9 +504,9 @@ fn direct(
             }
         }
         Beat::Lab => {
-            s.goal = "Move: WASD / left stick      Look: arrow keys / right stick".into();
+            s.goal = "Move: {move}      Look: {look}".into();
             if flat(p - places.level().spot("recorder")).length() < 1.5 {
-                s.prompt = "Listen: J / A".into();
+                s.prompt = "Listen: {Attack}".into();
                 if act {
                     s.say(&[RECORDING]);
                     s.go(Beat::Recording);
@@ -542,14 +542,14 @@ fn direct(
             s.goal = if s.key && s.t < 150 {
                 "You have a key".into()
             } else if !s.key && near("boxes", 6.0) {
-                "Jump: Space / X      Press it again in the air to jump higher".into()
+                "Jump: {Jump}      Press it again in the air to jump higher".into()
             } else if near("shaft", 3.4) && p.y < -0.5 {
                 "Jump at a wall, then jump again to kick off it".into()
             } else {
                 String::new()
             };
             if near("house_door", 2.0) && p.y > -0.5 {
-                s.prompt = if s.key { "Use the key: J / A" } else { "Locked" }.into();
+                s.prompt = if s.key { "Use the key: {Attack}" } else { "Locked" }.into();
                 if s.key && act {
                     s.walker.pos = places.level().spot("porch");
                     s.walker.vel = Vec3::ZERO;
@@ -644,7 +644,7 @@ fn direct(
             }
         }
         Beat::Jabs => {
-            s.goal = "When it misses, it is open while it recovers\nJab: J, J, J / A, A, A".into();
+            s.goal = "When it misses, it is open while it recovers\nJab, three times: {Attack}".into();
             if landed
                 && matches!(
                     m.fight.fighters[0].action,
@@ -666,7 +666,7 @@ fn direct(
             }
         }
         Beat::Shield => {
-            s.goal = "Hold shield: Shift / trigger\nBlock the attack, then hit back: J / A".into();
+            s.goal = "Hold shield: {Shield}\nBlock the attack, then hit back: {Attack}".into();
             s.blocked = s.blocked.saturating_sub(1);
             if events.iter().any(|e| matches!(e, Event::Block { who: 0, .. })) {
                 s.blocked = 90;
@@ -736,9 +736,9 @@ fn direct(
                 s.goal = "Try again".into();
             } else if s.t < 420 {
                 s.goal = if s.beat == Beat::Walker {
-                    "Hitting gives you energy. Specials and flying spend it: K / B\nBoth ends of the bar are dangerous".into()
+                    "Hitting gives you energy. Specials and flying spend it: {Special}\nBoth ends of the bar are dangerous".into()
                 } else {
-                    "Fly: hold jump, let go to hover      Attack while flying: J / A\nLightning rise: jump + special".into()
+                    "Fly: hold jump, let go to hover      Attack while flying: {Attack}\nLightning rise: jump + special".into()
                 };
             } else {
                 s.goal.clear();
@@ -774,6 +774,7 @@ fn direct(
 #[allow(clippy::type_complexity)]
 fn show(
     s: Res<Story>,
+    binds: Res<crate::binds::Binds>,
     mut black: Single<&mut BackgroundColor, With<Black>>,
     mut texts: ParamSet<(
         Single<&mut Text, With<Said>>,
@@ -785,8 +786,8 @@ fn show(
     black.set_if_neq(BackgroundColor(Color::srgba(0.0, 0.0, 0.0, s.fade)));
     let loading = if s.wait > 45 { "Loading" } else { "" };
     texts.p0().set_if_neq(Text(s.lines.front().copied().unwrap_or(loading).into()));
-    texts.p1().set_if_neq(Text(s.prompt.clone()));
-    texts.p2().set_if_neq(Text(s.goal.clone()));
+    texts.p1().set_if_neq(Text(binds.fill(&s.prompt)));
+    texts.p2().set_if_neq(Text(binds.fill(&s.goal)));
     let centre = match () {
         _ if s.paused => "Paused\n\nEsc / Start: resume    Q / Select: menu",
         _ if s.beat == Beat::End && s.t > 60 => "DREAMLAND",

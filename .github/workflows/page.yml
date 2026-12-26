@@ -1,0 +1,56 @@
+# Puts the one-on-one part of the game on https://crispbit.github.io/Dreamland/ with every push to main.
+name: page
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Only the newest push matters.
+concurrency:
+  group: page
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # Out of the source tree, which Nix copies.
+      CARGO_TARGET_DIR: /home/runner/target
+      PAGE: /home/runner/page
+    steps:
+      # Not actions/checkout: this repository names its commits with SHA-256.
+      - name: Get the source
+        run: |
+          git clone --depth 1 --branch "$GITHUB_REF_NAME" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+          git log -1 --format='%H %s'
+      - uses: cachix/install-nix-action@v32
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            /home/runner/target
+          key: page-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.run_id }}
+          restore-keys: page-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+      - name: Build
+        # As a plain folder, so that it does not matter which kind of repository Nix can read.
+        run: nix develop "path:$PWD#web" -c web/build.sh
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: /home/runner/page
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.page.outputs.page_url }}
+    steps:
+      - id: page
+        uses: actions/deploy-pages@v5

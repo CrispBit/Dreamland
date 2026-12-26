@@ -376,6 +376,11 @@ impl Bot {
             return (left > 8).then(|| go(at(10).0.clamp_length_max(1.0), Vec2::ZERO, 0)).flatten();
         }
         let (to, d, h) = at(6);
+        // Out of the air and onto the floor, while they are too fresh to be sent far.
+        let catch = self.level != Level::Easy && f.stats().can_grab && !o.grounded && o.grab_proof == 0 && !ready;
+        if catch && left > 8 && d < 0.9 && h.abs() < 0.5 {
+            return go(Vec2::ZERO, Vec2::ZERO, b::GRAB);
+        }
         if d < 0.95 && (0.5..2.1).contains(&h) {
             return go(to.clamp_length_max(1.0), Vec2::Y, 0);
         }
@@ -513,6 +518,17 @@ impl Policy for Bot {
                 }
             }
             Action::Holding { .. } => {
+                if !f.grounded {
+                    // Off the stage or nearly: away with them. Otherwise down, and after them.
+                    self.last = 0;
+                    let out = f.arena.radius - flat(f.pos).length() < 3.0;
+                    let away = if out { (-home, Vec2::ZERO) } else { (Vec2::ZERO, Vec2::NEG_Y) };
+                    return if f.frame > 8 {
+                        Input::new(away.0, away.1, 0)
+                    } else {
+                        Input::default()
+                    };
+                }
                 // Down leads on while they are fresh, up a little later.
                 if f.frame > 10 && self.chase && o.percent < 60.0 {
                     self.last = b::DOWN;
@@ -587,7 +603,7 @@ impl Policy for Bot {
                             }
                         }
                         Plan::Grab => {
-                            if self.left == 12 {
+                            if self.left == 12 && f.grounded {
                                 buttons |= b::GRAB;
                             }
                         }

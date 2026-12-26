@@ -179,7 +179,7 @@ pub struct Fighter {
     pushed: u16,
     flail: f32,
     /// How many pushes have counted since the last hit.
-    nudged: f32,
+    pub nudged: f32,
     /// A push made just before the hit, waiting for the freeze.
     foreseen: Vec3,
     /// Held by a move of many hits: frames left, and where, from the feet of whoever does it.
@@ -733,14 +733,14 @@ impl Fighter {
             }
             Action::Grab => {
                 if self.frame >= GRAB_TOTAL {
-                    self.set(Action::Idle);
+                    self.set(if self.grounded { Action::Idle } else { Action::Air });
                 }
             }
             // The world drives these two together.
             Action::Holding { .. } | Action::Held => {}
             Action::Throwing { t } => {
                 if self.frame >= t.total() {
-                    self.set(Action::Idle);
+                    self.set(if self.grounded { Action::Idle } else { Action::Air });
                 }
             }
             Action::Hurt { frames, tumble } => {
@@ -885,7 +885,7 @@ impl Fighter {
     }
 
     fn air_options(&mut self, target: Option<Vec3>) {
-        if self.air_attack(target) || self.special(target) || self.air_dodge() {
+        if self.air_attack(target) || self.special(target) || self.air_grab(target) || self.air_dodge() {
             return;
         }
         let s = self.stats();
@@ -972,6 +972,17 @@ impl Fighter {
         true
     }
 
+    /// Only catches somebody who is in the air too (`World::grabs`).
+    fn air_grab(&mut self, target: Option<Vec3>) -> bool {
+        if !self.stats().can_grab || !self.buffered(b::GRAB) {
+            return false;
+        }
+        self.eat(b::GRAB);
+        self.assist(target, self.input.stick());
+        self.set(Action::Grab);
+        true
+    }
+
     fn air_dodge(&mut self) -> bool {
         if !self.buffered(b::SHIELD) || matches!(self.action, Action::Hurt { .. }) {
             return false;
@@ -1053,6 +1064,7 @@ impl Fighter {
                     }
                 }
             }
+            Move::ForwardSmash if self.input.held(b::AIM) => self.assist(target, stick),
             Move::ForwardSmash if self.input.cstick().x.abs() > 0.5 => {
                 // Right stick sideways is relative to where the fighter looks.
                 let side = self.input.cstick().x.signum();
@@ -1364,6 +1376,11 @@ impl Fighter {
                     }
                 }
                 Action::Attack { m: Move::Rush, .. } if self.frame <= 24 || (self.kind == Kind::Flyer && self.frame <= 36) => {}
+                // Holding on to somebody, both hang there.
+                Action::Holding { .. } | Action::Throwing { .. } => {
+                    self.vel *= 0.8;
+                    v = flat(self.vel);
+                }
                 // Lightning does not fall until it is spent.
                 Action::Attack { m: Move::Rise, .. } if self.kind == Kind::Third && self.frame <= 24 => {}
                 Action::Attack { m, .. } if m.sky() => {
@@ -1451,7 +1468,7 @@ impl Fighter {
             }
         }
         if !self.grounded {
-            if self.arena.keep_out(self.pos, &mut next, &self.ecb) {
+            if self.arena.keep_out(self.pos, &mut next, &was, &self.ecb) {
                 self.vel.y = self.vel.y.min(0.0);
                 self.knock.y = self.knock.y.min(0.0);
             }
@@ -1508,6 +1525,7 @@ impl Fighter {
                 self.set(Action::Land { lag });
             }
             Action::Attack { .. } => {}
+            Action::Grab => self.set(Action::Land { lag: GRAB_LAG }),
             Action::AirDodge { .. } => self.set(Action::Land { lag: 10 }), // keeps its speed: the wavedash
             Action::Helpless => self.set(Action::Land { lag: 14 }),
             Action::Hurt { tumble: true, .. } => {
@@ -1646,7 +1664,7 @@ impl Fighter {
             return;
         }
         if !self.grounded {
-            self.arena.keep_out(self.pos, &mut to, &self.ecb);
+            self.arena.keep_out(self.pos, &mut to, &self.ecb, &self.ecb);
             if let Some(y) = self.arena.landing(self.pos, to, 0.0, false) {
                 to.y = y + 0.01;
             }

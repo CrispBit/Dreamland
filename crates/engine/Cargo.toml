@@ -3,6 +3,10 @@ name = "dreamland-engine"
 edition.workspace = true
 version.workspace = true
 
+[features]
+# For the web page: draw with WebGPU (Vulkan, Direct3D 12 or Metal underneath) instead of WebGL 2.
+webgpu = ["bevy/webgpu"]
+
 [dependencies]
 bevy = { version = "0.20.1", features = ["jpeg"] }
 bevy_skein = { version = "0.7.0", default-features = false }
