@@ -68,10 +68,10 @@
 
       checks.${system} = {
         # The fight rules, headless.
-        sim = crate {
-          pname = "dreamland-sim-tests";
-          buildPhase = "cargo test --offline -p dreamland-sim --no-run";
-          checkPhase = "cargo test --offline -p dreamland-sim";
+        fight = crate {
+          pname = "dreamland-fight-tests";
+          buildPhase = "cargo test --offline -p dreamland-fight --no-run";
+          checkPhase = "cargo test --offline -p dreamland-fight";
           installPhase = "touch $out";
         };
         # The engine, the game, and mistakes in any level.

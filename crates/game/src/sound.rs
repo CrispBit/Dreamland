@@ -6,8 +6,8 @@ use crate::{COUNT, Happened, Match, Tick};
 use bevy::audio::Volume;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
-use dreamland_sim::fighter::{Cue, flat};
-use dreamland_sim::{Action, Event, Fighter, Kind, Move};
+use dreamland_fight::fighter::{Cue, flat};
+use dreamland_fight::{Action, Event, Fighter, Kind, Move};
 use std::f32::consts::PI;
 
 const NAMES: [&str; 41] = [

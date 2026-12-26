@@ -1,10 +1,10 @@
 //! What links into what: for each first hit, search for a second one that lands before the victim
 //! can act again. Also how long everyone stays in the air.
 //!
-//!   ./dev cargo run --release -p dreamland-sim --example combos
+//!   ./dev cargo run --release -p dreamland-fight --example combos
 
-use dreamland_sim::fighter::flat;
-use dreamland_sim::{Action, Event, Input, Kind, Move, World, button as b};
+use dreamland_fight::fighter::flat;
+use dreamland_fight::{Action, Event, Input, Kind, Move, World, button as b};
 use glam::{Vec2, Vec3};
 
 const DAMAGE: [f32; 6] = [0.0, 20.0, 40.0, 60.0, 80.0, 110.0];

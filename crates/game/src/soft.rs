@@ -3,7 +3,7 @@
 //! aside by the legs. Only for show: the fight knows nothing of it.
 
 use bevy::prelude::*;
-use dreamland_sim::skeleton::{Posed, Rest, Role};
+use dreamland_fight::skeleton::{Posed, Rest, Role};
 
 /// Steps a second, whatever the frame rate.
 const RATE: f32 = 120.0;

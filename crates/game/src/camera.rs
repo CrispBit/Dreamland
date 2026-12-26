@@ -7,7 +7,7 @@ use dreamland_engine::level::Level;
 use dreamland_engine::level::walk::Walker;
 use dreamland_engine::place::Places;
 use dreamland_engine::view::{Target, finish};
-use dreamland_sim::{Action, Arena, Event, Input};
+use dreamland_fight::{Action, Arena, Event, Input};
 use std::f32::consts::{PI, TAU};
 
 pub fn plugin(app: &mut App) {
@@ -139,7 +139,7 @@ fn follow(m: Res<Match>, setup: Res<Setup>, places: Res<Places>, mut eye: ResMut
         Vec3::new(flat.x, p.y.clamp(-5.5, 13.0), flat.y)
     };
     // The view trails its target by several frames, so aim where a fast mover is about to be.
-    let soon = |f: &dreamland_sim::Fighter| {
+    let soon = |f: &dreamland_fight::Fighter| {
         let v = if f.hitlag > 0 { Vec3::ZERO } else { f.vel + f.knock };
         seen(f.pos + (v * Vec3::new(3.0, 7.0, 3.0)).clamp_length_max(2.6))
     };

@@ -6,8 +6,8 @@ use bevy::pbr::{Material, MaterialPlugin};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
-use dreamland_sim::Event;
-use dreamland_sim::fighter::SHIELD_MAX;
+use dreamland_fight::Event;
+use dreamland_fight::fighter::SHIELD_MAX;
 
 pub fn plugin(app: &mut App) {
     app.add_plugins(MaterialPlugin::<Bubble>::default())
@@ -92,7 +92,7 @@ fn show(
         let left = f.shield / SHIELD_MAX;
         // Snaps open, shrinks as it weakens.
         let open = ((f.frame as f32 + 1.0) / 3.0).min(1.0);
-        let open = if matches!(f.action, dreamland_sim::Action::Shield) {
+        let open = if matches!(f.action, dreamland_fight::Action::Shield) {
             0.6 + 0.4 * open
         } else {
             1.0

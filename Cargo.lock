@@ -2610,7 +2610,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "dreamland-engine",
- "dreamland-sim",
+ "dreamland-fight",
  "ron",
  "serde",
  "serde_json",
@@ -2629,7 +2629,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "dreamland-sim"
+name = "dreamland-fight"
 version = "0.1.0"
 dependencies = [
  "glam",

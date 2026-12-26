@@ -12,8 +12,8 @@ use dreamland_engine::place::{Place, Places};
 use dreamland_engine::retro::model;
 use dreamland_engine::toon::{Lamps, Toon, ToonExt, ToonParams};
 use dreamland_engine::view::Retro;
-use dreamland_sim::Arena;
-use dreamland_sim::stage::{Disc, Stage};
+use dreamland_fight::Arena;
+use dreamland_fight::stage::{Disc, Stage};
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(ClearColor(Color::BLACK))

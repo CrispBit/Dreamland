@@ -1,10 +1,10 @@
 //! Bots against each other, to see how the numbers in `data/` play out:
 //!
-//!   ./dev cargo run --release -p dreamland-sim --example balance [matches]
+//!   ./dev cargo run --release -p dreamland-fight --example balance [matches]
 
-use dreamland_sim::bot::{Bot, Level, Policy};
-use dreamland_sim::fighter::Cue;
-use dreamland_sim::{Event, Kind, World};
+use dreamland_fight::bot::{Bot, Level, Policy};
+use dreamland_fight::fighter::Cue;
+use dreamland_fight::{Event, Kind, World};
 
 const PAIRS: [(Level, Level); 4] = [
     (Level::Easy, Level::Easy),

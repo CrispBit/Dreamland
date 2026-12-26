@@ -14,8 +14,8 @@ use dreamland_engine::level::live::News;
 use dreamland_engine::level::part::Ring;
 use dreamland_engine::level::walk::Walker;
 use dreamland_engine::place::{Feet, Places, Reloaded};
-use dreamland_sim::bot::Bot;
-use dreamland_sim::{Arena, Input, Kind, button as b};
+use dreamland_fight::bot::Bot;
+use dreamland_fight::{Arena, Input, Kind, button as b};
 use std::collections::VecDeque;
 
 pub fn plugin(app: &mut App) {
@@ -252,7 +252,7 @@ fn go(
                 if let Some(t) = &mut r.tour {
                     t.stops.iter_mut().for_each(|s| *s += by);
                 }
-                let me = r.tour.is_some().then(|| Bot::new(dreamland_sim::bot::Level::Hard, 7));
+                let me = r.tour.is_some().then(|| Bot::new(dreamland_fight::bot::Level::Hard, 7));
                 let mut m = Match::at(
                     Arena::ring(ring.radius),
                     [Kind::Third, foe.kind()],

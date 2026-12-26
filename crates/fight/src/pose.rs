@@ -1,5 +1,5 @@
 //! Animation. There are no clips: each action describes where the hands and feet should be, and
-//! `skeleton.rs` bends the limbs to reach. It lives in the sim because hitboxes and hurtboxes ride on
+//! `skeleton.rs` bends the limbs to reach. It lives in this crate because hitboxes and hurtboxes ride on
 //! the bones: what you see is what hits.
 //!
 //! Points are (right, up, forward) in metres from the ground under the fighter. Angles are

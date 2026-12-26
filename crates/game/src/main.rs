@@ -19,8 +19,8 @@ use bevy::prelude::*;
 use dreamland_engine::EnginePlugin;
 use dreamland_engine::place::{Place, Places};
 use dreamland_engine::view::Retro;
-use dreamland_sim::bot::{Bot, Level, Policy};
-use dreamland_sim::{Arena, Event, Input, Kind, Replay, World as Fight};
+use dreamland_fight::bot::{Bot, Level, Policy};
+use dreamland_fight::{Arena, Event, Input, Kind, Replay, World as Fight};
 
 #[derive(States, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum Screen {

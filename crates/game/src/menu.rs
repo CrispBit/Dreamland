@@ -5,8 +5,8 @@ use crate::{Match, Screen, Setup, View};
 use bevy::prelude::*;
 use dreamland_engine::place::Places;
 use dreamland_engine::view::Retro;
-use dreamland_sim::Kind;
-use dreamland_sim::bot::Level;
+use dreamland_fight::Kind;
+use dreamland_fight::bot::Level;
 
 pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(Screen::Menu), build)

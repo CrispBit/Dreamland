@@ -6,7 +6,7 @@ version.workspace = true
 [dependencies]
 bevy = { version = "0.20.1", features = ["jpeg", "file_watcher", "bevy_remote"] }
 dreamland-engine = { path = "../engine" }
-dreamland-sim = { path = "../sim" }
+dreamland-fight = { path = "../fight" }
 ron = "0.12.3"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1"

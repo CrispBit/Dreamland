@@ -4,9 +4,9 @@
 
 use crate::Match;
 use bevy::prelude::*;
-use dreamland_sim::World as Fight;
-use dreamland_sim::shape::Solid;
-use dreamland_sim::world::BOLT_RADIUS;
+use dreamland_fight::World as Fight;
+use dreamland_fight::shape::Solid;
+use dreamland_fight::world::BOLT_RADIUS;
 
 #[derive(Resource)]
 struct Show(bool);
@@ -61,7 +61,7 @@ fn draw(show: Res<Show>, m: Res<Match>, mut g: Gizmos) {
         if let Some([a, b]) = Fight::live_grab(f) {
             outline(
                 &mut g,
-                &Solid::round(a, b, dreamland_sim::data::GRAB_RADIUS),
+                &Solid::round(a, b, dreamland_fight::data::GRAB_RADIUS),
                 Color::srgb(0.8, 0.2, 1.0),
             );
         }

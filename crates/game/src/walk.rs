@@ -2,7 +2,7 @@
 
 use bevy::prelude::*;
 use dreamland_engine::level::walk::Walker;
-use dreamland_sim::{Action, Fighter, Kind};
+use dreamland_fight::{Action, Fighter, Kind};
 
 pub fn fighter(w: &Walker, time: u32) -> Fighter {
     let mut f = Fighter::new(Kind::Third, w.pos, w.facing);

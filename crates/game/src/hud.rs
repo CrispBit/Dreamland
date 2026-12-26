@@ -4,8 +4,8 @@
 use crate::{COUNT, Happened, Match, Screen};
 use bevy::prelude::*;
 use bevy::text::FontWeight;
-use dreamland_sim::fighter::STOCKS;
-use dreamland_sim::{Action, Event, Kind};
+use dreamland_fight::fighter::STOCKS;
+use dreamland_fight::{Action, Event, Kind};
 
 pub fn plugin(app: &mut App) {
     // Bevy's built-in font has no curly quotes.

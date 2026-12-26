@@ -2,7 +2,7 @@
 
 use crate::camera::Eye;
 use bevy::prelude::*;
-use dreamland_sim::{Input, button as b};
+use dreamland_fight::{Input, button as b};
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Controls>().add_systems(Update, read);

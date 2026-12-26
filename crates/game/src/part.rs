@@ -1,7 +1,7 @@
 //! Level parts that only this game knows. The rest are in the engine, in `level::part`.
 
 use bevy::prelude::*;
-use dreamland_sim::{Kind, bot};
+use dreamland_fight::{Kind, bot};
 use serde::{Deserialize, Serialize};
 
 #[derive(Reflect, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]

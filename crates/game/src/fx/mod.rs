@@ -8,8 +8,8 @@ use crate::{Happened, Match, Tick};
 use bevy::prelude::*;
 use dreamland_engine::fx::batch::{self, Batch};
 use dreamland_engine::fx::sheet::{Cell, puff};
-use dreamland_sim::fighter::{Cue, flat};
-use dreamland_sim::{Action, Event, Fighter, Kind, Move};
+use dreamland_fight::fighter::{Cue, flat};
+use dreamland_fight::{Action, Event, Fighter, Kind, Move};
 use std::f32::consts::TAU;
 
 pub fn plugin(app: &mut App) {

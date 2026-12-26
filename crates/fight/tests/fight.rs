@@ -1,9 +1,9 @@
-use dreamland_sim::bot::{Bot, Level, Policy};
-use dreamland_sim::button as b;
-use dreamland_sim::data::move_data;
-use dreamland_sim::fighter::{Cue, START_ENERGY};
-use dreamland_sim::stage::{Disc, Stage};
-use dreamland_sim::*;
+use dreamland_fight::bot::{Bot, Level, Policy};
+use dreamland_fight::button as b;
+use dreamland_fight::data::move_data;
+use dreamland_fight::fighter::{Cue, START_ENERGY};
+use dreamland_fight::stage::{Disc, Stage};
+use dreamland_fight::*;
 
 fn close(kinds: [Kind; 2]) -> World {
     let mut w = World::new(kinds);

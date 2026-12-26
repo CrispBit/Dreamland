@@ -11,9 +11,9 @@ use dreamland_engine::level::live::News;
 use dreamland_engine::level::walk::Walker;
 use dreamland_engine::place::{Feet, Place, Places};
 use dreamland_engine::view::Retro;
-use dreamland_sim::bot::{Bot, Level as Skill, Policy};
-use dreamland_sim::pose::Manner;
-use dreamland_sim::{Action, Arena, Event, Fighter, Input, Kind, Move, button as b};
+use dreamland_fight::bot::{Bot, Level as Skill, Policy};
+use dreamland_fight::pose::Manner;
+use dreamland_fight::{Action, Arena, Event, Fighter, Input, Kind, Move, button as b};
 use std::collections::VecDeque;
 
 pub fn plugin(app: &mut App) {

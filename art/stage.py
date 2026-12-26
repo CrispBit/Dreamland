@@ -2,7 +2,7 @@
 
 blender -b --python art/stage.py -- stage|stage_platform
 
-Sizes must match crates/sim/src/stage.rs: radius 11, slab 1.2 thick, small platforms radius 2.3.
+Sizes must match crates/fight/src/stage.rs: radius 11, slab 1.2 thick, small platforms radius 2.3.
 """
 import os
 import random

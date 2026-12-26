@@ -1,4 +1,4 @@
-//! Puts the models on the fighters and bends their skeletons the way the sim's bodies are bent.
+//! Puts the models on the fighters and bends their skeletons the way the fight's bodies are bent.
 
 use crate::soft::Soft;
 use crate::{Match, Screen, Setup};
@@ -8,11 +8,11 @@ use bevy::world_serialization::WorldInstanceReady;
 use dreamland_engine::place::Places;
 use dreamland_engine::toon::{Toon, ToonExt, ToonParams};
 use dreamland_engine::view::Retro;
-use dreamland_sim::body::{Body as Flesh, yaw_of};
-use dreamland_sim::fighter::flat;
-use dreamland_sim::pose::Manner;
-use dreamland_sim::skeleton::{Bone as Named, Extra, Posed, Rest, Role, link, solve};
-use dreamland_sim::{Action, Fighter, Kind};
+use dreamland_fight::body::{Body as Flesh, yaw_of};
+use dreamland_fight::fighter::flat;
+use dreamland_fight::pose::Manner;
+use dreamland_fight::skeleton::{Bone as Named, Extra, Posed, Rest, Role, link, solve};
+use dreamland_fight::{Action, Fighter, Kind};
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Cast>()
@@ -47,7 +47,7 @@ pub struct Actor {
     pub manner: Manner,
     /// How the ground climbs along x and z where they stand.
     pub slope: Vec2,
-    /// In a fight, where the sim moves the body too.
+    /// In a fight, where the fight crate moves the body too.
     pub live: bool,
 }
 

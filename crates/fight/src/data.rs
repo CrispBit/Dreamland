@@ -307,7 +307,7 @@ fn forever<'de, D: Deserializer<'de>>(d: D) -> Result<&'static [Hit], D::Error> 
     Ok(Vec::leak(Vec::deserialize(d)?))
 }
 
-/// One fighter's file in `crates/sim/data`.
+/// One fighter's file in `crates/fight/data`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Sheet {

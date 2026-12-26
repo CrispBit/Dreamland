@@ -25,11 +25,11 @@ use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
 use dreamland_engine::retro::Television;
 use dreamland_engine::view::{Retro, Target};
-use dreamland_sim::bot::{Bot, Level};
-use dreamland_sim::data::{Throw, move_data};
-use dreamland_sim::fighter::flat;
-use dreamland_sim::pose::Manner;
-use dreamland_sim::{Action, Fighter, Input, Kind, Move, Vec2, Vec3, World, button as b};
+use dreamland_fight::bot::{Bot, Level};
+use dreamland_fight::data::{Throw, move_data};
+use dreamland_fight::fighter::flat;
+use dreamland_fight::pose::Manner;
+use dreamland_fight::{Action, Fighter, Input, Kind, Move, Vec2, Vec3, World, button as b};
 use std::time::Duration;
 
 #[derive(Clone, PartialEq)]
@@ -486,7 +486,7 @@ fn run(
                     .fight
                     .events
                     .iter()
-                    .any(|e| matches!(e, dreamland_sim::Event::Hit { knock, .. } if *knock > 70.0));
+                    .any(|e| matches!(e, dreamland_fight::Event::Hit { knock, .. } if *knock > 70.0));
                 if heavy && now > plan.blow + 60 {
                     plan.blow = now;
                 }

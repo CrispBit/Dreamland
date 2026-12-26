@@ -1,5 +1,5 @@
 [package]
-name = "dreamland-sim"
+name = "dreamland-fight"
 edition.workspace = true
 version.workspace = true
 

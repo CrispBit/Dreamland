@@ -6,7 +6,7 @@ use crate::{COUNT, Happened, Match, Screen, Setup};
 use bevy::audio::Volume;
 use bevy::prelude::*;
 use dreamland_engine::place::Places;
-use dreamland_sim::{Event, fighter::Cue};
+use dreamland_fight::{Event, fighter::Cue};
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, load).add_systems(Update, conduct);
