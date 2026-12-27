@@ -2057,3 +2057,36 @@ fn arms_are_not_flung_behind() {
         assert!(turns.iter().all(|t| *t <= 3), "{m:?} {turns:?}");
     }
 }
+
+/// The up tilt is two hits, and whoever is caught by the first is there for the second, in front or behind.
+#[test]
+fn the_up_tilt_hits_twice() {
+    for kind in Kind::ALL {
+        for (gap, percent) in [(0.6, 0.0), (0.9, 0.0), (0.6, 90.0), (0.9, 90.0), (-0.6, 0.0), (-0.9, 90.0)] {
+            let mut w = open([Kind::Third, kind]);
+            for _ in 0..30 {
+                w.step([NONE; 2]);
+            }
+            let ahead = w.fighters[0].facing;
+            w.fighters[1].pos = w.fighters[0].pos + Vec3::new(ahead.x, 0.0, ahead.y) * gap;
+            w.fighters[1].percent = percent;
+            let f = &mut w.fighters[0];
+            (f.action, f.frame, f.hit_groups) = (
+                Action::Attack {
+                    m: Move::UpTilt,
+                    air: false,
+                },
+                0,
+                0,
+            );
+            let (mut hits, mut last) = (0, percent);
+            for _ in 0..50 {
+                w.step([NONE; 2]);
+                let now = w.fighters[1].percent;
+                hits += i32::from(now > last);
+                last = now;
+            }
+            assert_eq!(hits, 2, "{kind:?} at {gap} with {percent}");
+        }
+    }
+}

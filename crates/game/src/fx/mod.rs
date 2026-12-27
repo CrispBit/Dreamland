@@ -749,6 +749,21 @@ fn beats(fx: &mut Effects, f: &Fighter, frame: u16) {
             }
             _ => {}
         },
+        // The palms slap the floor, and the legs cut a ring over it.
+        Action::Attack { m: Move::UpTilt, .. } if f.kind == Kind::Third && frame == 5 => fx.dust(f.pos, Vec3::ZERO, 4, 0.8),
+        Action::Attack { m: Move::UpTilt, .. } if f.kind == Kind::Third && matches!(frame, 7 | 11) => {
+            let last = frame == 11;
+            fx.ring(
+                f.pos + Vec3::Y * 1.75,
+                Vec3::Y,
+                (0.5, if last { 1.5 } else { 1.1 }),
+                BLUE * 0.8,
+                12.0,
+            );
+            if last {
+                fx.burst(f.pos + Vec3::Y * 1.8, 1.0, 10);
+            }
+        }
         Action::Attack { m: Move::SkySpin, .. } if matches!(frame, 4 | 10 | 16) => {
             fx.ring(
                 f.centre() + Vec3::Y * 0.3,
@@ -833,7 +848,8 @@ fn limbs(kind: Kind, m: Move) -> [bool; 4] {
         Jab1 => [L, O, O, O],
         Jab2 | UpSmash | ForwardSmash | Rise | DashAttack => [O, L, O, O],
         Jab3 | Fair => [L, L, O, O],
-        ForwardTilt | UpTilt | DownTilt | DownSmash => [O, O, O, L],
+        ForwardTilt | DownTilt | DownSmash => [O, O, O, L],
+        UpTilt => [O, O, L, L],
         Nair | Bair => [O, O, L, O],
         Uair | Dair | SkyArc => [O, O, L, L],
         SkySpin => [L, L, O, O],
@@ -868,10 +884,24 @@ fn swings(m: Res<Match>, time: Res<Time>, mut fx: ResMut<Effects>, mut batch: Re
         let electric = f.uses_energy() && d.hits.iter().any(|h| h.electric);
         let strong = matches!(mv, Move::ForwardSmash | Move::UpSmash | Move::DownSmash);
         let tint = if electric {
-            BLUE * if strong { 0.75 } else { 0.55 }
+            BLUE * if strong || mv == Move::UpTilt { 0.75 } else { 0.55 }
         } else {
-            PALE * if strong { 0.62 } else { 0.36 }
+            PALE * match mv {
+                Move::ForwardTilt => 0.95,
+                _ if strong => 0.62,
+                _ => 0.36,
+            }
         };
+        if mv == Move::UpTilt
+            && electric
+            && live
+            && f.kind == Kind::Third
+            && let [_, _, Some((a, _)), Some((z, _))] = rig.tips
+        {
+            // It jumps between his feet, over the ones it is meant for.
+            let mut r = Rand::new((now * 0.5) as u32, 60 + b.who as u32);
+            arc(&mut batch, &mut r, a, z, 0.3, 1.4);
+        }
         for (i, on) in limbs(f.kind, mv).into_iter().enumerate() {
             let Some((tip, mid)) = rig.tips[i] else { continue };
             let line = &mut s.limbs[i];

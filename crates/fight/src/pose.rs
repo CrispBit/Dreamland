@@ -984,6 +984,60 @@ fn dash_attack(f: &Fighter, d: &MoveData, t: f32) -> Goal {
     }
 }
 
+/// Down onto his hands, the legs thrown open over them and once round like a rotor, and on over onto his feet.
+/// It turns about his hips, so upside down a hand held high is on the floor.
+fn handstand(f: &Fighter, d: &MoveData, t: f32) -> Goal {
+    let (frame, rest) = (f.frame as f32, stance(f.kind, t));
+    let (at, gone) = (d.hits[0].frames.0 as f32, d.hits[d.hits.len() - 1].frames.1 as f32);
+    let end = d.iasa as f32;
+    let mut tuck = rest;
+    // The arms give as they take his weight, then push.
+    tuck.hips = v(0.0, -0.14, 0.0);
+    tuck.chest = v(0.30, 0.0, 0.0);
+    tuck.head = v(-0.30, 0.0, 0.0);
+    tuck.hands = [v(-0.22, 1.95, 0.10), v(0.22, 1.95, 0.10)];
+    tuck.feet = [v(-0.11, 0.52, 0.26), v(0.12, 0.44, 0.10)];
+    tuck.toes = [0.6; 2];
+    tuck.fist = 0.0;
+    let mut open = tuck;
+    open.hips = v(0.0, 0.03, 0.0);
+    open.chest = v(-0.06, 0.0, 0.0);
+    open.head = v(-0.45, 0.0, 0.0);
+    open.hands = [v(-0.24, 1.97, 0.02), v(0.24, 1.97, 0.02)];
+    open.feet = [v(-0.08, 0.32, 0.64), v(0.08, 0.32, -0.64)];
+    open.toes = [0.9; 2];
+    // Coming over, knees in, and then a foot reaches for the floor.
+    let mut over = rest;
+    over.hips = v(0.0, -0.05, 0.0);
+    over.chest = v(0.34, 0.1, 0.0);
+    over.hands = [v(-0.30, 1.40, 0.36), v(0.34, 1.30, 0.32)];
+    over.feet = [v(-0.12, 0.34, 0.24), v(0.16, 0.30, -0.02)];
+    over.toes = [0.4; 2];
+    let mut low = rest;
+    low.hips.y = -0.20;
+    low.chest.x = 0.30;
+    let (pose, rate) = if frame < at - 1.0 {
+        (tuck, 0.55)
+    } else if frame <= gone + 1.0 {
+        (open, 0.75)
+    } else {
+        let k = (frame - gone - 1.0) / (end - gone - 1.0);
+        match k {
+            ..0.5 => (over, 0.5),
+            ..0.8 => (low, 0.5),
+            _ => (rest, 0.4),
+        }
+    };
+    let down = smooth(frame, at - 0.5) + smooth(frame - gone, (end - gone) * 0.7);
+    // Half round when it hits again, so both times a foot is right in front of him and one right behind.
+    let round = smooth(frame - at + 1.0, 2.0 * (d.hits[d.hits.len() - 1].frames.0 as f32 - at + 1.0));
+    Goal {
+        pose,
+        rate,
+        spin: v(down * PI, round * TAU, 0.0),
+    }
+}
+
 /// What every blow has, for those that do not say so themselves: hips that turn with the shoulders, and
 /// something to come from, which is a little of the other way.
 fn gather(base: &Pose, wind: &mut Pose, hit: &mut Pose) {
@@ -1118,14 +1172,6 @@ fn spent(kind: Kind, m: Move, hit: &Pose) -> Option<Pose> {
             p.chest = v(0.24, 0.05, 0.0);
             p.hands = [v(-0.18, 1.32, 0.40), v(0.34, 1.18, 0.14)];
         }
-        UpTilt => {
-            p.feet[1] = v(0.09, 1.16, 0.78);
-            p.lean = v(-0.36, 0.0, -0.06);
-            p.hips.y = -0.08;
-            p.chest = v(0.30, 0.10, 0.0);
-            p.hands = [v(-0.24, 1.34, 0.34), v(0.34, 1.20, 0.16)];
-            p.toes[1] = 0.9;
-        }
         DownTilt => {
             // On across the floor, and the shoulders after it.
             p.feet[1] = v(-0.20, 0.14, 0.76);
@@ -1193,6 +1239,9 @@ fn spent(kind: Kind, m: Move, hit: &Pose) -> Option<Pose> {
 fn attack(f: &Fighter, m: Move, d: &MoveData, t: f32) -> Goal {
     if m == Move::DashAttack {
         return dash_attack(f, d, t);
+    }
+    if m == Move::UpTilt && f.kind == Kind::Third {
+        return handstand(f, d, t);
     }
     let (frame, kind) = (f.frame as f32, like(f.kind));
     let base = if f.grounded { stance(kind, t) } else { airborne(kind, f.vel.y) };
@@ -1308,24 +1357,20 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, t: f32) -> Goal {
                 }
             }
             ForwardTilt => {
-                wind.feet[1] = v(0.2, 0.7, 0.15);
-                wind.hips.y = -0.06;
-                hit.feet[1] = v(0.0, 1.1, 1.0);
-                hit.lean = v(-0.3, 0.0, -0.18);
-                hit.chest = v(0.2, -0.3, 0.0);
+                // A crescent: the back leg all but straight, from low outside to head height across him, and he
+                // leans back under it.
+                wind.hips.y = -0.14;
+                wind.feet[1] = v(0.24, 0.40, 0.10);
+                wind.toes[1] = 0.4;
+                wind.chest = v(0.22, 0.55, 0.0);
+                let over = ((frame - first) / (last - first)).clamp(0.0, 1.0);
+                let up = -0.55 + 1.15 * over;
+                hit.lean = v(-0.08 - 0.34 * over, 0.0, -0.16);
+                hit.hips = v(0.0, -0.03, 0.08 - 0.06 * over);
+                hit.chest = v(0.2, 0.10 - 0.45 * over, 0.0);
+                hit.feet[1] = v(0.26 - 0.36 * over, HIP + 0.93 * up.sine(), 0.93 * up.cosine());
                 hit.hands = [v(-0.18, 1.36, 0.38), v(0.36, 1.08, 0.10)];
-                hit.toes = [0.0, 0.3];
-            }
-            UpTilt => {
-                // Straight up with the back leg, body thrown the other way.
-                wind.hips.y = -0.2;
-                wind.feet[1] = v(0.16, 0.7, 0.3);
-                hit.lean = v(-0.62, 0.0, -0.1);
-                hit.hips = v(0.0, -0.02, -0.08);
-                hit.feet[1] = v(0.06, 1.72, 0.66);
-                hit.chest = v(0.25, 0.3, 0.0);
-                hit.hands = [v(-0.26, 1.32, 0.30), v(0.36, 1.10, 0.10)];
-                hit.toes = [0.0, 0.7];
+                hit.toes = [0.0, 0.25];
             }
             UpSmash => {
                 wind.hips.y = -0.46;
@@ -1493,7 +1538,7 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, t: f32) -> Goal {
                 hit.head.x = 0.4;
                 hit.body = v(0.95, 1.08, 0.95);
             }
-            DashAttack => {} // has its own
+            DashAttack | UpTilt => {} // have their own
             Discharge => {
                 wind.hips.y = -0.3;
                 wind.chest.x = 0.6;

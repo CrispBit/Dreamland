@@ -72,13 +72,16 @@
         ForwardTilt: (
             total: 28, iasa: 26,
             hits: [
-                (frames: (6, 9), a: On(calf_r), b: On(foot_r), radius: 0.33, damage: 9, angle: 38, base: 22, growth: 95),
+                (frames: (6, 10), a: On(calf_r), b: On(foot_r), radius: 0.33, damage: 9, angle: 38, base: 22, growth: 95),
             ],
         ),
         UpTilt: (
-            total: 26, iasa: 21, push: (2, 0.9, 0),
+            total: 30, iasa: 24, energy: 2,
             hits: [
-                (frames: (5, 11), a: On(thigh_r), b: On(foot_r), radius: 0.45, damage: 8, angle: 95, base: 30, growth: 108),
+                (frames: (6, 8), a: On(thigh_l), b: On(foot_l), radius: 0.40, damage: 3, angle: 88, base: 24, growth: 0, electric: true, drag: 6),
+                (frames: (6, 8), a: On(thigh_r), b: On(foot_r), radius: 0.40, damage: 3, angle: 88, base: 24, growth: 0, electric: true, drag: 6),
+                (frames: (11, 13), a: On(thigh_l), b: On(foot_l), radius: 0.46, damage: 6, angle: 93, base: 34, growth: 106, group: 1, electric: true),
+                (frames: (11, 13), a: On(thigh_r), b: On(foot_r), radius: 0.46, damage: 6, angle: 93, base: 34, growth: 106, group: 1, electric: true),
             ],
         ),
         DownTilt: (
