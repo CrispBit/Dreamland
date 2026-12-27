@@ -4,7 +4,7 @@
 //! Model space: right, up, and backward from the feet, in metres, as in the model files.
 
 use crate::pose::Pose;
-use glam::{EulerRot, Quat, Vec2, Vec3};
+use glam::{EulerRot, Mat3, Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// The bones a box can ride on, by the names they have in the model files.
@@ -112,6 +112,9 @@ pub struct Rest {
     pub dir: Vec3,
     pub len: f32,
     pub next: f32,
+    /// What its limb folds round, and for the first bone of an arm where the hand is from it.
+    pub hinge: Vec3,
+    pub hand: Vec3,
 }
 
 impl Rest {
@@ -123,6 +126,8 @@ impl Rest {
             dir: Vec3::Y,
             len: 0.0,
             next: 0.4,
+            hinge: Vec3::X,
+            hand: Vec3::NEG_Y,
         }
     }
 }
@@ -154,8 +159,26 @@ pub fn link(bones: &mut [Rest]) -> Vec3 {
             bones[i].next = len;
         }
     }
-    let hip = |s| find(bones, Role::Thigh(s));
-    hip(0).zip(hip(1)).map_or(Vec3::Y, |(a, b)| (a + b) * 0.5)
+    // Limbs fold the way the model has them: elbows as they are bent in it, knees round the way from hip to hip.
+    for s in 0..2 {
+        let joints = [Role::Upper(s), Role::Fore(s), Role::Hand(s)].map(|r| find(bones, r));
+        if let [Some(a), Some(b), Some(c)] = joints {
+            let hinge = (c - b).cross(b - a).normalize_or(Vec3::X);
+            for bone in bones
+                .iter_mut()
+                .filter(|b| matches!(b.role, Role::Upper(t) | Role::Fore(t) if t == s))
+            {
+                (bone.hinge, bone.hand) = (hinge, (c - a).normalize_or(Vec3::NEG_Y));
+            }
+        }
+    }
+    let hips = find(bones, Role::Thigh(0)).zip(find(bones, Role::Thigh(1)));
+    if let Some((a, b)) = hips {
+        for bone in bones.iter_mut().filter(|b| matches!(b.role, Role::Thigh(_) | Role::Calf(_))) {
+            bone.hinge = (b - a).normalize_or(Vec3::X);
+        }
+    }
+    hips.map_or(Vec3::Y, |(a, b)| (a + b) * 0.5)
 }
 
 /// Where a bone has got to. `turn` is from its place in the model as made.
@@ -205,6 +228,16 @@ fn joint(a: Vec3, t: Vec3, upper: f32, lower: f32, pole: Vec3) -> Vec3 {
     a + dir * along + (pole - dir * pole.dot(dir)).normalize_or(Vec3::Z) * out
 }
 
+/// Turns a bone that was made along `from`, in a limb that folds round `hinge`, to lie along `to` in one that
+/// folds round `now`. So a limb always folds the way it was made to, and is never twisted round itself.
+fn lay(from: Vec3, hinge: Vec3, to: Vec3, now: Vec3) -> Quat {
+    let frame = |d: Vec3, h: Vec3| {
+        let h = (h - d * d.dot(h)).normalize_or(d.any_orthonormal_vector());
+        Mat3::from_cols(d, h, d.cross(h))
+    };
+    Quat::from_mat3(&(frame(to, now) * frame(from, hinge).transpose()))
+}
+
 pub fn solve(bones: &[Rest], hips: Vec3, p: &Pose, x: &Extra, out: &mut [Posed]) {
     let lean = tilt(x.spin) * tilt(p.lean);
     let origin = hips + model(p.hips);
@@ -217,14 +250,13 @@ pub fn solve(bones: &[Rest], hips: Vec3, p: &Pose, x: &Extra, out: &mut [Posed])
     // A robot's spikes point wherever it wants.
     let human = bones.iter().any(|b| matches!(b.role, Role::Fore(_)));
     let mut middle = [[Vec3::ZERO; 2]; 2];
+    let mut hinges = [[Vec3::X; 2]; 2];
     let mut hands = p.hands.map(place);
     for (i, b) in bones.iter().enumerate() {
         let up = b.parent.map_or(Posed::REST, |q| out[q]);
         let from = b.parent.map_or(Vec3::ZERO, |q| bones[q].pos);
         let pt = up.turn;
         let mut pos = up.pos + pt * (b.pos - from) * up.size;
-        // Swing the parent's orientation the short way onto the new direction.
-        let aim = |to: Vec3| Quat::from_rotation_arc((pt * b.dir).normalize(), to.normalize_or(pt * b.dir)) * pt;
         let mut size = up.size;
         let turn = match b.role {
             Role::Root => {
@@ -248,7 +280,6 @@ pub fn solve(bones: &[Rest], hips: Vec3, p: &Pose, x: &Extra, out: &mut [Posed])
                     * Quat::from_rotation_z(side * to.y.clamp(0.0, 1.0) * 0.40)
             }
             Role::Upper(s) => {
-                let side = if s == 0 { -1.0 } else { 1.0 };
                 // An arm belongs to the chest: it goes only so far behind it, and the less the higher it is.
                 let chest = bones[i].parent.and_then(|q| bones[q].parent).map_or(pt, |q| out[q].turn);
                 let mut to = chest.inverse() * (hands[s] - pos);
@@ -256,28 +287,45 @@ pub fn solve(bones: &[Rest], hips: Vec3, p: &Pose, x: &Extra, out: &mut [Posed])
                 let most = 0.26 - 0.20 * (1.0 + high).min(1.0);
                 if human && to.z > most {
                     to.z = most + (to.z - most) * 0.12;
-                    hands[s] = pos + chest * to;
                 }
-                // The elbow hangs down and out. Under a raised hand it points out and ahead.
-                let hang = Vec3::new(side * 0.7, -1.0, 0.35).lerp(Vec3::new(side * 0.35, -1.0, 0.75), p.elbows);
-                let pole = chest * hang.lerp(Vec3::new(side, -0.15, -0.45), high.max(0.0));
+                let ahead = (b.hand * Vec3::new(0.5, 0.5, 0.0) + Vec3::NEG_Z).normalize();
+                // An elbow folds only so far: a hand asked for in the shoulder itself is held in front of it.
+                let (near, least) = (to.length(), 0.21);
+                if human && near < least {
+                    to = (to + ahead * (least - near)).normalize_or(ahead) * least;
+                }
+                hands[s] = pos + chest * to;
+                // The elbow goes where the arm takes it: the shoulder is swung from how it was made straight to where
+                // the hand is, without a twist. Then its weight pulls it down, and in for somebody who runs.
+                let line = to.normalize_or(b.hand);
+                let swung = Quat::from_rotation_arc(ahead, line) * Quat::from_rotation_arc(b.hand, ahead);
+                let mut out = swung * b.hinge.cross(b.hand);
+                out.x *= 1.0 - 0.6 * p.elbows;
+                let out = chest * (out + Vec3::NEG_Y * 0.5);
                 size *= 1.0 - 0.92 * p.tuck;
-                middle[0][s] = joint(pos, hands[s], b.len, b.next, pole);
-                aim(middle[0][s] - pos)
+                middle[0][s] = joint(pos, hands[s], b.len, b.next, out);
+                hinges[0][s] = (chest * line).cross(out);
+                lay(b.dir, b.hinge, (middle[0][s] - pos).normalize(), hinges[0][s])
             }
-            Role::Fore(s) => aim(hands[s] - pos),
+            Role::Fore(s) => lay(b.dir, b.hinge, (hands[s] - pos).normalize_or(pt * b.dir), hinges[0][s]),
             Role::Hand(s) => {
                 size *= p.fists[s];
                 pt
             }
             Role::Thigh(s) => {
+                // A knee folds round the way from hip to hip: it is in front of a leg that hangs, on top of one held
+                // out ahead, and behind one that is thrown up. Half with the hips and half with where he faces.
                 let side = if s == 0 { -1.0 } else { 1.0 };
-                let pole = lean * Vec3::new(side * 0.22, 0.0, -1.0);
+                let line = (place(p.feet[s]) - pos).normalize_or(lean * Vec3::NEG_Y);
+                let across = lean * b.hinge + pt * b.hinge;
+                let across = (across - line * line.dot(across)).normalize_or(lean * b.hinge);
+                let out = across.cross(line) + across * side * 0.2;
                 size *= 1.0 - 0.92 * p.tuck;
-                middle[1][s] = joint(pos, place(p.feet[s]), b.len, b.next, pole);
-                aim(middle[1][s] - pos)
+                middle[1][s] = joint(pos, place(p.feet[s]), b.len, b.next, out);
+                hinges[1][s] = line.cross(out);
+                lay(b.dir, b.hinge, (middle[1][s] - pos).normalize(), hinges[1][s])
             }
-            Role::Calf(s) => aim(place(p.feet[s]) - pos),
+            Role::Calf(s) => lay(b.dir, b.hinge, (place(p.feet[s]) - pos).normalize_or(pt * b.dir), hinges[1][s]),
             Role::Foot(s) => {
                 size *= p.paws[s];
                 // Flat to the ground unless told otherwise.

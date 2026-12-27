@@ -824,6 +824,12 @@ fn travel(speed: f32, phase: f32, burst: f32) -> Pose {
             0.279 * arm.sine() + 0.288 * elbow.sine(),
         );
     }
+    // All that was from the shoulders of somebody upright. His are where his chest is.
+    let upright = Pose {
+        hands: p.hands.map(|h| model(h) - v(0.0, HIP, 0.0)),
+        ..p
+    };
+    p.hands = upright.let_go().hands;
     p.elbows = 1.0;
     p.fist = 0.35 + 0.5 * g.drive;
     keep_feet(&mut p, HIP);
@@ -1592,7 +1598,10 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, t: f32) -> Goal {
             Some(past) => hit.lerp(&past, 1.0 - (1.0 - k) * (1.0 - k)),
             _ => through(&base, &wind, &hit, k, third),
         };
-        if frame <= hang {
+        if m == Move::ForwardTilt && third && frame <= last {
+            // The foot keeps up with its arc, or it would cut the corner with a bent knee.
+            (hit, 0.85)
+        } else if frame <= hang {
             (out, 0.5)
         } else {
             // The weight comes down under him first, then the hands come up again.
@@ -1717,7 +1726,7 @@ fn figure(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
             p.chest = v(0.52 - 0.48 * up, 0.12, 0.0);
             p.head = v(-0.38 + 0.16 * up, -0.08, 0.0);
             let (back, front) = (
-                [v(-0.36, 0.98, -0.12), v(0.38, 0.95, -0.14)],
+                [v(-0.36, 0.80, -0.06), v(0.38, 0.78, -0.08)],
                 [v(-0.30, 1.28, 0.42), v(0.32, 1.24, 0.38)],
             );
             p.hands = [back[0].lerp(front[0], up), back[1].lerp(front[1], up)];

@@ -2090,3 +2090,36 @@ fn the_up_tilt_hits_twice() {
         }
     }
 }
+
+/// Knees and elbows fold one way only, whoever it is and whatever they do.
+#[test]
+fn joints_never_bend_backwards() {
+    use dreamland_fight::data::Spot;
+    use dreamland_fight::skeleton::Bone::*;
+    for kind in Kind::ALL {
+        let arms = matches!(kind, Kind::Third | Kind::Ball);
+        let limbs = [
+            (ThighL, CalfL, FootL, -1.0),
+            (ThighR, CalfR, FootR, -1.0),
+            (UpperArmL, LowerArmL, HandL, 1.0),
+            (UpperArmR, LowerArmR, HandR, 1.0),
+        ];
+        for seed in 0..8 {
+            let mut w = World::new([kind, Kind::ALL[seed as usize % Kind::ALL.len()]]);
+            let mut bots = [0, 1].map(|i| Bot::new(Level::Hard, seed * 4 + i));
+            for _ in 0..1800 {
+                let inputs = [0, 1].map(|i| bots[i].act(&w, i));
+                w.step(inputs);
+                let f = &w.fighters[0];
+                for (upper, lower, end, way) in limbs.into_iter().take(if arms { 4 } else { 2 }) {
+                    let at = |s| f.body.spot(s, f.pos, false).0;
+                    let (a, b, c) = (at(Spot::On(upper)), at(Spot::On(lower)), at(Spot::On(end)));
+                    let (first, second) = ((b - a).normalize(), (c - b).normalize());
+                    let front = (at(Spot::Near(upper, Vec3::Z * 0.1)) - a).normalize();
+                    let fold = (second - first * first.dot(second)).dot(front) * way;
+                    assert!(fold > -0.12, "{kind:?} {:?} {} {upper:?} {fold}", f.action, f.frame);
+                }
+            }
+        }
+    }
+}
