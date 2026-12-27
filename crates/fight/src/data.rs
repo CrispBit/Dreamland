@@ -21,6 +21,8 @@ pub enum Kind {
     Robot,
     /// The same robot on bigger leaves. It only lands when they need a rest.
     Flyer,
+    /// Round, and steered by somebody in the background. It rolls.
+    Ball,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -144,12 +146,39 @@ const FLYER: Stats = Stats {
     ..ROBOT
 };
 
+/// Broad and low, and nobody rolls faster.
+const BALL: Stats = Stats {
+    weight: 100.0,
+    gravity: 0.19 * U,
+    fall: 2.75 * U,
+    fast_fall: 3.45 * U,
+    walk: 0.5 * U,
+    dash: 2.0 * U,
+    run: 2.2 * U,
+    traction: 0.07 * U,
+    jump_squat: 4,
+    short_hop: 2.0 * U,
+    full_hop: 3.5 * U,
+    air_jump: 3.2 * U,
+    air_jumps: 1,
+    air_speed: 1.15 * U,
+    air_accel: 0.085 * U,
+    radius: 0.46,
+    height: 1.42,
+    flight: None,
+    can_grab: true,
+    breaks_at: 130.0,
+};
+
 impl Kind {
+    pub const ALL: [Kind; 4] = [Kind::Third, Kind::Robot, Kind::Flyer, Kind::Ball];
+
     pub fn stats(self) -> &'static Stats {
         match self {
             Kind::Third => &THIRD,
             Kind::Robot => &ROBOT,
             Kind::Flyer => &FLYER,
+            Kind::Ball => &BALL,
         }
     }
 
@@ -158,7 +187,7 @@ impl Kind {
     }
 
     pub fn from_id(id: u8) -> Option<Self> {
-        [Kind::Third, Kind::Robot, Kind::Flyer].into_iter().find(|k| k.id() == id)
+        Self::ALL.into_iter().find(|k| k.id() == id)
     }
 }
 
@@ -345,11 +374,12 @@ struct Sheet {
 }
 
 /// Built into the program, so a replay or a trained agent cannot meet other numbers by accident.
-static SHEETS: LazyLock<[Sheet; 3]> = LazyLock::new(|| {
+static SHEETS: LazyLock<[Sheet; Kind::ALL.len()]> = LazyLock::new(|| {
     [
         ("third", include_str!("../data/third.ron")),
         ("robot", include_str!("../data/robot.ron")),
         ("flyer", include_str!("../data/flyer.ron")),
+        ("ball", include_str!("../data/ball.ron")),
     ]
     .map(|(name, text)| ron::from_str(text).unwrap_or_else(|e| panic!("data/{name}.ron:{e}")))
 });
@@ -368,8 +398,8 @@ pub fn hurtboxes(kind: Kind) -> &'static [Hurt] {
 }
 
 /// Every bone in its own numbered place, and the middle of the hips.
-static SKELETONS: LazyLock<[([Rest; BONES], Vec3); 3]> = LazyLock::new(|| {
-    [Kind::Third, Kind::Robot, Kind::Flyer].map(|k| {
+static SKELETONS: LazyLock<[([Rest; BONES], Vec3); Kind::ALL.len()]> = LazyLock::new(|| {
+    Kind::ALL.map(|k| {
         // Bones it does not have stay at the root and do nothing.
         let mut all = [Rest::new(None, crate::skeleton::Role::Follow, Vec3::ZERO); BONES];
         for (b, parent, at) in &SHEETS[k as usize].bones {

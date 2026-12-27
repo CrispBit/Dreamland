@@ -1,5 +1,6 @@
 //! A fighter's body from frame to frame: the pose it is moving through and where its bones are.
 
+use crate::ball;
 use crate::data::{Spot, skeleton};
 use crate::fighter::flat;
 use crate::num::Trig;
@@ -34,6 +35,8 @@ pub struct Body {
     /// Frames spent walking or running without a break.
     moving: u32,
     bank: f32,
+    /// Curled up on the last frame.
+    curled: bool,
     time: u32,
     /// How much higher the fighter has just been put than its limbs are.
     fall: f32,
@@ -54,6 +57,7 @@ impl Body {
             spring: (1.0, 0.0),
             moving: 0,
             bank: 0.0,
+            curled: false,
             time: 0,
             fall: 0.0,
             bones: [[Posed::REST; BONES]; 2],
@@ -143,8 +147,25 @@ impl Body {
         if f.action == Action::Dash && f.frame <= 1 && f.kind == Kind::Third {
             self.phase = pose::push_off(speed * 60.0);
         }
-        self.phase = (self.phase + speed * pose::pace(f.kind, speed * 60.0)) % (TAU * 64.0);
+        let turning = if f.kind == Kind::Ball { ball::turning(f) } else { 0.0 };
+        if turning != 0.0 && !self.curled {
+            // From wherever it is now.
+            self.phase = self.spin.1.x;
+        }
+        self.phase += if turning != 0.0 {
+            turning
+        } else {
+            speed * pose::pace(f.kind, speed * 60.0)
+        };
+        self.phase %= TAU * 64.0;
         let mut g = pose::goal(f, manner, self.phase, t);
+        if f.kind == Kind::Ball {
+            self.curled = g.spin.x != 0.0;
+            if !self.curled && self.spin.1.x != 0.0 {
+                g.spin.x = ball::unwind(self.spin.1).x;
+            }
+        }
+        let moving = moving && !self.curled;
         self.moving = if moving { self.moving + 1 } else { 0 };
         if moving {
             // Ease into the stride, then follow it exactly: trailing behind would drag the feet.

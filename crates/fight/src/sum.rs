@@ -29,9 +29,8 @@ pub fn checksum(state: &impl Serialize) -> u64 {
 /// Plays a short fight by a script and adds up every frame of it. Two builds with the same answer play
 /// by the same rules, and count the same way. Odd seeds mash the buttons, even ones are bots.
 pub fn probe(seed: u32, frames: u32) -> u64 {
-    const KINDS: [Kind; 3] = [Kind::Third, Kind::Robot, Kind::Flyer];
-    let pick = |n: u32| KINDS[(n % 3) as usize];
-    let mut w = World::new([pick(seed / 2), pick(seed / 6)]);
+    let pick = |n: u32| Kind::ALL[n as usize % Kind::ALL.len()];
+    let mut w = World::new([pick(seed / 2), pick(seed / 8)]);
     let mut bots = [1, 2].map(|k| Bot::new(Level::Hard, seed.wrapping_mul(977).wrapping_add(k)));
     let mut rand = seed.wrapping_mul(0x9e37_79b9) | 1;
     let mut held = [Input::default(); 2];

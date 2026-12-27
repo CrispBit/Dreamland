@@ -419,7 +419,7 @@ fn main() {
         First::Throw(_) => me.stats().can_grab,
     };
     std::thread::scope(|s| {
-        for foe in [Kind::Third, Kind::Robot, Kind::Flyer] {
+        for foe in Kind::ALL {
             let rows: Vec<_> = FIRSTS
                 .into_iter()
                 .filter(has)

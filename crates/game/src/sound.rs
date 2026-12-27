@@ -256,7 +256,9 @@ fn cued(f: &Fighter, cue: Cue, say: &mut impl FnMut(&'static str, f32, f32)) {
         Cue::FastFall => say("swing_light", 0.35, 0.05),
         Cue::Tech => say("tech", 0.7, 0.05),
         Cue::FlyStart => say("fly_start", 0.8, 0.05),
+        Cue::Fire if f.kind == Kind::Ball => say("rush", 0.95, 0.06),
         Cue::Fire => say("bolt", 0.85, 0.07),
+        Cue::NoSignal => say("warning", 0.7, 0.0),
         Cue::Discharge(_) => say("discharge", 1.0, 0.03),
         Cue::Blackout { over } => say(if over { "overload" } else { "blackout" }, 1.0, 0.0),
         Cue::Spent => say("blackout", 0.6, 0.0),
@@ -290,7 +292,7 @@ fn steps(cast: Res<Cast>, rigs: Query<(&Body, &Rig)>, mut out: MessageWriter<Pla
         if !fell || !a.f.grounded || !moving || a.f.hitlag > 0 {
             continue;
         }
-        let metal = matches!(a.look, Look::Robot | Look::Flyer);
+        let metal = matches!(a.look, Look::Robot | Look::Flyer | Look::Ball);
         out.write(Play {
             name: if metal { "step_metal" } else { "step" },
             volume: (0.4 + flat(a.f.vel).length() * 3.5).min(0.8),

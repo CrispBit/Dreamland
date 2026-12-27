@@ -1,0 +1,322 @@
+//! How the round one moves. It is a ball with short arms and legs that go back into it when it curls up,
+//! and it is told what to do by remote. What it does on its feet it does like the third, in its own size
+//! ([`round`]). Everything else is here: rolling, and the attacks that are the whole ball.
+
+use crate::data::MoveData;
+use crate::fighter::flat;
+use crate::num::Trig;
+use crate::pose::{Goal, Manner, Pose, smooth, stance};
+use crate::{Action, Fighter, Kind, Move, Vec3};
+use std::f32::consts::{PI, TAU};
+
+/// How big the ball is, how high its middle is when it stands, and how high its hips are.
+pub const R: f32 = 0.5;
+const MIDDLE: f32 = 0.78;
+const HIP: f32 = 0.46;
+/// Its legs and arms next to the third's.
+const LEG: f32 = 0.42;
+const ARM: f32 = 0.74;
+/// The length of its steps next to the third's.
+pub const STEP: f32 = LEG * 1.15;
+/// The remote reaches this far past the stage, and gets weaker over the last few metres.
+const RANGE: f32 = 7.0;
+const FADES: f32 = 3.0;
+
+const fn v(x: f32, y: f32, z: f32) -> Vec3 {
+    Vec3::new(x, y, z)
+}
+
+/// How well the remote gets through, from 1 to 0. Without it there are no specials but the way back.
+pub fn signal(f: &Fighter) -> f32 {
+    if f.arena.walled {
+        return 1.0;
+    }
+    let out = (flat(f.pos).length() - f.arena.radius).max(0.0);
+    let off = (out * out + f.pos.y * f.pos.y).sqrt();
+    ((RANGE - off) / FADES).clamp(0.0, 1.0)
+}
+
+/// On the ground it only walks on its feet.
+pub fn rolls(f: &Fighter) -> bool {
+    matches!(f.action, Action::Dash | Action::Run | Action::Roll { .. } | Action::RunTurn { .. })
+        || matches!(f.action, Action::Tech { dir } if dir != glam::Vec2::ZERO)
+        || matches!(
+            f.action,
+            Action::Attack {
+                m: Move::Rush | Move::Discharge,
+                ..
+            }
+        )
+}
+
+/// How far the ball turns on this frame: over the ground as far as it goes, in the air as the move wants.
+pub fn turning(f: &Fighter) -> f32 {
+    let along = flat(f.vel).dot(f.facing);
+    match f.action {
+        // Spinning on the spot while it winds up.
+        Action::Attack { m: Move::Discharge, .. } if f.frame <= 9 => 0.25 + f.charge as f32 * 0.012,
+        Action::Attack { m: Move::Bolt, .. } if f.frame < 15 => 0.2 + f.frame as f32 * 0.035,
+        Action::Attack {
+            m: Move::Bolt | Move::Nair,
+            ..
+        } => 0.62,
+        Action::Attack { m: Move::Rise, .. } => 0.55,
+        Action::Attack { m: Move::Uair, .. } => -0.42,
+        Action::Attack {
+            m: Move::DashAttack | Move::Dair,
+            ..
+        } => 0.35,
+        _ if rolls(f) => along / R,
+        Action::Air if f.flip != 0 => 0.3 * f.flip as f32,
+        _ => 0.0,
+    }
+}
+
+/// The third's pose in the round one's size, with the hands outside the ball.
+fn round(p: &Pose) -> Pose {
+    let mut q = *p;
+    q.hips = p.hips * LEG;
+    q.chest = p.chest * 0.75;
+    q.lean = p.lean * if p.lean.x.abs() > 1.0 { 1.0 } else { 0.7 };
+    q.head = p.head * 0.5;
+    for i in 0..2 {
+        let side = if i == 0 { -1.0 } else { 1.0 };
+        let f = p.feet[i];
+        q.feet[i] = v(side * 0.07 + f.x * 0.9, 0.08 + (f.y - 0.08) * LEG, f.z * STEP);
+        let h = p.hands[i];
+        let mut h = v(h.x * 1.1, 1.0 + (h.y - 1.515) * ARM, h.z * ARM);
+        // Around the belly, not through it.
+        let from = h - v(0.0, MIDDLE + q.hips.y, 0.0);
+        let least = R + 0.10;
+        if from.length() < least {
+            h += from.normalize_or(v(side, 0.0, 0.0)) * (least - from.length());
+        }
+        q.hands[i] = h;
+    }
+    q
+}
+
+/// Curled up and turned this far, with its middle this high. Arms, legs and head are inside.
+fn curled(turn: f32, high: f32) -> (Pose, Vec3) {
+    let mut p = round(&stance(Kind::Third, 0.0));
+    // It turns round its hips, so they go round the middle.
+    let off = MIDDLE - HIP;
+    let (s, c) = turn.both();
+    p.hips = v(0.0, high - off * c - HIP, -off * s);
+    p.lean = Vec3::ZERO;
+    p.pelvis = Vec3::ZERO;
+    p.chest = Vec3::ZERO;
+    p.head = Vec3::ZERO;
+    p.hands = [v(-0.44, 0.86, 0.2), v(0.44, 0.86, 0.2)];
+    p.feet = [v(-0.17, 0.26, 0.1), v(0.17, 0.26, 0.1)];
+    p.toes = [0.0; 2];
+    p.tuck = 1.0;
+    (p, v(turn, 0.0, 0.0))
+}
+
+/// What to do on this frame, made from what the third would.
+pub fn goal(f: &Fighter, third: Goal, manner: Manner, turn: f32) -> Goal {
+    let frame = f.frame as f32;
+    let base = Goal {
+        pose: round(&third.pose),
+        rate: third.rate,
+        spin: third.spin,
+    };
+    // Into the ball quickly. Then everything has to stay where the floor is.
+    let ball = |high: f32, start: f32| {
+        let (pose, spin) = curled(turn, high);
+        Goal {
+            pose,
+            rate: if frame < start { 0.6 } else { 1.0 },
+            spin,
+        }
+    };
+    if manner != Manner::Ready {
+        return base;
+    }
+    match f.action {
+        Action::Attack { m, .. } => match f.move_data() {
+            Some((_, d)) => attack(f, m, &d, base, turn),
+            None => base,
+        },
+        Action::Walk => base,
+        // Its arms are as long as it needs to hang by them.
+        Action::Ledge => {
+            let mut g = base;
+            g.pose.hips = v(0.0, 0.02, -0.22);
+            g.pose.hands = [v(-0.3, 1.36, 0.34), v(0.3, 1.36, 0.34)];
+            g
+        }
+        Action::RunTurn { to } if flat(f.vel).dot(to) <= 0.0 => {
+            let mut g = ball(R - 0.05, 3.0);
+            g.pose.body = v(1.05, 0.88, 1.08); // digs in, still spinning
+            g
+        }
+        _ if rolls(f) => ball(R, 3.0),
+        Action::Air if f.flip != 0 && f.frame < 20 => ball(MIDDLE, 3.0),
+        Action::AirDodge { .. } => ball(MIDDLE, 4.0),
+        // Knocked over, it lies on its back and its legs do not reach the floor.
+        Action::Down | Action::Blackout { .. } if f.grounded => {
+            let mut g = base;
+            let front = matches!(f.action, Action::Blackout { .. });
+            let lean = if front { 1.35f32 } else { -1.35 };
+            let (s, c) = lean.both();
+            g.pose.lean = v(lean, 0.0, 0.0);
+            g.pose.hips = v(0.0, R - (MIDDLE - HIP) * c - HIP, -(MIDDLE - HIP) * s);
+            g.pose.feet = [v(-0.2, 0.14, 0.12), v(0.22, 0.1, 0.02)];
+            g.pose.hands = [v(-0.72, 0.9, 0.1), v(0.7, 0.75, 0.2)];
+            g
+        }
+        _ => base,
+    }
+}
+
+fn attack(f: &Fighter, m: Move, d: &MoveData, base: Goal, turn: f32) -> Goal {
+    use Move::*;
+    let frame = f.frame as f32;
+    let first = d.hits.first().map_or(12, |h| h.frames.0) as f32;
+    let last = d.hits.iter().map(|h| h.frames.1).max().unwrap_or(18) as f32;
+    let end = d.iasa as f32;
+    let still = if f.grounded { stance(Kind::Third, 0.0) } else { base.pose };
+    let rest = if f.grounded { round(&still) } else { base.pose };
+    let ball = |high: f32, start: f32| {
+        let (pose, spin) = curled(turn, high);
+        Goal {
+            pose,
+            rate: if frame < start { 0.6 } else { 1.0 },
+            spin,
+        }
+    };
+    let open = |rate: f32| Goal {
+        pose: rest,
+        rate,
+        spin: Vec3::ZERO,
+    };
+    match m {
+        // The whole ball, for as long as it can hit.
+        Nair | Uair if frame <= last + 2.0 => ball(MIDDLE, 3.0),
+        Bolt if frame <= 34.0 => {
+            let mut g = ball(MIDDLE, 4.0);
+            // Draws itself together, then stretches out after them.
+            let k = smooth(frame, 14.0);
+            g.pose.body = if frame < 15.0 {
+                Vec3::ONE.lerp(v(0.84, 0.84, 0.84), k)
+            } else {
+                v(0.94, 0.94, 1.18)
+            };
+            g
+        }
+        Rush if frame <= last + 2.0 => ball(R, 4.0),
+        Discharge if frame <= last + 2.0 => {
+            let mut g = ball(R, 4.0);
+            if frame <= 9.0 {
+                // Presses itself into the floor while it winds up.
+                let k = (f.charge as f32 / 50.0).min(1.0);
+                g.pose.body = v(1.0 + 0.08 * k, 0.92 - 0.12 * k, 1.0 + 0.10 * k);
+            }
+            g
+        }
+        Rise if frame < 5.0 => {
+            let mut g = open(0.7);
+            g.pose.hips.y = -0.16;
+            g.pose.body = v(1.12, 0.78, 1.12);
+            g
+        }
+        Rise if frame < 30.0 => {
+            let mut g = ball(MIDDLE, 7.0);
+            g.pose.body = if frame < 12.0 { v(0.9, 1.22, 0.9) } else { Vec3::ONE };
+            g
+        }
+        // Thrown at them back first, and it bounces back onto its feet.
+        DashAttack if frame <= last => {
+            let mut g = ball(R + 0.10 * (smooth(frame - 2.0, 5.0) - smooth(frame - 8.0, 6.0)), 3.0);
+            if (first..first + 4.0).contains(&frame) {
+                g.pose.body = v(1.10, 0.90, 1.16);
+            }
+            g
+        }
+        // Sits down on whoever is under it.
+        Dair if frame <= last => {
+            let mut g = ball(MIDDLE, 4.0);
+            if frame >= first {
+                g.pose.body = v(0.90, 1.16, 0.90);
+            }
+            g
+        }
+        // A drill: laid out flat, head first, turning about its own length.
+        Fair if frame <= last + 1.0 => {
+            let mut g = open(0.5);
+            g.pose.tuck = 0.55;
+            g.pose.lean = v(1.25, 0.0, 0.0);
+            g.pose.hands = [v(-0.30, 1.30, 0.1), v(0.30, 1.30, 0.1)];
+            g.pose.feet = [v(-0.12, 0.14, -0.05), v(0.12, 0.14, -0.05)];
+            g.pose.toes = [1.2; 2];
+            g.pose.chest.y = ((frame - first) * 0.9).sine() * 1.4;
+            g.pose.body = v(0.94, 0.94, 1.12);
+            g
+        }
+        // Winds its belly back, then swells up and lets them have all of it.
+        ForwardSmash => {
+            let mut g = open(0.55);
+            if frame < first - 1.0 {
+                let shake = (f.charge as f32 * 2.1).sine() * 0.012 * (f.charge as f32 / 20.0).min(1.5);
+                g.pose.lean.x = 0.22;
+                g.pose.hips = v(shake, -0.10, -0.16);
+                g.pose.body = v(0.92, 0.94, 0.86);
+                g.pose.hands = [v(-0.66, 0.92, -0.18), v(0.66, 0.92, -0.18)];
+            } else if frame <= last + 3.0 {
+                g.rate = 0.85;
+                g.pose.lean.x = -0.30;
+                g.pose.hips = v(0.0, -0.02, 0.22);
+                g.pose.body = v(1.26, 1.20, 1.36);
+                g.pose.hands = [v(-0.72, 1.05, -0.22), v(0.72, 1.05, -0.22)];
+                g.pose.feet = [v(-0.22, 0.08, 0.16), v(0.24, 0.10, -0.24)];
+            } else {
+                // Goes down again like a spring.
+                let k = ((frame - last - 3.0) / (end - last - 3.0)).clamp(0.0, 1.0);
+                let ring = (k * TAU * 1.5).cosine() * (1.0 - k) * 0.10;
+                g.pose.body = v(1.0 + ring, 1.0 - ring, 1.0 + ring);
+                g.rate = 0.6;
+            }
+            g
+        }
+        // Down flat, and up like a cork.
+        UpSmash | UpTilt => {
+            let big = if m == UpSmash { 1.0 } else { 0.6 };
+            let mut g = open(0.6);
+            if frame < first - 1.0 {
+                g.pose.hips.y = -0.16;
+                g.pose.body = Vec3::ONE.lerp(v(1.22, 0.70, 1.22), big);
+            } else if frame <= last + 1.0 {
+                g.rate = 0.9;
+                g.pose.hips.y = 0.04;
+                g.pose.body = Vec3::ONE.lerp(v(0.84, 1.46, 0.84), big);
+                g.pose.hands = [v(-0.34, 1.5, 0.05), v(0.34, 1.5, 0.05)];
+                g.pose.toes = [0.7; 2];
+            }
+            g
+        }
+        // Round like a top, arms out.
+        DownSmash | SpinKick | DownTilt => {
+            let mut g = open(0.6);
+            let k = smooth(frame - first + 3.0, last - first + 6.0);
+            g.spin.y = k * TAU * if m == DownTilt { 1.0 } else { 2.0 };
+            g.pose.hips.y = -0.10;
+            let up = if m == DownTilt { 0.34 } else { 0.72 };
+            g.pose.hands = [v(-0.92, up, 0.0), v(0.92, up, 0.0)];
+            g.pose.body = v(1.06, 0.92, 1.06);
+            if frame > last + 3.0 {
+                g = open(0.3);
+            }
+            g
+        }
+        Bolt | Rush | Rise | Discharge | Nair | Uair | Dair | DashAttack | Fair => open(0.35),
+        _ => base,
+    }
+}
+
+/// Out of the ball, there is less than half a turn to undo.
+pub fn unwind(spin: Vec3) -> Vec3 {
+    let left = (spin.x + PI).rem_euclid(TAU) - PI;
+    v(if left.abs() < 0.05 { 0.0 } else { left * 0.62 }, spin.y, 0.0)
+}

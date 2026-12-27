@@ -23,7 +23,7 @@ pub enum Device {
     Pad(Entity),
 }
 
-pub const KINDS: [Kind; 3] = [Kind::Third, Kind::Robot, Kind::Flyer];
+pub const KINDS: [Kind; 4] = Kind::ALL;
 const LEVELS: [Level; 4] = [Level::Dummy, Level::Easy, Level::Normal, Level::Hard];
 
 /// The page is open while this is around.

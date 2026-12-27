@@ -184,13 +184,13 @@ const SKIES: [(&str, Weather); 7] = [
 
 #[test]
 fn both_sides_play_the_same_fight() {
-    const KINDS: [Kind; 3] = [Kind::Third, Kind::Robot, Kind::Flyer];
+    const KINDS: [Kind; 4] = Kind::ALL;
     std::thread::scope(|s| {
         for (n, (name, sky)) in SKIES.into_iter().enumerate() {
             for seed in 0..3u64 {
                 s.spawn(move || {
                     let mut p = Pair::new(sky, n as u64 * 10 + seed);
-                    p.meet([KINDS[(n + seed as usize) % 3], KINDS[(n * 2 + seed as usize) % 3]]);
+                    p.meet([KINDS[(n + seed as usize) % 4], KINDS[(n * 2 + seed as usize) % 4]]);
                     p.run(25.0, true, |_| false);
                     let what = format!("{name}, seed {seed}");
                     let frames = p.players[0].talk.round().unwrap().frame;

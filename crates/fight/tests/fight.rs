@@ -755,7 +755,7 @@ fn hurtboxes_stretch_with_the_body_and_hitboxes_do_not() {
 
 #[test]
 fn every_box_is_on_a_bone_the_fighter_has() {
-    for kind in [Kind::Third, Kind::Robot, Kind::Flyer] {
+    for kind in Kind::ALL {
         let f = Fighter::new(kind, Vec3::ZERO, Vec2::NEG_Y);
         for h in data::hurtboxes(kind) {
             // Bones it lacks stay at its feet.
@@ -847,7 +847,7 @@ fn a_run_has_weight() {
 
 #[test]
 fn the_rise_carries_its_target_to_the_burst() {
-    for foe in [Kind::Third, Kind::Robot, Kind::Flyer] {
+    for foe in Kind::ALL {
         for (percent, stick) in [(0.0, Vec2::ZERO), (60.0, Vec2::ZERO), (100.0, Vec2::NEG_Y), (30.0, Vec2::NEG_Y)] {
             let mut w = close([Kind::Third, foe]);
             w.fighters[1].percent = percent;
@@ -893,7 +893,7 @@ fn a_neutral_attack_turns_to_someone_behind() {
 
 #[test]
 fn every_fighter_can_finish_every_attack() {
-    for kind in [Kind::Third, Kind::Robot, Kind::Flyer] {
+    for kind in Kind::ALL {
         // Moves borrowed from another fighter, who may have borrowed them too.
         for m in [
             Move::Jab1,
@@ -1492,7 +1492,7 @@ fn a_grab_in_the_air_throws_any_way() {
 /// the thrower is there in time.
 #[test]
 fn a_throw_down_from_the_air_is_a_tech_chase() {
-    for foe in [Kind::Third, Kind::Robot, Kind::Flyer] {
+    for foe in Kind::ALL {
         for percent in [0.0, 60.0, 150.0] {
             for tech in [false, true] {
                 let (mut w, _) = air_grab(foe, percent, press(b::DOWN));
@@ -1691,4 +1691,96 @@ fn a_smash_goes_to_the_side_that_is_pressed() {
             assert!(hits.dot(line) * sign(side) > 0.9, "{who} {looks} {side} {foe} {air}: {hits}");
         }
     }
+}
+
+fn ball_at(gap: f32) -> World {
+    let mut w = World::new([Kind::Ball, Kind::Third]);
+    w.fighters[0].pos = Vec3::new(-gap / 2.0, 0.0, 0.0);
+    w.fighters[1].pos = Vec3::new(gap / 2.0, 0.0, 0.0);
+    // Everybody settled, facing each other.
+    run(&mut w, 30, |_| [NONE; 2]);
+    w.fighters.iter_mut().for_each(|f| f.energy = 60.0);
+    w
+}
+
+#[test]
+fn the_round_one_goes_for_them_by_itself() {
+    // On the ground across from it, and up in the air: it bends after them, and bounces off.
+    for high in [0.0, 2.2] {
+        let mut w = ball_at(4.5);
+        let ev = run(&mut w, 60, |i| [press(if i == 0 { b::SPECIAL } else { 0 }), NONE]);
+        if high == 0.0 {
+            assert!(hit(&ev, 1));
+            assert!(w.fighters[0].energy < 60.0);
+        }
+        let mut w = ball_at(4.5);
+        let mut struck = false;
+        for i in 0..50 {
+            w.fighters[1].pos.y = w.fighters[1].pos.y.max(high);
+            w.step([press(if i == 0 { b::SPECIAL } else { 0 }), NONE]);
+            if hit(&w.events, 1) {
+                struck = true;
+                break;
+            }
+        }
+        assert!(struck, "missed at {high}");
+        run(&mut w, 14, |_| [NONE; 2]);
+        assert!(w.fighters[0].vel.y > 0.0 || w.fighters[0].pos.y > 0.5);
+    }
+}
+
+#[test]
+fn a_wound_up_roll_is_faster() {
+    let far = |held: usize| {
+        let mut w = ball_at(1.0);
+        w.fighters[1].pos = Vec3::new(0.0, 0.0, 9.0);
+        w.fighters[0].pos = Vec3::ZERO;
+        let mut top = 0.0f32;
+        for i in 0..held + 40 {
+            let on = if i < held { b::SPECIAL | b::DOWN } else { 0 };
+            w.step([Input::new(Vec2::ZERO, Vec2::ZERO, on), NONE]);
+            top = top.max(flat(w.fighters[0].vel).length());
+        }
+        top
+    };
+    let (tap, held) = (far(2), far(60));
+    assert!(tap > 0.1 && held > tap * 1.5, "{tap} {held}");
+}
+
+#[test]
+fn it_rolls_to_the_edge_and_not_over_it() {
+    let mut w = World::new([Kind::Ball, Kind::Third]);
+    run(&mut w, 30, |_| [NONE; 2]);
+    let edge = w.fighters[0].arena.radius;
+    w.fighters[0].pos = Vec3::new(edge - 1.5, 0.0, 0.0);
+    w.fighters[1].pos = Vec3::new(-edge + 1.0, 0.0, 0.0);
+    w.fighters[0].energy = 60.0;
+    run(&mut w, 2, |_| [NONE; 2]);
+    let out = if w.line.x > 0.0 { 1.0 } else { -1.0 };
+    for i in 0..60 {
+        w.step([toward(out, 0.0, if i == 3 { b::SPECIAL } else { 0 }), NONE]);
+        assert!(w.fighters[0].pos.y > -0.1, "off the edge on {i}");
+    }
+}
+
+#[test]
+fn the_remote_reaches_only_so_far() {
+    use dreamland_fight::ball::signal;
+    let mut w = World::new([Kind::Ball, Kind::Third]);
+    let edge = w.fighters[0].arena.radius;
+    assert_eq!(signal(&w.fighters[0]), 1.0);
+    let f = &mut w.fighters[0];
+    (f.pos, f.grounded, f.action, f.energy) = (Vec3::new(edge + 9.0, 1.0, 0.0), false, Action::Air, 60.0);
+    assert_eq!(signal(f), 0.0);
+    // Nothing happens out there, and nothing is spent.
+    let mut there = w.clone();
+    run(&mut there, 6, |i| [press(if i == 0 { b::SPECIAL } else { 0 }), NONE]);
+    assert_eq!((there.fighters[0].action, there.fighters[0].energy), (Action::Air, 60.0));
+    // But the way back always works.
+    run(&mut w, 6, |i| [press(b::JUMP | if i == 1 { b::SPECIAL } else { 0 }), NONE]);
+    assert!(
+        matches!(w.fighters[0].action, Action::Attack { m: Move::Rise, .. }),
+        "{:?}",
+        w.fighters[0].action
+    );
 }

@@ -1,0 +1,181 @@
+#![enable(implicit_some)]
+// The round one, a synthetic that somebody else steers. Most of its attacks are the whole ball.
+// Every hitbox and hurtbox is a spherocylinder: a line from `a` to `b` with a radius.
+// `On(hand_r)` is the joint that bone starts from, `Near(head, (..))` is a point off it that turns and stretches with it.
+// Points are (right, up, forward) in metres.
+// See `src/data.rs` for each field, and `src/ball.rs` for how it moves.
+(
+    bones: [
+        (root, None, (0, 0, 0)),
+        (pelvis, root, (0, 0.56, 0)),
+        (spine_01, pelvis, (0, 0.64, 0)),
+        (spine_02, spine_01, (0, 0.78, 0)),
+        (spine_03, spine_02, (0, 0.92, 0)),
+        (upperarm_l, spine_03, (-0.42, 1.0, 0)),
+        (lowerarm_l, upperarm_l, (-0.66, 0.8, 0.1)),
+        (hand_l, lowerarm_l, (-0.72, 0.66, 0.38)),
+        (upperarm_r, spine_03, (0.42, 1.0, 0)),
+        (lowerarm_r, upperarm_r, (0.66, 0.8, 0.1)),
+        (hand_r, lowerarm_r, (0.72, 0.66, 0.38)),
+        (neck_01, spine_03, (0, 1.16, 0.06)),
+        (head, neck_01, (0, 1.24, 0.08)),
+        (thigh_l, pelvis, (-0.17, 0.46, 0)),
+        (calf_l, thigh_l, (-0.19, 0.27, 0.05)),
+        (foot_l, calf_l, (-0.2, 0.08, 0)),
+        (thigh_r, pelvis, (0.17, 0.46, 0)),
+        (calf_r, thigh_r, (0.19, 0.27, 0.05)),
+        (foot_r, calf_r, (0.2, 0.08, 0)),
+    ],
+    hurt: [
+        // The ball, then what sticks out of it.
+        (a: On(spine_02), b: On(spine_02), radius: 0.5),
+        (a: On(head), b: Near(head, (0, 0.04, 0)), radius: 0.18),
+        (a: On(upperarm_l), b: On(lowerarm_l), radius: 0.09),
+        (a: On(lowerarm_l), b: On(hand_l), radius: 0.09),
+        (a: On(upperarm_r), b: On(lowerarm_r), radius: 0.09),
+        (a: On(lowerarm_r), b: On(hand_r), radius: 0.09),
+        (a: On(thigh_l), b: On(foot_l), radius: 0.1),
+        (a: On(thigh_r), b: On(foot_r), radius: 0.1),
+    ],
+    moves: {
+        Jab1: (
+            total: 17, iasa: 14,
+            hits: [
+                (frames: (4, 5), a: On(lowerarm_l), b: On(hand_l), radius: 0.3, damage: 3, angle: 72, base: 8, growth: 40, stun: 9),
+            ],
+        ),
+        Jab2: (
+            total: 18, iasa: 17, push: (1, 1.2, 0),
+            hits: [
+                (frames: (4, 6), a: On(lowerarm_r), b: On(hand_r), radius: 0.3, damage: 3, angle: 72, base: 10, growth: 40, stun: 9),
+            ],
+        ),
+        Jab3: (
+            total: 30, iasa: 27, push: (2, 1.3, 0),
+            hits: [
+                (frames: (5, 8), a: On(hand_l), b: On(hand_r), radius: 0.42, damage: 6, angle: 42, base: 38, growth: 78),
+            ],
+        ),
+        // Curls up and goes through them shoulder first.
+        DashAttack: (
+            total: 36, iasa: 31, after_hit: 24, push: (4, 2.2, 0), plant: (13, 4),
+            hits: [
+                (frames: (6, 10), a: On(spine_02), b: On(spine_02), radius: 0.58, damage: 9, angle: 74, base: 58, growth: 52, freeze: 5),
+                (frames: (11, 16), a: On(spine_02), b: On(spine_02), radius: 0.54, damage: 6, angle: 80, base: 46, growth: 46, freeze: 2),
+            ],
+        ),
+        ForwardTilt: (
+            total: 28, iasa: 25,
+            hits: [
+                (frames: (6, 9), a: On(thigh_r), b: On(foot_r), radius: 0.36, damage: 8, angle: 38, base: 24, growth: 90),
+            ],
+        ),
+        // Pops up under them.
+        UpTilt: (
+            total: 27, iasa: 22,
+            hits: [
+                (frames: (5, 10), a: On(spine_02), b: Near(head, (0, 0.2, 0)), radius: 0.42, damage: 7, angle: 92, base: 32, growth: 100),
+            ],
+        ),
+        // Once round with an arm along the floor.
+        DownTilt: (
+            total: 26, iasa: 20,
+            hits: [
+                (frames: (6, 10), a: On(upperarm_r), b: On(hand_r), radius: 0.32, damage: 7, angle: 80, base: 38, growth: 84),
+            ],
+        ),
+        SpinKick: (
+            total: 34, iasa: 31,
+            hits: [
+                (frames: (6, 12), a: On(hand_l), b: On(hand_r), radius: 0.36, damage: 11, angle: 48, base: 42, growth: 82),
+            ],
+        ),
+        // Belly first. The slowest, and the hardest.
+        ForwardSmash: (
+            total: 52, iasa: 48, charge_at: 11, push: (17, 1.6, 0), plant: (22, 3),
+            hits: [
+                (frames: (18, 22), a: On(spine_02), b: Near(spine_02, (0, 0, 0.3)), radius: 0.58, damage: 17, angle: 38, base: 28, growth: 96, freeze: 3),
+            ],
+        ),
+        UpSmash: (
+            total: 44, iasa: 40, charge_at: 6,
+            hits: [
+                (frames: (10, 15), a: On(spine_02), b: Near(head, (0, 0.3, 0)), radius: 0.5, damage: 14, angle: 86, base: 30, growth: 96),
+            ],
+        ),
+        DownSmash: (
+            total: 46, iasa: 42, charge_at: 5,
+            hits: [
+                (frames: (8, 11), a: On(hand_l), b: On(hand_r), radius: 0.4, damage: 4, angle: 80, base: 20, growth: 0, drag: 8),
+                (frames: (15, 20), a: On(hand_l), b: On(hand_r), radius: 0.44, damage: 11, angle: 28, base: 40, growth: 84, group: 1),
+            ],
+        ),
+        Nair: (
+            total: 36, iasa: 32, landing_lag: 6, auto_cancel: (4, 28),
+            hits: [
+                (frames: (4, 8), a: On(spine_02), b: On(spine_02), radius: 0.58, damage: 10, angle: 58, base: 26, growth: 78),
+                (frames: (9, 24), a: On(spine_02), b: On(spine_02), radius: 0.52, damage: 6, angle: 66, base: 20, growth: 70),
+            ],
+        ),
+        // A drill that carries them along.
+        Fair: (
+            total: 40, iasa: 36, landing_lag: 8, auto_cancel: (5, 32), energy: 3,
+            hits: [
+                (frames: (7, 8), a: On(spine_02), b: On(head), radius: 0.52, damage: 2, angle: 80, base: 20, growth: 0, electric: true, drag: 7),
+                (frames: (12, 13), a: On(spine_02), b: On(head), radius: 0.52, damage: 2, angle: 80, base: 20, growth: 0, group: 1, electric: true, drag: 7),
+                (frames: (17, 18), a: On(spine_02), b: On(head), radius: 0.52, damage: 2, angle: 80, base: 20, growth: 0, group: 2, electric: true, drag: 7),
+                (frames: (22, 24), a: On(spine_02), b: On(head), radius: 0.58, damage: 6, angle: 46, base: 36, growth: 86, group: 3, electric: true),
+            ],
+        ),
+        Bair: (
+            total: 36, iasa: 32, landing_lag: 8, auto_cancel: (4, 28),
+            hits: [
+                (frames: (7, 10), a: On(spine_02), b: On(foot_l), radius: 0.44, damage: 12, angle: 142, base: 24, growth: 90),
+                (frames: (11, 15), a: On(spine_02), b: On(foot_l), radius: 0.42, damage: 8, angle: 142, base: 18, growth: 88),
+            ],
+        ),
+        Uair: (
+            total: 34, iasa: 30, landing_lag: 7, auto_cancel: (3, 26),
+            hits: [
+                (frames: (5, 12), a: On(spine_02), b: On(head), radius: 0.52, damage: 9, angle: 84, base: 26, growth: 88),
+            ],
+        ),
+        // Drops on them, and bounces off again.
+        Dair: (
+            total: 48, iasa: 44, landing_lag: 12, auto_cancel: (5, 42),
+            hits: [
+                (frames: (11, 15), a: On(spine_02), b: On(spine_02), radius: 0.6, damage: 13, angle: -76, base: 22, growth: 86),
+                (frames: (16, 34), a: On(spine_02), b: On(spine_02), radius: 0.56, damage: 9, angle: 72, base: 34, growth: 70),
+            ],
+        ),
+        // Draws itself together, and goes for them wherever they are.
+        Bolt: (
+            total: 48, iasa: 46, landing_lag: 8, energy: 10,
+            hits: [
+                (frames: (15, 34), a: On(spine_02), b: On(spine_02), radius: 0.54, damage: 8, angle: 78, base: 50, growth: 56, electric: true, freeze: 2),
+            ],
+        ),
+        // Rolls off, and can jump out of it.
+        Rush: (
+            total: 46, iasa: 42, landing_lag: 6, energy: 8,
+            hits: [
+                (frames: (7, 30), a: On(spine_02), b: On(spine_02), radius: 0.56, damage: 7, angle: 76, base: 56, growth: 44, electric: true),
+            ],
+        ),
+        // A charge under its own feet. It gets back even when nobody can tell it to.
+        Rise: (
+            total: 44, iasa: 44, landing_lag: 16, energy: 10,
+            hits: [
+                (frames: (5, 8), a: On(foot_l), b: On(foot_r), radius: 0.7, damage: 6, angle: 82, base: 56, growth: 50, electric: true),
+                (frames: (9, 22), a: On(spine_02), b: On(spine_02), radius: 0.56, damage: 4, angle: 76, base: 44, growth: 56, group: 1, electric: true),
+            ],
+        ),
+        // Winds up on the spot for as long as it is held, and lets go.
+        Discharge: (
+            total: 50, iasa: 46, landing_lag: 8, energy: 5,
+            hits: [
+                (frames: (10, 34), a: On(spine_02), b: On(spine_02), radius: 0.58, damage: 9, angle: 70, base: 48, growth: 62, electric: true, freeze: 2),
+            ],
+        ),
+    },
+)

@@ -29,7 +29,7 @@ pub fn plugin(app: &mut App) {
 #[derive(Resource)]
 pub struct Art {
     pub heavy: Handle<Font>,
-    faces: [Handle<Image>; 3],
+    faces: [Handle<Image>; Kind::ALL.len()],
 }
 
 impl Art {
@@ -61,7 +61,7 @@ impl FromWorld for Art {
         let assets = world.resource::<AssetServer>();
         Self {
             heavy: assets.load("fonts/SourceSans3-BlackIt.ttf"),
-            faces: ["third", "robot", "flyer"].map(|n| assets.load(format!("portraits/{n}.png"))),
+            faces: ["third", "robot", "flyer", "ball"].map(|n| assets.load(format!("portraits/{n}.png"))),
         }
     }
 }
@@ -113,6 +113,7 @@ pub fn name(kind: Kind) -> &'static str {
         Kind::Third => "???",
         Kind::Robot => "Robot",
         Kind::Flyer => "Flying robot",
+        Kind::Ball => "Dreamland",
     }
 }
 
@@ -502,7 +503,11 @@ fn plates(
         let v = f.energy;
         n.width = percent(v);
         let danger = !(15.0..=85.0).contains(&v) && m.fight.time % 16 < 8;
-        c.set_if_neq(BackgroundColor(if danger {
+        // Out where the remote does not reach.
+        let lost = f.kind == Kind::Ball && dreamland_fight::ball::signal(f) <= 0.0;
+        c.set_if_neq(BackgroundColor(if lost {
+            Color::srgb(0.5, 0.5, 0.55)
+        } else if danger {
             Color::srgb(1.0, 0.95, 0.9)
         } else {
             Color::srgb(0.2, 0.6, 1.0)

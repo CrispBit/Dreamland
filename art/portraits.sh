@@ -7,3 +7,4 @@ cut() { ffmpeg -v error -y -i "art/previews/$1.png" -vf "crop=iw*$3:iw*$3:iw*$4:
 cut third_head_blank third 0.56 0.24 0.22
 cut robot_face robot 0.86 0.07 0.06
 cut flyer_face flyer 0.86 0.07 0.06
+cut ball_face ball 0.62 0.19 0.10

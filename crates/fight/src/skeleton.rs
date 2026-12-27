@@ -227,7 +227,10 @@ pub fn solve(bones: &[Rest], hips: Vec3, p: &Pose, x: &Extra, out: &mut [Posed])
             }
             Role::Pelvis => pt * tilt(p.pelvis + Vec3::new(0.0, p.chest.y * 0.35, 0.0)),
             Role::Spine(s) => pt * tilt(Vec3::new(p.chest.x, p.chest.y * 0.65, p.chest.z) * s),
-            Role::Head(s) => pt * tilt(p.head * s),
+            Role::Head(s) => {
+                size *= 1.0 - 0.6 * p.tuck * if s < 0.5 { 1.0 } else { 0.0 };
+                pt * tilt(p.head * s)
+            }
             Role::Rotor => {
                 let bob = libm::sinf(x.phase * 2.0) * 0.08 - p.lean.x * 0.15;
                 pt * Quat::from_rotation_y(x.rotor) * tilt(Vec3::new(bob, 0.0, 0.0))
@@ -235,6 +238,7 @@ pub fn solve(bones: &[Rest], hips: Vec3, p: &Pose, x: &Extra, out: &mut [Posed])
             Role::Upper(s) => {
                 let side = if s == 0 { -1.0 } else { 1.0 };
                 let pole = lean * Vec3::new(side * 0.7, -1.0, 0.35).lerp(Vec3::new(side * 0.35, -1.0, 0.75), p.elbows);
+                size *= 1.0 - 0.92 * p.tuck;
                 middle[0][s] = joint(pos, place(p.hands[s]), b.len, b.next, pole);
                 aim(middle[0][s] - pos)
             }
@@ -246,6 +250,7 @@ pub fn solve(bones: &[Rest], hips: Vec3, p: &Pose, x: &Extra, out: &mut [Posed])
             Role::Thigh(s) => {
                 let side = if s == 0 { -1.0 } else { 1.0 };
                 let pole = lean * Vec3::new(side * 0.22, 0.0, -1.0);
+                size *= 1.0 - 0.92 * p.tuck;
                 middle[1][s] = joint(pos, place(p.feet[s]), b.len, b.next, pole);
                 aim(middle[1][s] - pos)
             }

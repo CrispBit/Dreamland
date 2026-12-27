@@ -645,6 +645,17 @@ fn cued(fx: &mut Effects, f: &Fighter, cue: Cue) {
         }
         Cue::FastFall => fx.glint(f.centre(), 0.55, PALE * 2.0),
         Cue::Dodge if f.grounded => fx.dust(f.pos, Vec3::ZERO, 4, 0.7),
+        Cue::Fire if f.kind == Kind::Ball => {
+            fx.burst(f.centre(), 1.2, 14);
+            fx.ring(f.centre(), f.vel, (0.3, 2.0), BLUE, 15.0);
+            fx.dust(f.pos, -ahead, 6, 1.2);
+        }
+        // The aerial finds nothing.
+        Cue::NoSignal => {
+            let top = f.pos + Vec3::Y * 1.45;
+            fx.ring(top, Vec3::Y, (0.1, 0.8), PALE, 12.0);
+            fx.glint(top, 0.7, GOLD * 1.5);
+        }
         Cue::Fire => {
             let at = f.local(Vec3::new(0.05, 1.4, 1.0), f.pos);
             fx.burst(at, 0.5, 8);
@@ -703,7 +714,9 @@ fn moving(fx: &mut Effects, i: usize, f: &Fighter, tick: u32) {
                 m: Move::Rush | Move::Rise | Move::SkyLance | Move::SkyDrop | Move::SkyArc,
                 ..
             }
-    ) && f.uses_energy();
+    ) && f.uses_energy()
+        || f.kind == Kind::Ball && matches!(f.action, Action::Attack { m: Move::Bolt, .. }) && (15..=34).contains(&f.frame)
+        || f.kind == Kind::Ball && matches!(f.action, Action::Attack { m: Move::Discharge, .. }) && f.frame > 9;
     if electric {
         fx.trails[i].push((f.centre() - Vec3::Y * 0.2, tick));
     }
@@ -798,6 +811,17 @@ fn limbs(kind: Kind, m: Move) -> [bool; 4] {
     use Move::*;
     const L: bool = true;
     const O: bool = false;
+    if kind == Kind::Ball {
+        // Mostly it hits with all of itself.
+        return match m {
+            Jab1 => [L, O, O, O],
+            Jab2 | DownTilt => [O, L, O, O],
+            Jab3 | SpinKick | DownSmash => [L, L, O, O],
+            ForwardTilt => [O, O, O, L],
+            Bair => [O, O, L, L],
+            _ => [O; 4],
+        };
+    }
     if kind != Kind::Third {
         return match m {
             Jab1 | Bair => [O, O, L, O],

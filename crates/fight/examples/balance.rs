@@ -1,6 +1,8 @@
 //! Bots against each other, to see how the numbers in `data/` play out:
 //!
-//!   ./dev cargo run --release -p dreamland-fight --example balance [matches]
+//!   ./dev cargo run --release -p dreamland-fight --example balance [matches] [ball]
+//!
+//! With a name (`robot`, `flyer`, `ball`) at the end that one takes the third's place.
 
 use dreamland_fight::bot::{Bot, Level, Policy};
 use dreamland_fight::fighter::Cue;
@@ -15,11 +17,17 @@ const PAIRS: [(Level, Level); 4] = [
 
 fn main() {
     let n: u32 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(300);
+    let me = match std::env::args().nth(2).as_deref() {
+        Some("robot") => Kind::Robot,
+        Some("flyer") => Kind::Flyer,
+        Some("ball") => Kind::Ball,
+        _ => Kind::Third,
+    };
     // Every pairing on its own thread.
     std::thread::scope(|s| {
-        let all: Vec<_> = [Kind::Third, Kind::Robot, Kind::Flyer]
+        let all: Vec<_> = Kind::ALL
             .into_iter()
-            .flat_map(|foe| PAIRS.map(|(mine, theirs)| s.spawn(move || play(n, foe, mine, theirs))))
+            .flat_map(|foe| PAIRS.map(|(mine, theirs)| s.spawn(move || play(n, [me, foe], mine, theirs))))
             .collect();
         for t in all {
             println!("{}", t.join().unwrap());
@@ -27,7 +35,8 @@ fn main() {
     });
 }
 
-fn play(n: u32, foe: Kind, mine: Level, theirs: Level) -> String {
+fn play(n: u32, kinds: [Kind; 2], mine: Level, theirs: Level) -> String {
+    let [me, foe] = kinds;
     let (mut wins, mut done, mut time, mut hits, mut blocks) = (0, 0, 0, [0; 2], 0);
     // Swings, and time when nobody has touched anybody for five seconds.
     let (mut swings, mut dull, mut touch) = ([0; 2], 0, 0);
@@ -38,7 +47,7 @@ fn play(n: u32, foe: Kind, mine: Level, theirs: Level) -> String {
     // Stocks lost, those lost long after the last hit, and the damage they had.
     let (mut lost, mut fell, mut hurt) = ([0; 2], [0; 2], [0.0; 2]);
     for seed in 0..n {
-        let mut w = World::new([Kind::Third, foe]);
+        let mut w = World::new(kinds);
         let mut bots = [Bot::new(mine, seed * 2 + 1), Bot::new(theirs, seed * 2 + 90_001)];
         let mut last = [0; 2];
         while w.winner.is_none() && w.time < 60 * 60 * 5 {
@@ -86,7 +95,7 @@ fn play(n: u32, foe: Kind, mine: Level, theirs: Level) -> String {
     let share = |i: usize| (100.0 * fell[i] as f32 / lost[i].max(1) as f32, hurt[i] / lost[i].max(1) as f32);
     let each = |x: u32| x as f32 / n as f32;
     format!(
-        "third {mine:?} vs {foe:?} {theirs:?}: wins {:.0}% of {done}, {:.0} s, stocks lost {:.1} to {:.1}, hits {:.0} to {:.0}, blocks {:.0}, \
+        "{me:?} {mine:?} vs {foe:?} {theirs:?}: wins {:.0}% of {done}, {:.0} s, stocks lost {:.1} to {:.1}, hits {:.0} to {:.0}, blocks {:.0}, \
          falls {:.0}% / {:.0}%, dies at {:.0} / {:.0}, blackouts {:.1} empty {:.1} over, \
          combos {:.1} of {:.1} up to {} / {:.1} of {:.1} up to {}, swings that hit {:.0}% / {:.0}%, dull {:.0}% of the time",
         100.0 * wins as f32 / done.max(1) as f32,

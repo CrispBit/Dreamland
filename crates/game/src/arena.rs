@@ -105,7 +105,7 @@ fn furnish(mut places: ResMut<Places>) {
 
 /// The main slab, or one of the platforms over it.
 #[derive(Component, Clone, Copy)]
-struct Slab(Option<Disc>);
+pub struct Slab(pub Option<Disc>);
 
 /// What a platform is drawn with, so it can fade when it comes between you and the fight.
 #[derive(Component)]

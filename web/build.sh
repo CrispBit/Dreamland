@@ -27,7 +27,7 @@ cp -r assets/{fonts,portraits,saves,shaders,sounds,stages} $out/assets/
 cp assets/music/*.ogg $out/assets/music/
 # The page only gets a level when somebody goes there, but it still has to be small enough to wait for.
 small() { python3 web/smaller.py "assets/$1" "$out/assets/$1"; }
-for m in third second robot flyer stage stage_platform; do
+for m in third second robot flyer ball remote stage stage_platform; do
   cp assets/models/retro/$m.glb $out/assets/models/retro/
   small models/$m.glb &
 done

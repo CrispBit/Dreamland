@@ -16,7 +16,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODELS = os.path.join(HERE, "assets", "models")
 # Triangles for the whole model.
-BUDGET = {"third": 5200, "second": 6400, "robot": 4200, "flyer": 4400, "stage": 9000, "stage_platform": 1500}
+BUDGET = {"third": 5200, "second": 6400, "robot": 4200, "flyer": 4400, "ball": 4600, "remote": 300, "stage": 9000, "stage_platform": 1500}
 # Scenery is shared by many copies, so each mesh has its own share instead.
 SHARE = .16
 LARGEST = 512

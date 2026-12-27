@@ -105,9 +105,14 @@ impl Plan {
             Some("moves") => Show::Moves(match extra.as_str() {
                 "robot" => Kind::Robot,
                 "flyer" => Kind::Flyer,
+                "ball" => Kind::Ball,
                 _ => Kind::Third,
             }),
-            Some("gait") => Show::Gait(if extra == "robot" { Kind::Robot } else { Kind::Third }),
+            Some("gait") => Show::Gait(match extra.as_str() {
+                "robot" => Kind::Robot,
+                "ball" => Kind::Ball,
+                _ => Kind::Third,
+            }),
             Some("story") => Show::Story(ticks()),
             Some("level") => Show::Level(
                 extra.clone(),
@@ -142,6 +147,7 @@ impl Plan {
             foe: match args.get(4).map(String::as_str) {
                 Some("flyer") => Kind::Flyer,
                 Some("third") => Kind::Third,
+                Some("ball") => Kind::Ball,
                 _ => Kind::Robot,
             },
             save: args.iter().find_map(|a| ron::from_str(a.strip_prefix("save=")?).ok()),
@@ -439,8 +445,8 @@ fn actions(kind: Kind) -> Vec<(String, Action, u16)> {
         others
             .into_iter()
             .filter(|o| match o.0 {
-                "Fly" => kind != Kind::Robot,
-                "Grab" | "Throw" => kind == Kind::Third,
+                "Fly" => kind.stats().flight.is_some(),
+                "Grab" | "Throw" => kind.stats().can_grab,
                 _ => true,
             })
             .map(|(n, a, f)| (n.to_string(), a, f)),
@@ -841,7 +847,17 @@ fn run(
                         }
                     });
                 }
-                commands.insert_resource(m);
+                let on = std::env::args().find_map(|a| a.strip_prefix("on=").map(String::from));
+                if let Some(on) = on {
+                    // Another stage: `on=practice`.
+                    commands.queue(move |w: &mut bevy::prelude::World| {
+                        let arena = crate::arena::enter(&mut w.resource_mut::<dreamland_engine::place::Places>(), &on);
+                        let arena = arena.expect("a stage");
+                        w.insert_resource(Match::at(arena, m.fight.fighters.each_ref().map(|f| f.kind), m.bots));
+                    });
+                } else {
+                    commands.insert_resource(m);
+                }
                 next.set(Screen::Fight);
             }
         }

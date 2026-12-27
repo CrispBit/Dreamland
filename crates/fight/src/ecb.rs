@@ -74,8 +74,7 @@ impl Ecb {
             _ if f.grounded => return whole,
             _ => {}
         }
-        static STANDING: LazyLock<[(f32, f32); 3]> =
-            LazyLock::new(|| [Kind::Third, Kind::Robot, Kind::Flyer].map(|k| ends(k, &pose::stance(k, 0.0))));
+        static STANDING: LazyLock<[(f32, f32); Kind::ALL.len()]> = LazyLock::new(|| Kind::ALL.map(|k| ends(k, &pose::stance(k, 0.0))));
         let (foot, head) = STANDING[f.kind as usize];
         let (f0, h0) = ends(f.kind, &pose::goal(f, Manner::Ready, 0.0, 0.0).pose);
         Self {
@@ -118,7 +117,7 @@ mod tests {
 
     #[test]
     fn it_follows_the_feet_and_never_the_past() {
-        for kind in [Kind::Third, Kind::Robot, Kind::Flyer] {
+        for kind in Kind::ALL {
             let mut f = Fighter::new(kind, Vec3::Y * 5.0, Vec2::Y);
             assert_eq!(Ecb::of(&f), Ecb::standing(kind));
             f.grounded = false;

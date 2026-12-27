@@ -27,6 +27,7 @@ pub enum Look {
     Second,
     Robot,
     Flyer,
+    Ball,
 }
 
 impl Look {
@@ -36,6 +37,7 @@ impl Look {
             Look::Second => "second",
             Look::Robot => "robot",
             Look::Flyer => "flyer",
+            Look::Ball => "ball",
         }
     }
 }
@@ -80,11 +82,13 @@ fn look_of(kind: Kind, gloves: bool) -> Look {
         Kind::Third => Look::Third { gloves },
         Kind::Robot => Look::Robot,
         Kind::Flyer => Look::Flyer,
+        Kind::Ball => Look::Ball,
     }
 }
 
-fn fill(
+pub fn fill(
     mut cast: ResMut<Cast>,
+    handlers: Res<crate::handler::Handlers>,
     m: Option<Res<Match>>,
     screen: Res<State<Screen>>,
     shoot: Option<Res<crate::shoot::Plan>>,
@@ -103,6 +107,7 @@ fn fill(
                 live: true,
             })
             .chain(m.extra.iter().cloned())
+            .chain(handlers.actors())
             .collect();
         cast.time = m.fight.time;
         cast.still = m.still() && shoot.is_none();
@@ -385,7 +390,8 @@ fn animate(cast: Res<Cast>, mut rigs: Query<(&Body, &mut Rig)>) {
     }
 }
 
-fn bend(
+#[allow(clippy::too_many_arguments)]
+pub fn bend(
     cast: Res<Cast>,
     between: Res<crate::pace::Between>,
     time: Res<Time>,

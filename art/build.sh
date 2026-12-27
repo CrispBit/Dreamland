@@ -2,7 +2,7 @@
 # Rebuild every model and preview. Needs Blender 5.1+, curl and unzip.
 # room, machine, props, tiles and outside are pieces for levels: they go to .cache/pieces, and
 # tools/level/make.sh makes the level library from them.
-# Usage: art/build.sh [robot|flyer|room|machine|props|tiles|ground|outside|stage|stage_platform|third|second ...]   (default: all)
+# Usage: art/build.sh [robot|flyer|ball|remote|room|machine|props|tiles|ground|outside|stage|stage_platform|third|second ...]   (default: all)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cache="$PWD/.cache"
@@ -32,6 +32,8 @@ run() { # name, script, args...
 build() {
   case $1 in
     robot|flyer) run "$1" art/robot.py -- "$1" ;;
+    ball) run ball art/round.py ;;
+    remote) run remote art/remote.py ;;
     ground) run ground art/ground.py ;;
     tiles) run tiles art/tiles.py ;;
     outside)
@@ -47,7 +49,7 @@ build() {
 }
 export -f run build; export cache threads
 
-want=("$@"); [ $# -eq 0 ] && want=(third second room machine tiles ground outside stage stage_platform robot flyer props)
+want=("$@"); [ $# -eq 0 ] && want=(third second room machine tiles ground outside stage stage_platform robot flyer ball remote props)
 if [[ " ${want[*]} " == *" third "* || " ${want[*]} " == *" second "* ]]; then
   pids=(); for p in shirts01 pants01 shoes01 hair01 glasses01 gloves01 skins02; do fetch "$p" & pids+=($!); done
   for p in "${pids[@]}"; do wait "$p"; done

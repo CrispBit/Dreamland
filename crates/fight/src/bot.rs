@@ -1,5 +1,6 @@
 //! A simple scripted opponent. A trained agent only has to implement [`Policy`] to replace it.
 
+use crate::ball;
 use crate::data::U;
 use crate::data::move_data;
 use crate::fighter::{Action, Fighter, flat};
@@ -51,6 +52,8 @@ enum Plan {
     Step(f32),
     Leap,
     Shoot,
+    /// The round one's: at them along the ground, wound up first or not.
+    Roll(bool),
     Fly,
     /// Go up after someone in the air.
     Hunt,
@@ -94,7 +97,7 @@ impl Bot {
         let gap = flat(o.pos - f.pos).length();
         let r = self.roll();
         // The robot has no tricks to wait for, so it keeps coming.
-        let robot = f.kind != Kind::Third;
+        let robot = matches!(f.kind, Kind::Robot | Kind::Flyer);
         let pace = match self.level {
             Level::Hard if robot => 0.15,
             Level::Hard => 0.45,
@@ -117,6 +120,28 @@ impl Bot {
             (Plan::Fly, 100)
         } else if above && gap < 5.0 && r < eager {
             (Plan::Hunt, 40)
+        } else if f.kind == Kind::Ball
+            && (2.2..7.5).contains(&gap)
+            && f.energy > 34.0
+            && !f.rushed
+            && ball::signal(f) > 0.3
+            && flat(o.pos).length() < o.arena.radius - 1.0
+            && self.roll() < 0.3
+        {
+            // Roll at them, wind up for it, or go for them through the air.
+            let k = self.roll();
+            (
+                if !f.grounded {
+                    Plan::Shoot
+                } else if k < 0.45 {
+                    Plan::Roll(false)
+                } else if k < 0.7 {
+                    Plan::Roll(true)
+                } else {
+                    Plan::Shoot
+                },
+                30,
+            )
         } else if above && gap < 5.0 {
             // Keep moving under it, or wait behind a shield.
             (if self.roll() < 0.3 { Plan::Block } else { Plan::Circle(side) }, 20)
@@ -719,6 +744,15 @@ impl Policy for Bot {
                         Plan::Shoot => {
                             if self.left == 26 {
                                 buttons |= b::SPECIAL;
+                            }
+                        }
+                        Plan::Roll(wound) => {
+                            stick = if wound { Vec2::ZERO } else { dir };
+                            if self.left == 26 || wound && (14..26).contains(&self.left) {
+                                buttons |= b::SPECIAL;
+                            }
+                            if wound && self.left >= 14 {
+                                buttons |= b::DOWN;
                             }
                         }
                         Plan::Fly => {

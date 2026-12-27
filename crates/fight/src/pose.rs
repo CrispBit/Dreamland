@@ -5,6 +5,7 @@
 //! Points are (right, up, forward) in metres from the ground under the fighter. Angles are
 //! (forward, right turn, right lean) in radians.
 
+use crate::ball;
 use crate::data::{MoveData, THROW_RELEASE, Throw};
 use crate::data::{Spot, hurtboxes, skeleton};
 use crate::fighter::flat;
@@ -20,6 +21,10 @@ pub enum Manner {
     Ready,
     Calm,
     Talk,
+    /// With a remote in both hands, pressing what is pressed.
+    Steer {
+        startled: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -46,6 +51,8 @@ pub struct Pose {
     /// Size of each fist and foot. Their hurtboxes grow with them.
     pub fists: [f32; 2],
     pub paws: [f32; 2],
+    /// How far arms, legs and head are drawn into the body. Only the round one can.
+    pub tuck: f32,
 }
 
 /// The pose to move toward, how fast (0 to 1 per tick), and a spin that is applied directly.
@@ -77,6 +84,7 @@ impl Pose {
             body: self.body.lerp(o.body, k),
             fists: [f(self.fists[0], o.fists[0]), f(self.fists[1], o.fists[1])],
             paws: [f(self.paws[0], o.paws[0]), f(self.paws[1], o.paws[1])],
+            tuck: f(self.tuck, o.tuck),
         }
     }
 }
@@ -84,7 +92,8 @@ impl Pose {
 pub fn stance(kind: Kind, t: f32) -> Pose {
     let breath = (t * 2.2).sine();
     match kind {
-        Kind::Third => Pose {
+        // The round one starts from this too: `ball.rs`.
+        Kind::Third | Kind::Ball => Pose {
             hips: v(0.0, -0.085 + breath * 0.007, 0.0),
             lean: Vec3::ZERO,
             pelvis: Vec3::ZERO,
@@ -98,6 +107,7 @@ pub fn stance(kind: Kind, t: f32) -> Pose {
             body: Vec3::ONE,
             fists: [1.0; 2],
             paws: [1.0; 2],
+            tuck: 0.0,
         },
         Kind::Robot | Kind::Flyer => Pose {
             hips: v(0.0, -0.05 + breath * 0.01, 0.0),
@@ -113,6 +123,7 @@ pub fn stance(kind: Kind, t: f32) -> Pose {
             body: Vec3::ONE,
             fists: [1.0; 2],
             paws: [1.0; 2],
+            tuck: 0.0,
         },
     }
 }
@@ -134,7 +145,28 @@ fn relaxed(t: f32) -> Pose {
         body: Vec3::ONE,
         fists: [1.0; 2],
         paws: [1.0; 2],
+        tuck: 0.0,
     }
+}
+
+fn steering(f: &Fighter, startled: bool, t: f32) -> Pose {
+    let mut p = relaxed(t);
+    let s = f.input.stick();
+    let press = if f.input.buttons != 0 { 0.02 } else { 0.0 };
+    p.hands = [v(-0.12, 1.16 + s.y * 0.015, 0.36), v(0.12, 1.16 - press, 0.36)];
+    p.feet = [v(-0.17, 0.08, 0.10), v(0.17, 0.08, -0.10)];
+    p.fist = 0.6;
+    p.head.x = 0.02;
+    // Leans the way it should go, as everybody does.
+    p.chest = v(0.05, s.x * 0.10, s.x * 0.05);
+    p.hips.x = s.x * 0.03;
+    if startled {
+        p.chest.x = -0.16;
+        p.head.x = 0.10;
+        p.hips = v(0.0, -0.05, -0.05);
+        p.hands = [v(-0.12, 1.26, 0.30), v(0.12, 1.26, 0.30)];
+    }
+    p
 }
 
 fn talking(t: f32) -> Pose {
@@ -185,11 +217,11 @@ fn airborne(kind: Kind, vy: f32) -> Pose {
 
 /// A jump or a fall, with the weight thrown the way it drifts.
 fn jumping(f: &Fighter, frame: f32) -> (Pose, f32, Vec3) {
-    let mut p = airborne(f.kind, f.vel.y);
+    let mut p = airborne(like(f.kind), f.vel.y);
     let (along, side) = (flat(f.vel).dot(f.facing) / 0.12, flat(f.vel).dot(f.right()) / 0.12);
     p.lean = v(along.clamp(-1.0, 1.4) * 0.16, 0.0, side.clamp(-1.0, 1.0) * 0.14);
     p.head.x -= p.lean.x * 0.6;
-    if f.kind != Kind::Third {
+    if like(f.kind) != Kind::Third {
         return (p, 0.25, Vec3::ZERO);
     }
     if f.fast_fall {
@@ -282,7 +314,9 @@ fn gait(speed: f32) -> Gait {
 /// How far the phase goes per metre. A whole turn is a left and a right step; the left foot comes
 /// down at zero, the right half way.
 pub fn pace(kind: Kind, speed: f32) -> f32 {
-    if kind == Kind::Third {
+    if kind == Kind::Ball {
+        pace(Kind::Third, speed / ball::STEP) / ball::STEP
+    } else if kind == Kind::Third {
         TAU / gait(speed).long
     } else {
         TAU / tread(speed).0
@@ -376,7 +410,7 @@ fn keep_feet(p: &mut Pose, hip: f32) {
 }
 
 /// From 0 to 1 in `long`, starting and ending gently.
-fn smooth(at: f32, long: f32) -> f32 {
+pub fn smooth(at: f32, long: f32) -> f32 {
     let k = (at / long).clamp(0.0, 1.0);
     k * k * (3.0 - 2.0 * k)
 }
@@ -674,7 +708,7 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, t: f32) -> Goal {
     if m == Move::DashAttack {
         return dash_attack(f, d, t);
     }
-    let (frame, kind) = (f.frame as f32, f.kind);
+    let (frame, kind) = (f.frame as f32, like(f.kind));
     let base = if f.grounded { stance(kind, t) } else { airborne(kind, f.vel.y) };
     let (mut wind, mut hit) = (base, base);
     let mut spin = Vec3::ZERO;
@@ -995,12 +1029,28 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, t: f32) -> Goal {
     Goal { pose, rate, spin }
 }
 
+/// `phase` is how far along its steps it is, or how far the ball has turned.
 pub fn goal(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
-    let kind = f.kind;
+    let third = figure(f, manner, phase, t);
+    if f.kind == Kind::Ball {
+        ball::goal(f, third, manner, phase)
+    } else {
+        third
+    }
+}
+
+/// Whose body it moves like.
+fn like(kind: Kind) -> Kind {
+    if kind == Kind::Ball { Kind::Third } else { kind }
+}
+
+fn figure(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
+    let kind = like(f.kind);
     let rest = match manner {
         Manner::Ready => stance(kind, t),
         Manner::Calm => relaxed(t),
         Manner::Talk => talking(t),
+        Manner::Steer { startled } => steering(f, startled, t),
     };
     let air = airborne(kind, f.vel.y);
     let robot = kind != Kind::Third;
@@ -1050,7 +1100,8 @@ pub fn goal(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
             } else {
                 0.0
             };
-            (travel(flat(f.vel).length() * 60.0, phase, burst), 1.0)
+            let own = if f.kind == Kind::Ball { ball::STEP } else { 1.0 };
+            (travel(flat(f.vel).length() * 60.0 / own, phase, burst), 1.0)
         }
         // Round the opponent: legs and hips go the way he goes, chest and eyes stay on them.
         Action::Sidestep { .. } | Action::Circle { .. } => {
@@ -1059,7 +1110,7 @@ pub fn goal(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
             let mut p = if robot {
                 stride(kind, speed, phase)
             } else {
-                travel(speed, phase, 0.0)
+                travel(if f.kind == Kind::Ball { speed / ball::STEP } else { speed }, phase, 0.0)
             };
             spin = v(0.0, side * if robot { 0.7 } else { 1.05 }, 0.0);
             if !robot {

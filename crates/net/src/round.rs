@@ -300,13 +300,13 @@ mod tests {
     use super::*;
     use dreamland_fight::bot::{Bot, Level, Policy};
 
-    const KINDS: [Kind; 3] = [Kind::Third, Kind::Robot, Kind::Flyer];
+    const KINDS: [Kind; 4] = Kind::ALL;
 
     /// Goes back seven frames on every single frame, and compares.
     #[test]
     fn playing_a_frame_again_changes_nothing() {
         for seed in 0..18u32 {
-            let kinds = [KINDS[(seed % 3) as usize], KINDS[(seed / 3 % 3) as usize]];
+            let kinds = [KINDS[(seed % 4) as usize], KINDS[(seed / 4 % 4) as usize]];
             let mut s = SessionBuilder::<Rules>::new()
                 .with_check_distance(7)
                 .add_player(PlayerType::Local, 0)

@@ -6,6 +6,7 @@ mod boxes;
 mod camera;
 mod controls;
 mod fx;
+mod handler;
 mod hud;
 mod lessons;
 mod menu;
@@ -336,6 +337,7 @@ fn main() {
                 select::plugin,
             ),
             fx::plugin,
+            handler::plugin,
             hud::plugin,
             (menu::plugin, online::plugin),
             story::plugin,
