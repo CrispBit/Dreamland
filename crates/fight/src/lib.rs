@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 pub mod ball;
 pub mod body;
 pub mod bot;
+pub mod clip;
 pub mod data;
 pub mod ecb;
 pub mod fighter;

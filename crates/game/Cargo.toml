@@ -25,3 +25,7 @@ bevy = { version = "0.20.1", features = ["file_watcher", "bevy_remote", "system_
 wasm-bindgen = "=0.2.130"
 js-sys = "=0.3.107"
 web-sys = { version = "=0.3.107", features = ["ClipboardEvent", "DataTransfer", "Document", "Element", "EventTarget", "Location", "Storage", "UrlSearchParams", "Window"] }
+
+[dev-dependencies]
+# The one Bevy has: a test puts the real sweater on real fights.
+gltf = { version = "1.4.1", default-features = false, features = ["utils", "names"] }

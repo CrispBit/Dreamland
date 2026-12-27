@@ -11,7 +11,6 @@ use crate::data::skeleton;
 use crate::pose::{self, Manner};
 use crate::skeleton::{BONES, Extra, Posed, Role, solve};
 use crate::{Action, Fighter, Kind};
-use glam::Vec2;
 use serde::Serialize;
 use std::sync::LazyLock;
 
@@ -36,12 +35,7 @@ const DODGE_LIP: f32 = 0.6;
 /// The lowest foot and the head of a pose.
 fn ends(kind: Kind, p: &pose::Pose) -> (f32, f32) {
     let (bones, hips) = skeleton(kind);
-    let x = Extra {
-        spin: Default::default(),
-        rotor: 0.0,
-        phase: 0.0,
-        slope: Vec2::ZERO,
-    };
+    let x = Extra::default();
     let mut out = [Posed::REST; BONES];
     solve(bones, hips, p, &x, &mut out);
     let (mut foot, mut head) = (f32::MAX, f32::MIN);
@@ -99,6 +93,7 @@ impl Ecb {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::Vec2;
     use glam::Vec3;
 
     #[test]

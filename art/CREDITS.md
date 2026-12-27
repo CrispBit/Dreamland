@@ -10,4 +10,6 @@ The characters are built from [MakeHuman community](https://static.makehumancomm
 - Glasses: spamrakuen, Glasses 01
 - The second's skin: Mindfront ("Aksel"), Skins 02
 
+The third's run, punches and guard started from [Universal Animation Library](https://quaternius.com/packs/universalanimationlibrary.html) by Quaternius, also CC0, and were changed in `moves.py`.
+
 CC0 needs no attribution; this is a record. Not everything in those packs is safe to use: the viking tattoo skin is marked AGPL.

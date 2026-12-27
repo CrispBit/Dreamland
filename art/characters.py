@@ -617,8 +617,9 @@ def turn_in(ob, depth=0.02, thick=0.005, skip_small=8):
 STAND = [(Vector((0, dy, dz)), k) for dz, k, dy in ((.018, .93, -.004), (.020, .95, -.005), (.016, .97, -.004))]
 
 
-def roll_collar(top, body, rig, mat, height=.060):
-    """A turtleneck folded over on itself: one thick soft band, shaped to the neck it sits on."""
+def roll_collar(top, body, rig, mat, height=.060, flare=0.0):
+    """A turtleneck folded over on itself: one thick soft band, shaped to the neck it sits on. `flare` is how much
+    wider it stands at the top."""
     base, up = bone(rig, "neck_01")[0], bone(rig, "head")[0]
     axis = (up - base).normalized()
     side = Vector((1, 0, 0))
@@ -647,7 +648,7 @@ def roll_collar(top, body, rig, mat, height=.060):
         a = math.tau * i / N
         d = side * math.sin(a) + front * math.cos(a)
         slack = .0016 * math.sin(a * 3 + .6) + .0010 * math.sin(a * 7)       # knitwear never sits level
-        rings.append([bm.verts.new(c + d * (R[i] + o) + axis * (h * height + slack * (1 + h))) for o, h in prof])
+        rings.append([bm.verts.new(c + d * (R[i] + o + flare * max(h, 0) ** 2) + axis * (h * height + slack * (1 + h))) for o, h in prof])
     for A, B in zip(rings, rings[1:] + rings[:1]):
         for k in range(len(prof)):
             m_ = (k + 1) % len(prof)
@@ -756,6 +757,14 @@ def drape_fix(body, top, legs, rig, smooth_legs):
     settle(legs, smooth_legs, hem_pin(legs), [(flesh, 9)], .003)
     # The waistband under the sweater must not press its edge through.
     settle(top, 8, sweater_pin(top, rig), [(flesh, 9), (tree_of(legs), max(v.co.z for v in legs.data.vertices) - .03)], .004)
+
+
+def tuck(legs, top, deep=.016):
+    """What the sweater always covers is a little thinner than it would be, so it has room under there when he moves."""
+    low = min(v.co.z for v in top.data.vertices if abs(v.co.x) < .12)
+    ns = [v.normal.copy() for v in legs.data.vertices]
+    for v, n in zip(legs.data.vertices, ns):
+        v.co -= n * deep * ease(v.co.z - low, -.012, .030)
 
 
 def limb_frame(points, ref):
@@ -914,13 +923,24 @@ def fabric(m, n):
             valley = lerp(on, valley, mul(sub(1.0, plait), .68))
         seam = near(arm, .005)                                   # where the sleeve is sewn on
         h = add(sub(h, mul(seam, .005)), add(dents, mul(n.fine, .0008)))
+        # Heavy wool folds softly: round the inside of the elbow, and where it hangs over the band at the waist.
+        drift = mul(sub(noise(1, stretch=(6, 6, 5), detail=1), .5), .16)
+        patchy = S(noise(1, stretch=(8, 8, 14), detail=1), .38, .62)
+        bow = lambda v, gap: M("ABSOLUTE", M("SINE", mul(add(v, drift), math.pi / gap)), 0)
+        elbow = mul(sleeve, near(add(cuff, .20), .13))
+        waist = mul(mul(sub(1.0, sleeve), sub(1.0, band)), sub(1.0, S(z, 1.00, 1.16)))
+        fold = lerp(sleeve, bow(z, .062), bow(cuff, .048))
+        where = mul(M("MAXIMUM", elbow, mul(waist, .8)), patchy)
+        h = add(h, mul(mul(fold, where), .0095))
+        crease = mul(sub(1.0, S(fold, .05, .55)), where)
         fluff = n.step(n.mid, .35, .7)
         light = tuple(min(c * 1.35 + .012, 1) for c in base)
 
         def color(t):
             t = n.mix(mul(fluff, .22), t, (*light, 1))
             t = n.mix(mul(band, .35), t, (*(c * .45 for c in base), 1))
-            return dark(t, M("MAXIMUM", valley, mul(seam, .5)), tuple(c * .14 for c in base))
+            t = dark(t, M("MAXIMUM", valley, mul(seam, .5)), tuple(c * .14 for c in base))
+            return dark(t, mul(crease, .45), tuple(c * .2 for c in base))
         return {"height": h, "color": color}
 
     if kind in (DENIM, LINEN):
@@ -957,7 +977,35 @@ def fabric(m, n):
         # Bunching behind and around the knee, and where the legs pile up on the boots.
         rolls = noise(1, stretch=(7, 7, 24), detail=1)
         k = M("MAXIMUM", near(knee, .14), sub(1.0, S(hem, .04, .20))) if denim else near(sub(hem, .10), .08)
-        folds = mul(mul(S(rolls, .30, .75), k), .0075 if denim else .0025)
+        folds = mul(mul(S(rolls, .30, .75), k), .0025)
+        if denim:
+            # Where jeans fold because somebody wears them: round between the creases, and the creases sharp. Each is
+            # (metres across the folds, how far apart, where, how deep).
+            drift = mul(sub(noise(1, stretch=(7, 7, 5), detail=1), .5), .17)
+            patchy = noise(1, stretch=(9, 9, 30), detail=1)          # each crease begins and ends by itself
+            round_ = lambda v, gap: M("ABSOLUTE", M("SINE", mul(add(v, drift), math.pi / gap)), 0)
+            facing = lambda at, w: sub(1.0, S(M("ABSOLUTE", M("ADD", frac(add(sub(turn, at), .5)), 0), 0), w * .45, w))
+            behind_, front_ = facing(-.25, .30), facing(.25, .27)
+            aside_ = M("ABSOLUTE", frac(add(turn, .75)), 0)                       # turns from the middle of the back
+            sets = [
+                # Fanning out from the crotch over the hip.
+                (add(z, mul(sub(turn, .25), .30)), .052, mul(front_, mul(S(z, .74, .84), sub(1.0, S(z, .93, 1.0)))), .0050),
+                # Behind the knee, meeting in the middle.
+                (add(knee, mul(aside_, .16)), .040, mul(behind_, near(knee, .13)), .0090),
+                # A few over the kneecap, and round both sides of it.
+                (sub(knee, mul(aside_, .10)), .062, mul(front_, near(sub(knee, .02), .12)), .0036),
+                # Piled up on the boots.
+                (add(hem, mul(sin(add(turn, .1), 1), .012)), .040, mul(S(hem, .020, .045), sub(1.0, S(hem, .09, .22))), .0095)]
+            folds, ridge, valley = 0.0, 0.0, 0.0
+            for v, gap, where, deep in sets:
+                where = mul(where, S(patchy, .40, .60))
+                w = round_(v, gap)
+                folds = add(folds, mul(mul(w, where), deep))
+                ridge = M("MAXIMUM", ridge, mul(S(w, .72, 1.0), where))
+                valley = M("MAXIMUM", valley, mul(sub(1.0, S(w, .02, .42)), where))
+            # Long soft pulls down the thigh and the shin.
+            pull = noise(1, stretch=(15, 15, 2.6), detail=1)
+            folds = add(folds, mul(S(pull, .30, .72), .0070))
         hemroll = mul(S(sub(roll, hem), -.0012, .0012), .0014)
         # Heavy thread puckers the hem into slanted ropes.
         rope = mul(mul(sin(add(turn, mul(hem, 1.2)), 34), S(sub(roll, hem), 0, .004)), .0006)
@@ -973,12 +1021,14 @@ def fabric(m, n):
                 front = sub(1.0, S(M("ABSOLUTE", sub(turn, .25), 0), .03, .17))
                 back = sub(1.0, S(M("ABSOLUTE", add(turn, .25), 0), .03, .17))
                 thigh = mul(M("MAXIMUM", front, mul(back, .7)), S(z, .30, .66))
-                rub = M("MAXIMUM", mul(thigh, .55), mul(mul(front, near(knee, .11)), .50))
-                worn = tuple(c * .62 + d for c, d in zip(base, (.10, .155, .235)))
+                rub = M("MAXIMUM", mul(thigh, .34), mul(mul(front, near(knee, .10)), .36))
+                worn = tuple(c * .9 + d for c, d in zip(base, (.040, .095, .215)))
                 t = n.mix(mul(S(twill, -.6, .6), .16), t, (*worn, 1))
                 t = n.mix(mul(S(slub, .42, .62), .16), t, (*worn, 1))
                 t = n.mix(mul(rub, add(.6, mul(S(broad, .35, .65), .4))), t, (*(c * 1.15 for c in worn), 1))
-                high = M("MAXIMUM", mul(mul(k, S(rolls, .52, .78)), .55), mul(S(sin(add(turn, mul(hem, 1.2)), 34), .2, .9), S(sub(roll, hem), 0, .004)))
+                t = dark(t, mul(valley, .62), tuple(c * .22 for c in base))
+                t = dark(t, mul(sub(1.0, S(pull, .30, .55)), .22), tuple(c * .4 for c in base))
+                high = M("MAXIMUM", mul(ridge, .75), mul(S(sin(add(turn, mul(hem, 1.2)), 34), .2, .9), S(sub(roll, hem), 0, .004)))
                 edges = M("MAXIMUM", M("MAXIMUM", near(sub(hem, .0015), .003), mul(side, .5)), M("MAXIMUM", high, mul(near(add(sd, .0065), .0065), mul(behind, .5))))
                 t = n.mix(mul(edges, .50), t, (*(c * 1.1 for c in worn), 1))
                 t = dark(t, mul(mul(near(sub(sd, .0012), .0016), behind), .7), tuple(c * .25 for c in base))
@@ -1398,13 +1448,14 @@ def ease(v, a, b):
     return t * t * (3 - 2 * t)
 
 
-def skirt(top, rig, n=14):
+def skirt(top, rig, n=24):
     """Hang the sweater below the waist on chains of its own, so a knee can lift it."""
     arms = weights(top, [g.name for g in top.vertex_groups if any(k in g.name for k in ("arm", "hand", "0")) and "spine" not in g.name])
     co = np.array([top.matrix_world @ v.co for v in top.data.vertices])
     trunk = (arms < .3) & (abs(co[:, 0]) < .32)
     low = co[trunk][:, 2].min()
-    belt, middle = low + .20, low + .095
+    rows = [low + .27, low + .195, low + .130, low + .066, low + .004]
+    belt = rows[0]
     ring = co[trunk & (co[:, 2] < belt)]
     cy = (ring[:, 1].min() + ring[:, 1].max()) / 2
     turn = np.arctan2(co[:, 0], co[:, 1] - cy)
@@ -1416,7 +1467,7 @@ def skirt(top, rig, n=14):
         r = np.quantile(away[trunk & (off < .18) & (abs(co[:, 2] - z) < .02)], .7)
         return Vector((math.sin(a) * r, cy + math.cos(a) * r, z))
     for i in range(n):
-        add_chain(rig, f"skirt_{i}", "pelvis", [at(i, belt), at(i, middle), at(i, low + .004)])
+        add_chain(rig, f"skirt_{i}", "pelvis", [at(i, z) for z in rows])
     own = []
     for i, c in enumerate(co):
         t = ease(belt - c[2], -.01, .07) if trunk[i] else 0
@@ -1424,9 +1475,11 @@ def skirt(top, rig, n=14):
             own.append({})
             continue
         a = (turn[i] / (2 * math.pi) % 1) * n
-        k, down = a - int(a), ease(middle - c[2], -.045, .045)
+        k = a - int(a)
+        d1, d2, d3 = (ease(z - c[2], -.032, .032) for z in rows[1:4])
+        # Four bones to a point: the row with least to say there gives way.
         own.append({f"skirt_{int(a + side) % n}_{j}": t * x * y
-                    for side, x in ((0, 1 - k), (1, k)) for j, y in ((1, 1 - down), (2, down))})
+                    for side, x in ((0, 1 - k), (1, k)) for j, y in ((1, 1 - d1), (2, d1 * (1 - d2)), (3, d2 * (1 - d3)), (4, d3)) if y > .003})
     reweigh(top, own)
 
 
@@ -1545,7 +1598,7 @@ def third():
     gloves = wear(body, "x_gloves01/clothes/toigo_gloves_short/toigo_gloves_short.mhclo")
     top = sweater(body, rig, collar=STAND, sleeve=.060, hem=.115, fit=(.011, .027))
     TargetService.bake_targets(body)
-    shape_trousers(trousers, rig, fit=.004, flare=.012)
+    shape_trousers(trousers, rig, fit=.004, flare=.001)
     head = blank_head(body, rig, porcelain)
 
     collider = body
@@ -1557,17 +1610,18 @@ def third():
     drape(trousers, [collider, boots], lambda c: 1 if c.z > .98 else 0, slack=.02, gap=.003, frames=26)
     drape(top, [collider, trousers], sweater_pin(top, rig), slack=.06)
     drape_fix(body, top, trousers, rig, smooth_legs=3)
+    tuck(trousers, top)
 
     subdivide(boots)
-    set_material(top, cloth_mat("third_sweater", "#46409c", .92, fabric=KNIT, cables=1))
-    set_material(trousers, cloth_mat("third_trousers", "#2c4a78", .82, fabric=DENIM))
-    set_material(boots, cloth_mat("third_boots", "#2b2624", .48, .7, fabric=LEATHER))
+    set_material(top, cloth_mat("third_sweater", "#333f94", .92, fabric=KNIT, cables=1))
+    set_material(trousers, cloth_mat("third_trousers", "#143c7a", .86, fabric=DENIM))
+    set_material(boots, cloth_mat("third_boots", "#2a3050", .48, .7, fabric=LEATHER))
     for o in (top, trousers):
         turn_in(o)
     sweater_coords(top, rig), leg_coords(trousers, rig), boot_coords(boots, rig)
     skirt(top, rig)
-    clothes = join([top, trousers, boots, roll_collar(top, body, rig, bpy.data.materials["third_sweater"])] + boot_parts(boots, rig, cloth_mat("sole", "#17171a", .8, .8), cloth_mat("welt", "#54483a", .75, .8),
-                                                       cloth_mat("lace", "#b9b2a2", .9, .5), material("eyelet", "#5b5e62", .35, 1.0), rungs=3), "clothes")
+    clothes = join([top, trousers, boots, roll_collar(top, body, rig, bpy.data.materials["third_sweater"], height=.078, flare=.013)] + boot_parts(boots, rig, cloth_mat("sole", "#17171a", .8, .8), cloth_mat("welt", "#3c4054", .75, .8),
+                                                       cloth_mat("lace", "#a4a8b8", .9, .5), material("eyelet", "#5b5e62", .35, 1.0), rungs=3), "clothes")
     weather_bake(clothes, 4096, noise_scale=9, detail=fabric, orm_size=2048)
 
     # Gloves are a separate node: the second gives them to the third later in the story.
@@ -1798,6 +1852,7 @@ def second():
     drape(shorts, [body], lambda c: 1 if c.z > .98 else 0, slack=.03, gap=.004, frames=26)
     drape(top, [body, shorts], sweater_pin(top, rig), slack=.065)
     drape_fix(body, top, shorts, rig, smooth_legs=3)
+    tuck(shorts, top)
     subdivide(boots)
     set_material(top, cloth_mat("second_sweater", "#85888c", .92, fabric=KNIT))
     top.data.materials[0]["decal"] = "art/textures/second_lettering.png|0|1.37|0.25"

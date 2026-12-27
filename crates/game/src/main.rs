@@ -28,6 +28,8 @@ mod store;
 mod story;
 mod training;
 mod walk;
+#[cfg(test)]
+mod wear;
 
 use bevy::prelude::*;
 use dreamland_engine::EnginePlugin;

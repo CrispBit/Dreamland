@@ -3,6 +3,7 @@
 //!
 //! Model space: right, up, and backward from the feet, in metres, as in the model files.
 
+use crate::clip::{self, Playing};
 use crate::pose::Pose;
 use glam::{EulerRot, Mat3, Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -199,13 +200,27 @@ impl Posed {
 }
 
 /// What the whole body is doing on top of its pose.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Extra {
     pub spin: Vec3,
     pub rotor: f32,
     pub phase: f32,
     /// How the ground climbs to the right and forward.
     pub slope: Vec2,
+    /// An animation that takes the place of the pose, as far as its weight goes.
+    pub clip: Playing,
+}
+
+impl Default for Extra {
+    fn default() -> Self {
+        Self {
+            spin: Vec3::ZERO,
+            rotor: 0.0,
+            phase: 0.0,
+            slope: Vec2::ZERO,
+            clip: Playing::NONE,
+        }
+    }
 }
 
 /// (right, up, forward) to model axes, and back.
@@ -247,17 +262,34 @@ pub fn solve(bones: &[Rest], hips: Vec3, p: &Pose, x: &Extra, out: &mut [Posed])
         let c = Vec3::new(0.0, hips.y, 0.0);
         c + lean * (model(t) - c) + if p.lean.x.abs() > 1.0 { model(p.hips) } else { Vec3::ZERO }
     };
+    // A foot in an animation is turned as it is there, whatever its leg does. On the floor it turns on its ball.
+    let mut feet = p.feet.map(place);
+    let mut turned = [0.0; 2];
+    let free = feet.map(|f| ((f.y - 0.16) / 0.24).clamp(0.0, 1.0));
+    if x.clip.weight > 0.0 {
+        for s in 0..2 {
+            let ahead = x.clip.turns[clip::FEET + s] * Vec3::NEG_Z;
+            turned[s] = libm::atan2f(-ahead.x, -ahead.z) * x.clip.weight * (1.0 - free[s]);
+            let ball = Vec3::NEG_Z * crate::pose::BALL * libm::cosf(p.toes[s]);
+            feet[s] += lean * (ball - Quat::from_rotation_y(turned[s]) * ball);
+        }
+    }
     // A robot's spikes point wherever it wants.
     let human = bones.iter().any(|b| matches!(b.role, Role::Fore(_)));
     let mut middle = [[Vec3::ZERO; 2]; 2];
     let mut hinges = [[Vec3::X; 2]; 2];
     let mut hands = p.hands.map(place);
+    // Upper arms as posed, without the animation.
+    let mut posed = [Quat::IDENTITY; 2];
     for (i, b) in bones.iter().enumerate() {
         let up = b.parent.map_or(Posed::REST, |q| out[q]);
         let from = b.parent.map_or(Vec3::ZERO, |q| bones[q].pos);
         let pt = up.turn;
         let mut pos = up.pos + pt * (b.pos - from) * up.size;
         let mut size = up.size;
+        let own = clip::index(b.role)
+            .filter(|_| x.clip.weight > 0.0)
+            .map(|c| if c < clip::FEET { pt } else { lean } * x.clip.turns[c]);
         let turn = match b.role {
             Role::Root => {
                 pos = origin - lean * hips;
@@ -316,33 +348,50 @@ pub fn solve(bones: &[Rest], hips: Vec3, p: &Pose, x: &Extra, out: &mut [Posed])
                 // A knee folds round the way from hip to hip: it is in front of a leg that hangs, on top of one held
                 // out ahead, and behind one that is thrown up. Half with the hips and half with where he faces.
                 let side = if s == 0 { -1.0 } else { 1.0 };
-                let line = (place(p.feet[s]) - pos).normalize_or(lean * Vec3::NEG_Y);
-                let across = lean * b.hinge + pt * b.hinge;
+                let line = (feet[s] - pos).normalize_or(lean * Vec3::NEG_Y);
+                let mut across = lean * b.hinge + pt * b.hinge;
+                if let Some(own) = own {
+                    across = across.normalize_or(b.hinge).lerp(own * b.hinge, x.clip.weight);
+                }
                 let across = (across - line * line.dot(across)).normalize_or(lean * b.hinge);
                 let out = across.cross(line) + across * side * 0.2;
                 size *= 1.0 - 0.92 * p.tuck;
-                middle[1][s] = joint(pos, place(p.feet[s]), b.len, b.next, out);
+                middle[1][s] = joint(pos, feet[s], b.len, b.next, out);
                 hinges[1][s] = line.cross(out);
                 lay(b.dir, b.hinge, (middle[1][s] - pos).normalize(), hinges[1][s])
             }
-            Role::Calf(s) => lay(b.dir, b.hinge, (place(p.feet[s]) - pos).normalize_or(pt * b.dir), hinges[1][s]),
+            Role::Calf(s) => lay(b.dir, b.hinge, (feet[s] - pos).normalize_or(pt * b.dir), hinges[1][s]),
             Role::Foot(s) => {
                 size *= p.paws[s];
                 // Flat to the ground unless told otherwise.
                 let flat = lean * tilt(Vec3::new(p.toes[s] - libm::atanf(x.slope.y), 0.0, 0.0));
                 // Off the ground it belongs to the shin, and goes no further than an ankle does.
-                let free = ((place(p.feet[s]).y - 0.16) / 0.24).clamp(0.0, 1.0);
-                if human && free > 0.0 {
+                if human && free[s] > 0.0 {
                     let toe = pt.inverse() * flat * Vec3::NEG_Z;
                     let pitch = libm::atan2f(-toe.y, -toe.z).clamp(-0.45, 0.95);
                     let aside = libm::asinf(toe.x.clamp(-1.0, 1.0)).clamp(-0.25, 0.25);
-                    flat.slerp(pt * tilt(Vec3::new(pitch, aside, 0.0)), free)
+                    flat.slerp(pt * tilt(Vec3::new(pitch, aside, 0.0)), free[s])
                 } else {
                     flat
                 }
             }
             Role::Finger(axis, amount) => pt * Quat::from_axis_angle(axis, amount * p.fist),
             Role::Follow | Role::Shoulder(_) => pt,
+        };
+        // A leg reaches for its foot also in an animation, so that feet stay on the floor. The rest is as animated.
+        let turn = match (own, b.role) {
+            (None, _) | (_, Role::Thigh(_)) => turn,
+            (Some(own), Role::Foot(s)) => {
+                let flat = lean * Quat::from_rotation_y(turned[s]) * lean.inverse() * turn;
+                flat.slerp(own, x.clip.weight * free[s])
+            }
+            (Some(own), Role::Upper(s)) => {
+                posed[s] = turn;
+                turn.slerp(own, x.clip.weight)
+            }
+            // Between two bent elbows is a bent elbow, but only as the upper arm sees it.
+            (Some(own), Role::Fore(s)) => (pt * posed[s].inverse() * turn).slerp(own, x.clip.weight),
+            (Some(own), _) => turn.slerp(own, x.clip.weight),
         };
         out[i] = Posed {
             pos,

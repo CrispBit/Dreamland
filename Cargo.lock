@@ -2944,6 +2944,7 @@ dependencies = [
  "dreamland-engine",
  "dreamland-fight",
  "dreamland-net",
+ "gltf",
  "js-sys",
  "ron",
  "serde",

@@ -200,7 +200,7 @@ fn spawn(mut commands: Commands, cast: Res<Cast>, bodies: Query<(Entity, &Body)>
 }
 
 /// The part a bone plays, from its name in the model.
-fn role(name: &str) -> Role {
+pub(crate) fn role(name: &str) -> Role {
     if name == "Root" {
         return Role::Root;
     }
@@ -210,7 +210,7 @@ fn role(name: &str) -> Role {
 /// The same for a second robot.
 const RUST: Color = Color::linear_rgb(1.9, 0.55, 0.38);
 /// What the dye of the second third's clothes does to the first's.
-const OTHER: Color = Color::linear_rgb(3.4, 0.55, 0.22);
+const OTHER: Color = Color::linear_rgb(3.6, 0.42, 0.20);
 
 const FINGERS: [&str; 5] = ["thumb", "index", "middle", "ring", "pinky"];
 
@@ -316,6 +316,41 @@ fn ready(
         }
         fingers.push((i, axis, amount));
     }
+    // A thumb does not curl like the others: it folds over them.
+    for s in ["_l", "_r"] {
+        let get = |n: &str| names.iter().position(|x| *x == format!("{n}{s}"));
+        let (Some(hand), Some(a), Some(b), Some(one), Some(two)) = (
+            get("hand"),
+            at(&format!("index_01{s}")),
+            at(&format!("pinky_01{s}")),
+            get("thumb_01"),
+            get("thumb_02"),
+        ) else {
+            continue;
+        };
+        let ahead = ((a + b) / 2.0 - plan[hand].pos).normalize_or(Vec3::NEG_Y);
+        let across = (b - a).normalize_or(Vec3::Z);
+        let mut palm = ahead.cross(across).normalize_or(Vec3::NEG_Y);
+        let inward = if s == "_l" { Vec3::X } else { Vec3::NEG_X };
+        if palm.dot(inward + Vec3::NEG_Y) < 0.0 {
+            palm = -palm;
+        }
+        let Some(three) = plan.iter().position(|p| p.parent == Some(two)) else {
+            continue;
+        };
+        let lies = [plan[two].pos - plan[one].pos, plan[three].pos - plan[two].pos].map(|d| d.normalize_or(ahead));
+        let first = Quat::from_rotation_arc(lies[0], (ahead * 0.75 + palm * 0.60 + across * 0.15).normalize());
+        let second = Quat::from_rotation_arc(lies[1], first.inverse() * (across * 0.85 + ahead * 0.35 + palm * 0.25).normalize());
+        for f in &mut fingers {
+            let turn = match f.0 {
+                i if i == one => first,
+                i if i == two => second,
+                i if i == three => Quat::from_axis_angle(second.to_axis_angle().0, 0.35),
+                _ => continue,
+            };
+            (f.1, f.2) = turn.to_axis_angle();
+        }
+    }
     for (i, axis, amount) in fingers {
         plan[i].role = Role::Finger(axis, amount);
     }
@@ -352,6 +387,7 @@ fn animate(cast: Res<Cast>, mut rigs: Query<(&Body, &mut Rig)>) {
             let y = &mut r.body;
             (y.last, y.spin.0, y.yaw.0) = (y.now, y.spin.1, y.yaw.1);
             (y.rotor.0, y.stretch.0) = (y.rotor.1, y.stretch.1);
+            y.clip.0 = y.clip.1;
             continue;
         }
         if a.live {
@@ -429,6 +465,7 @@ pub fn bend(
             rotor: y.rotor.0 + (y.rotor.1 - y.rotor.0) * k,
             phase: y.phase,
             slope: r.slope,
+            clip: y.clip.0.between(&y.clip.1, k),
         };
         solve(&r.plan, r.hips, &p, &extra, &mut r.posed);
 
@@ -447,8 +484,11 @@ pub fn bend(
             let Ok(mut t) = transforms.get_mut(b.entity) else { continue };
             t.rotation = (pr.inverse() * r.posed[i].turn * b.rot).normalize();
             t.scale = b.rest.scale * (r.posed[i].size / ps);
-            if up.is_none() {
-                t.translation = r.posed[i].pos;
+            match up {
+                None => t.translation = r.posed[i].pos,
+                // Cloth stretches, so its joints are not always as far apart as in the model.
+                Some(q) if r.soft.owns(i) && r.soft.owns(q) => t.translation = pr.inverse() * (r.posed[i].pos - r.posed[q].pos) / ps,
+                _ => (),
             }
         }
         if let Ok(mut t) = transforms.get_mut(e) {

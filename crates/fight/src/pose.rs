@@ -234,27 +234,27 @@ pub fn stance(kind: Kind, t: f32) -> Pose {
             // On his toes: the weight goes from foot to foot, and the hands are never quite still.
             hips: v(
                 (t * 2.6).sine() * 0.016,
-                -0.10 + (t * 5.2).cosine() * 0.014,
-                (t * 2.6).cosine() * 0.012,
+                -0.15 + (t * 5.2).cosine() * 0.012,
+                -0.02 + (t * 2.6).cosine() * 0.010,
             ),
             lean: Vec3::ZERO,
             pelvis: Vec3::ZERO,
-            chest: v(0.15 + breath * 0.014, 0.42 + (t * 2.6).sine() * 0.035, 0.0),
-            head: v(-0.07, -0.3 - (t * 2.6).sine() * 0.03, 0.0),
+            chest: v(0.20 + breath * 0.014, 0.52 + (t * 2.6).sine() * 0.035, 0.0),
+            head: v(-0.08, -0.46 - (t * 2.6).sine() * 0.03, 0.0),
             hands: [
                 v(
                     -0.13 + (t * 2.6 - 0.6).sine() * 0.012,
-                    1.37 + (t * 5.2 - 0.9).cosine() * 0.017,
-                    0.42 + (t * 2.6 - 0.9).cosine() * 0.016,
+                    1.29 + (t * 5.2 - 0.9).cosine() * 0.017,
+                    0.45 + (t * 2.6 - 0.9).cosine() * 0.016,
                 ),
                 v(
-                    0.2 + (t * 2.6 - 0.9).sine() * 0.012,
-                    1.29 + (t * 5.2 - 1.3).cosine() * 0.017,
+                    0.16 + (t * 2.6 - 0.9).sine() * 0.012,
+                    1.25 + (t * 5.2 - 1.3).cosine() * 0.017,
                     0.24 + (t * 2.6 - 1.3).cosine() * 0.016,
                 ),
             ],
-            feet: [v(-0.15, 0.08, 0.25), v(0.2, 0.08, -0.27)],
-            toes: [0.0, 0.12],
+            feet: [v(-0.16, 0.08, 0.31), v(0.2, 0.09, -0.32)],
+            toes: [0.0, 0.14],
             fist: 1.0,
             elbows: 0.0,
             body: Vec3::ONE,
@@ -461,6 +461,12 @@ const JUMP_BACK: [Moment; 3] = [
     },
 ];
 
+/// How far ahead of him the foot comes down that stops a dash attack: he still slides that far, and comes up to it.
+pub fn braced(f: &Fighter, grip: f32) -> f32 {
+    let speed = flat(f.vel).dot(f.facing).max(0.0);
+    (speed * speed / (2.0 * f.stats().traction * grip)).min(0.75)
+}
+
 /// A jump or a fall, with the weight thrown the way it drifts.
 fn jumping(f: &Fighter, frame: f32) -> (Pose, f32, Vec3) {
     let mut p = airborne(like(f.kind), f.vel.y);
@@ -496,7 +502,7 @@ fn jumping(f: &Fighter, frame: f32) -> (Pose, f32, Vec3) {
         p.toes = [0.5, 0.7];
         return (p, 0.35, Vec3::ZERO);
     }
-    let turn = frame / 22.0;
+    let turn = frame / crate::clip::FLIP;
     if f.flip != 0 && turn < 1.0 {
         // Quick over the top, slower as it opens out again.
         let k = 1.0 - (1.0 - turn) * (1.0 - turn);
@@ -554,6 +560,49 @@ const GAITS: [Gait; 5] = [
     Gait { speed: 6.0,  long: 3.20, ground: 0.27, front: 0.42, lean: 0.17, drop: 0.08, bob: 0.045, arms: 0.80, elbow: 1.55, drive: 0.75 },
     Gait { speed: 13.5, long: 4.90, ground: 0.19, front: 0.38, lean: 0.33, drop: 0.11, bob: 0.055, arms: 1.05, elbow: 1.60, drive: 1.0 },
 ];
+
+/// The speed his run is animated for, and below which his feet are worked out instead: from the first on, up to the second.
+pub const SPRINT: f32 = 13.5;
+pub const JOG: (f32, f32) = (5.0, 7.0);
+
+/// Fits the feet of the run he is animated in, made for one speed, to how fast he really goes.
+pub fn paced(p: &mut Pose, speed: f32, left: f32) {
+    let (g, made) = (gait(speed), gait(SPRINT));
+    let k = g.long * g.ground / (made.long * made.ground);
+    for i in 0..2 {
+        let u = (left + i as f32 * 0.5).fract();
+        let as_made = made.front - made.long * u;
+        // On the floor it goes back as fast as he goes forward; in the air it only swings shorter.
+        p.feet[i].z = if u < made.ground {
+            p.feet[i].z + (made.front * k - g.long * u) - as_made
+        } else {
+            p.feet[i].z * k
+        };
+    }
+    let slow = 1.0 - smooth(speed - JOG.0, JOG.1 - JOG.0);
+    if slow > 0.0 {
+        let mut q = *p;
+        stepping(&mut q, speed, left);
+        *p = p.lerp(&q, slow);
+    }
+}
+
+/// Puts his feet where they are at this speed, `left` of the way through a stride.
+pub fn stepping(p: &mut Pose, speed: f32, left: f32) {
+    let g = gait(speed);
+    for i in 0..2 {
+        let side = if i == 0 { -1.0 } else { 1.0 };
+        let u = (left + i as f32 * 0.5).fract();
+        let down = u < g.ground;
+        let (up, ahead, pitch) = if down { planted(&g, u) } else { swung(&g, u) };
+        p.feet[i] = v(side * (0.105 - 0.035 * g.drive), up, ahead);
+        p.toes[i] = pitch;
+        if down {
+            // Never higher than the standing leg can hold.
+            p.hips.y = p.hips.y.min(up + (LEG * LEG - ahead * ahead).max(0.1).sqrt() - HIP);
+        }
+    }
+}
 
 fn gait(speed: f32) -> Gait {
     let i = GAITS.iter().rposition(|g| g.speed <= speed).unwrap_or(0).min(GAITS.len() - 2);
@@ -905,61 +954,27 @@ fn dash_attack(f: &Fighter, d: &MoveData, t: f32) -> Goal {
     let frame = f.frame as f32;
     let rest = stance(f.kind, t);
     let (at, grip) = d.plant.unwrap_or((d.hits[0].frames.0, 1.0));
-    // How far he still slides: so far in front the foot is when it lands, and he comes up to it.
-    let speed = flat(f.vel).dot(f.facing).max(0.0);
-    let ahead = (speed * speed / (2.0 * f.stats().traction * grip)).min(0.75);
+    let ahead = braced(f, grip);
     let (mut coil, mut hit, mut up) = (rest, rest, rest);
-    let mut past;
-    if f.kind == Kind::Third {
-        // A fist from the hip, with the whole back behind it, that ends up high.
-        coil.hips = v(0.0, -0.26, -0.06);
-        coil.lean.x = 0.34;
-        coil.chest = v(0.30, 0.95, 0.0);
-        coil.head = v(-0.35, -0.55, 0.0);
-        coil.hands = [v(-0.12, 1.22, 0.44), v(0.34, 1.00, -0.12)];
-        coil.feet = [v(-0.12, 0.30, 0.30), v(0.15, 0.14, -0.50)];
-        coil.toes = [-0.2, 0.9];
-        hit.hips = v(0.0, -0.30, 0.16);
-        hit.lean.x = 0.30;
-        hit.chest = v(0.28, -0.85, 0.10);
-        hit.head = v(-0.35, 0.45, 0.0);
-        hit.hands = [v(-0.26, 1.16, 0.00), v(0.02, 1.26, 0.86)];
-        hit.feet = [v(-0.12, 0.08, 0.18 + ahead), v(0.17, 0.10, -0.52)];
-        hit.toes = [0.0, 1.0];
-        hit.fists = [1.0, 1.25];
-        past = hit;
-        past.hips = v(0.0, -0.20, 0.16);
-        past.lean.x = 0.16;
-        past.chest = v(0.12, -1.10, 0.05);
-        past.hands = [v(-0.26, 1.14, 0.02), v(-0.16, 1.62, 0.62)];
-        past.feet[1] = v(0.17, 0.10, -0.46);
-        past.fists = [1.0; 2];
-        up.hips = v(0.0, -0.15, 0.04);
-        up.chest = v(0.22, -0.25, 0.0);
-        up.hands[1] = v(0.18, 1.30, 0.34);
-        up.feet = [v(-0.13, 0.08, 0.22), v(0.20, 0.24, -0.30)];
-        up.toes = [0.0, 0.5];
-    } else {
-        // Stamps one foot down and swings the other up under them, the shell thrown back against it.
-        coil.hips = v(0.0, -0.20, 0.0);
-        coil.lean.x = 0.36;
-        coil.feet = [v(-0.24, 0.34, 0.34), v(0.26, 0.36, -0.52)];
-        coil.toes = [-0.2, 0.8];
-        hit.hips = v(0.0, -0.14, 0.02);
-        hit.lean.x = -0.16;
-        hit.feet = [v(-0.22, 0.13, 0.02 + ahead), v(0.05, 0.50, 0.72)];
-        hit.toes = [0.0, -0.3];
-        hit.paws = [1.0, 1.2];
-        past = hit;
-        past.hips.y = -0.04;
-        past.lean.x = -0.36;
-        past.feet[1] = v(0.06, 0.98, 0.60);
-        past.paws = [1.0; 2];
-        // And down again with a stamp.
-        up.hips.y = -0.17;
-        up.lean.x = 0.10;
-        up.feet = [v(-0.28, 0.13, -0.06), v(0.28, 0.15, 0.24)];
-    }
+    // Stamps one foot down and swings the other up under them, the shell thrown back against it.
+    coil.hips = v(0.0, -0.20, 0.0);
+    coil.lean.x = 0.36;
+    coil.feet = [v(-0.24, 0.34, 0.34), v(0.26, 0.36, -0.52)];
+    coil.toes = [-0.2, 0.8];
+    hit.hips = v(0.0, -0.14, 0.02);
+    hit.lean.x = -0.16;
+    hit.feet = [v(-0.22, 0.13, 0.02 + ahead), v(0.05, 0.50, 0.72)];
+    hit.toes = [0.0, -0.3];
+    hit.paws = [1.0, 1.2];
+    let mut past = hit;
+    past.hips.y = -0.04;
+    past.lean.x = -0.36;
+    past.feet[1] = v(0.06, 0.98, 0.60);
+    past.paws = [1.0; 2];
+    // And down again with a stamp.
+    up.hips.y = -0.17;
+    up.lean.x = 0.10;
+    up.feet = [v(-0.28, 0.13, -0.06), v(0.28, 0.15, 0.24)];
     let (at, gone) = (at as f32, d.hits.iter().map(|h| h.frames.1).max().unwrap_or(16) as f32);
     let end = d.iasa as f32;
     let (pose, rate) = if frame < at - 1.0 {
@@ -979,10 +994,6 @@ fn dash_attack(f: &Fighter, d: &MoveData, t: f32) -> Goal {
         };
         (a.lerp(b, k), 0.5)
     };
-    let mut pose = pose;
-    if f.kind == Kind::Third {
-        stand(&mut pose);
-    }
     Goal {
         pose,
         rate,
@@ -991,55 +1002,16 @@ fn dash_attack(f: &Fighter, d: &MoveData, t: f32) -> Goal {
 }
 
 /// Down onto his hands, the legs thrown open over them and once round like a rotor, and on over onto his feet.
-/// It turns about his hips, so upside down a hand held high is on the floor.
+/// How the third is turned over onto his hands and once round on them. What he does there is a clip.
 fn handstand(f: &Fighter, d: &MoveData, t: f32) -> Goal {
-    let (frame, rest) = (f.frame as f32, stance(f.kind, t));
+    let frame = f.frame as f32;
     let (at, gone) = (d.hits[0].frames.0 as f32, d.hits[d.hits.len() - 1].frames.1 as f32);
-    let end = d.iasa as f32;
-    let mut tuck = rest;
-    // The arms give as they take his weight, then push.
-    tuck.hips = v(0.0, -0.14, 0.0);
-    tuck.chest = v(0.30, 0.0, 0.0);
-    tuck.head = v(-0.30, 0.0, 0.0);
-    tuck.hands = [v(-0.22, 1.95, 0.10), v(0.22, 1.95, 0.10)];
-    tuck.feet = [v(-0.11, 0.52, 0.26), v(0.12, 0.44, 0.10)];
-    tuck.toes = [0.6; 2];
-    tuck.fist = 0.0;
-    let mut open = tuck;
-    open.hips = v(0.0, 0.03, 0.0);
-    open.chest = v(-0.06, 0.0, 0.0);
-    open.head = v(-0.45, 0.0, 0.0);
-    open.hands = [v(-0.24, 1.97, 0.02), v(0.24, 1.97, 0.02)];
-    open.feet = [v(-0.08, 0.32, 0.64), v(0.08, 0.32, -0.64)];
-    open.toes = [0.9; 2];
-    // Coming over, knees in, and then a foot reaches for the floor.
-    let mut over = rest;
-    over.hips = v(0.0, -0.05, 0.0);
-    over.chest = v(0.34, 0.1, 0.0);
-    over.hands = [v(-0.30, 1.40, 0.36), v(0.34, 1.30, 0.32)];
-    over.feet = [v(-0.12, 0.34, 0.24), v(0.16, 0.30, -0.02)];
-    over.toes = [0.4; 2];
-    let mut low = rest;
-    low.hips.y = -0.20;
-    low.chest.x = 0.30;
-    let (pose, rate) = if frame < at - 1.0 {
-        (tuck, 0.55)
-    } else if frame <= gone + 1.0 {
-        (open, 0.75)
-    } else {
-        let k = (frame - gone - 1.0) / (end - gone - 1.0);
-        match k {
-            ..0.5 => (over, 0.5),
-            ..0.8 => (low, 0.5),
-            _ => (rest, 0.4),
-        }
-    };
-    let down = smooth(frame, at - 0.5) + smooth(frame - gone, (end - gone) * 0.7);
+    let down = smooth(frame, at - 0.5) + smooth(frame - gone, (d.iasa as f32 - gone) * 0.7);
     // Half round when it hits again, so both times a foot is right in front of him and one right behind.
     let round = smooth(frame - at + 1.0, 2.0 * (d.hits[d.hits.len() - 1].frames.0 as f32 - at + 1.0));
     Goal {
-        pose,
-        rate,
+        pose: stance(f.kind, t),
+        rate: 0.5,
         spin: v(down * PI, round * TAU, 0.0),
     }
 }

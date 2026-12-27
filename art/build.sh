@@ -2,7 +2,9 @@
 # Rebuild every model and preview. Needs Blender 5.1+, curl and unzip.
 # room, machine, props, tiles and outside are pieces for levels: they go to .cache/pieces, and
 # tools/level/make.sh makes the level library from them.
-# Usage: art/build.sh [robot|flyer|ball|remote|room|machine|props|tiles|ground|outside|stage|stage_platform|third|second ...]   (default: all)
+# moves gets the templates the third's animations started from (see art/moves.py). It builds nothing: they may have
+# been changed by hand since.
+# Usage: art/build.sh [moves|robot|flyer|ball|remote|room|machine|props|tiles|ground|outside|stage|stage_platform|third|second ...]   (default: all)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cache="$PWD/.cache"
@@ -19,6 +21,17 @@ fetch() {
   curl -sfL --retry 3 -o "$ASSETS/$1.zip" "https://files.makehumancommunity.org/asset_packs/$1/$1_cc0.zip"
   unzip -qo "$ASSETS/$1.zip" -d "$ASSETS/tmp_$1" && mv "$ASSETS/tmp_$1" "$ASSETS/x_$1" && rm "$ASSETS/$1.zip"
 }
+
+templates() {
+  local one=universal_animation_librarystandard two=universal_animation_library_2standard
+  mkdir -p "$ASSETS/moves"
+  for n in one two; do
+    [ -f "$ASSETS/moves/$n.glb" ] && continue
+    curl -sfL --retry 3 -o "$ASSETS/$n.zip" "https://opengameart.org/sites/default/files/${!n}.zip"
+    unzip -qp "$ASSETS/$n.zip" '*Godot*Standard.glb' >"$ASSETS/moves/$n.glb" && rm "$ASSETS/$n.zip"
+  done
+}
+if [ "$*" = moves ]; then templates; exit; fi
 
 threads=$(( ($(nproc) + 2) / 3 ))
 run() { # name, script, args...

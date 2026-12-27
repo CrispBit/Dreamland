@@ -1,6 +1,7 @@
 //! A fighter's body from frame to frame: the pose it is moving through and where its bones are.
 
 use crate::ball;
+use crate::clip::Playing;
 use crate::data::{Hit, Spot, skeleton};
 use crate::fighter::flat;
 use crate::num::Trig;
@@ -60,8 +61,13 @@ pub struct Body {
     time: u32,
     /// How much higher the fighter has just been put than its limbs are.
     fall: f32,
+    /// The animation he is in, on the last frame and on this one.
+    pub clip: (Playing, Playing),
     bones: [[Posed; BONES]; 2],
 }
+
+/// Sliding faster than this without doing anything, he puts no foot down.
+const RIDE: f32 = 0.06;
 
 impl Body {
     pub fn new(kind: Kind, facing: Vec2) -> Self {
@@ -83,6 +89,7 @@ impl Body {
             curled: false,
             time: 0,
             fall: 0.0,
+            clip: (Playing::NONE, Playing::NONE),
             bones: [[Posed::REST; BONES]; 2],
         };
         b.solve(kind);
@@ -98,6 +105,7 @@ impl Body {
             rotor: self.rotor.1,
             phase: self.phase,
             slope: Vec2::ZERO,
+            clip: self.clip.1,
         };
         solve(bones, hips, &self.now, &x, &mut self.bones[1]);
     }
@@ -112,6 +120,7 @@ impl Body {
         self.time += 1;
         let t = self.time as f32 / 60.0;
         self.last = self.now;
+        self.clip.0 = self.clip.1;
         let fall = std::mem::take(&mut self.fall);
         if fall > 0.0 {
             let p = &mut self.free;
@@ -155,8 +164,12 @@ impl Body {
             // reels, and rattles less and less until it is let go.
             let reeling = matches!(f.action, Action::Hurt { .. } | Action::ShieldStun { .. });
             if reeling || matches!(f.action, Action::Attack { .. }) {
-                let g = pose::goal(f, manner, self.phase, t);
-                self.free = self.free.lerp(&g.pose, if reeling { 0.7 } else { 0.55 });
+                let mut g = pose::goal(f, manner, self.phase, t);
+                let mut rate = if reeling { 0.7 } else { 0.55 };
+                if let Some((pose, k)) = self.clip.1.tick(f, manner, self.phase) {
+                    (g.pose, rate) = (pose, k);
+                }
+                self.free = self.free.lerp(&g.pose, rate);
                 self.stand(f, &g.pose);
             }
         } else {
@@ -192,6 +205,10 @@ impl Body {
                 g.spin.x = ball::unwind(self.spin.1).x;
             }
         }
+        let clip = self.clip.1.tick(f, manner, self.phase);
+        if let Some((pose, _)) = clip {
+            g.pose = pose;
+        }
         let moving = moving && !self.curled;
         self.moving = if moving { self.moving + 1 } else { 0 };
         if moving {
@@ -201,10 +218,15 @@ impl Body {
             let turn = self.yaw.1 - self.yaw.0;
             self.bank += ((-turn * speed * 14.0).clamp(-0.28, 0.28) - self.bank) * 0.2;
             g.pose.lean.z = self.bank;
+            if let Some((_, k)) = clip {
+                g.rate = g.rate.max(k);
+            }
         } else {
             self.bank *= 0.8;
         }
-        if moving || g.rate >= 0.8 || g.spin != Vec3::ZERO {
+        if let Some((_, k)) = clip.filter(|_| !moving) {
+            self.free.snap(&mut self.flow, &g.pose, k);
+        } else if moving || g.rate >= 0.8 || g.spin != Vec3::ZERO {
             self.free.snap(&mut self.flow, &g.pose, g.rate);
         } else {
             if f.grounded && f.kind != Kind::Third {
@@ -276,6 +298,8 @@ impl Body {
             v * (v.length() / (2.0 * f.stats().traction)).min(9.0)
         }
         .clamp_length_max(0.8);
+        // Sliding fast, as out of a wavedash, he rides it: his feet go with him.
+        let steady = steady && (v.length() < RIDE || matches!(f.action, Action::Attack { .. }));
         let still = f.hitlag > 0;
         // A foot that strikes is no foot to stand on, however low it goes.
         let strikes = |leg: [Bone; 2]| {

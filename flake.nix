@@ -23,7 +23,7 @@
 
       source = lib.fileset.toSource {
         root = ./.;
-        fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./.cargo ./rustfmt.toml ./crates ./web/agree.sh ./assets/levels ./assets/fonts ./assets/music ];
+        fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./.cargo ./rustfmt.toml ./crates ./web/agree.sh ./assets/levels ./assets/models/third.glb ./assets/fonts ./assets/music ];
       };
 
       crate = args: rust.buildRustPackage ({

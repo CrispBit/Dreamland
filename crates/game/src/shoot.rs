@@ -352,10 +352,10 @@ const EACH: u32 = 40;
 const STEPS: u32 = 160;
 /// Name, action, metres a second, ticks between pictures.
 const GAITS: [(&str, Action, f32, u32); 7] = [
-    ("a-walk", Action::Run, 1.5, 7),
-    ("b-jog", Action::Run, 3.2, 5),
+    ("a-walk", Action::Walk, 1.5, 7),
+    ("b-fastwalk", Action::Walk, 3.9, 3),
     ("c-story", Action::Run, 5.6, 4),
-    ("d-fastwalk", Action::Run, 6.84, 3),
+    ("d-jog", Action::Run, 6.84, 3),
     ("e-run", Action::Run, 11.1, 3),
     ("f-dash", Action::Dash, 10.4, 2),
     ("g-skid", Action::Skid, 5.0, 2),
@@ -854,6 +854,7 @@ fn run(
                 next.set(Screen::Fight);
             }
             hud.iter_mut().for_each(|mut v| *v = Visibility::Hidden);
+            eye.hold = true;
             eye.look(Vec3::new(0.0, 1.15, 3.6), Vec3::new(0.0, 0.98, 0.0));
             let n = frame.saturating_sub(WARMUP);
             if frame >= WARMUP
