@@ -1,5 +1,5 @@
 [toolchain]
 channel = "1.97.1"
 components = ["rustfmt", "clippy", "rust-src", "rust-analyzer"]
-# For the page that plays in a browser.
-targets = ["wasm32-unknown-unknown"]
+# For the page that plays in a browser, and the download for Windows.
+targets = ["wasm32-unknown-unknown", "x86_64-pc-windows-gnu"]

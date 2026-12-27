@@ -112,6 +112,12 @@
         web = pkgs.mkShell {
           nativeBuildInputs = [ toolchain pkgs.pkg-config pkgs.clang pkgs.mold pkgs.wasm-bindgen-cli_0_2_130 pkgs.binaryen pkgs.nodejs (pkgs.python3.withPackages (p: [ p.pillow ])) ];
         };
+        # For the downloads: ./dev nix develop .#release -c tools/release.sh
+        # Zig links for any older Linux, and for Windows, from here. pkg-config finds only what Linux itself has to have.
+        release = pkgs.mkShellNoCC {
+          nativeBuildInputs = with pkgs; [ toolchain pkg-config clang mold cargo-zigbuild zig pkgsCross.mingwW64.buildPackages.binutils zip ];
+          buildInputs = with pkgs; [ alsa-lib udev wayland ];
+        };
         # For remaking the sound effects: ./dev nix develop .#sound -c python art/sound/make.py
         sound = pkgs.mkShell {
           packages = [ (pkgs.python3.withPackages (p: [ p.numpy ])) pkgs.ffmpeg-headless ];

@@ -1,3 +1,5 @@
+// No black window with text behind the game on Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod arena;
 mod binds;
 mod boxes;
