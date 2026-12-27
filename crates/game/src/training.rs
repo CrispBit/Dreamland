@@ -2,7 +2,7 @@
 
 use crate::binds::{Act, Binds, Press, key_name};
 use crate::camera::Eye;
-use crate::controls::{Controls, Held, Past, steers};
+use crate::controls::{Controls, Held, Past};
 use crate::hud::Art;
 use crate::lessons::{self, Course, Lesson, Look, Symbol, Way, Went, symbols};
 use crate::menu::pressed;
@@ -55,8 +55,6 @@ pub struct Training {
     /// Ticks until everybody is back, after somebody was sent off.
     back: u32,
     stick: Vec2,
-    /// Where the mouse points, or would while it is being shown.
-    aim: Option<Vec2>,
     acts: Held,
     by_pad: bool,
 }
@@ -68,9 +66,9 @@ const AFRESH: usize = 1;
 const FIRST: usize = 2;
 
 impl Training {
-    pub fn new(alone: bool) -> Self {
+    pub fn new() -> Self {
         let done: BTreeSet<String> = crate::store::read(FILE).and_then(|t| ron::from_str(&t).ok()).unwrap_or_default();
-        let mut all = lessons::all(alone);
+        let mut all = lessons::all();
         let at = all.iter().position(|l| !done.contains(l.name)).unwrap_or(0);
         all.push(lessons::practice());
         Self {
@@ -85,7 +83,6 @@ impl Training {
             turn: 0,
             back: 0,
             stick: Vec2::ZERO,
-            aim: None,
             acts: Held::default(),
             by_pad: false,
         }
@@ -153,8 +150,8 @@ impl Training {
     }
 
     /// For pictures.
-    pub fn pose(at: usize, step: usize, demo: bool, alone: bool) -> (Self, Match) {
-        let mut t = Self::new(alone);
+    pub fn pose(at: usize, step: usize, demo: bool) -> (Self, Match) {
+        let mut t = Self::new();
         t.done = t.all[..at].iter().map(|l| l.name.to_string()).collect();
         let mut m = t.start(at);
         t.course.at = step;
@@ -180,7 +177,7 @@ fn drive(mut t: ResMut<Training>, mut m: ResMut<Match>, eye: Res<Eye>, c: Res<Co
     let t = &mut *t;
     let l = &t.all[t.at];
     m.lead = None;
-    (t.stick, t.acts, t.aim) = (c.screen, c.acts, c.aim);
+    (t.stick, t.acts) = (c.screen, c.acts);
     if let Some(d) = &t.demo {
         let look = Look {
             w: &m.fight,
@@ -191,9 +188,7 @@ fn drive(mut t: ResMut<Training>, mut m: ResMut<Match>, eye: Res<Eye>, c: Res<Co
         } else {
             l.show(&d.course, &look)
         };
-        t.aim = l.aim(&d.course, &look);
-        let steer = steers(&m.fight.fighters[0]);
-        let (input, stick) = t.acts.input(eye.forward, &mut t.past, t.aim, steer);
+        let (input, stick) = t.acts.input(eye.forward, &mut t.past);
         t.stick = stick;
         m.lead = Some(input);
     }
@@ -369,9 +364,6 @@ struct Cap(Option<Act>, bool);
 struct Mark(Option<Act>);
 #[derive(Component)]
 struct Dot;
-/// Where the mouse points, on the rim.
-#[derive(Component)]
-struct Mouse;
 #[derive(Component)]
 struct Angle;
 
@@ -486,11 +478,8 @@ fn draw(
             buttons(p, pen, &binds, need, right - 520.0, 28.0)
         } else {
             board_keys(p, pen, &binds, need, right - 512.0, 36.0);
-            if !binds.alone {
-                board_mouse(p, pen, &binds, need, right - DIAL - 112.0, 206.0);
-            }
         }
-        dial(p, pen, step.and_then(|s| s.aim), right - DIAL, 202.0);
+        dial(p, pen, right - DIAL, 202.0);
     });
 }
 
@@ -597,9 +586,6 @@ fn step_row(
             for x in symbols(s.keys) {
                 symbol(p, pen, binds, pad, x, to, stage);
             }
-            if let Some(deg) = s.aim {
-                p.spawn(pen.text(format!("{deg}\u{b0}"), 18.0, if stage == Stage::Now { GOLD } else { SOFT }));
-            }
         });
     });
 }
@@ -676,59 +662,9 @@ fn symbol(p: &mut ChildSpawnerCommands, pen: Pen, binds: &Binds, pad: bool, x: S
                     }
                     Way::To => drop(p.spawn(pen.text(arrow(to), 21.0, white))),
                     Way::Away => drop(p.spawn(pen.text(arrow(opposite(to)), 21.0, white))),
-                    Way::Up => drop(p.spawn(pen.text(arrow(Act::Up), 21.0, white))),
-                    Way::Down => drop(p.spawn(pen.text(arrow(Act::Down), 21.0, white))),
                 }
                 if held {
                     bar(p);
-                }
-            });
-        }
-        Symbol::Point(way) => {
-            let mut e = p.spawn((
-                cap(16.0, 9.0),
-                BackgroundColor(SHELL.mix(&DARK, dim)),
-                BorderColor::all(white.with_alpha(0.55)),
-            ));
-            e.with_children(|p| {
-                // A little mouse, and where to.
-                p.spawn((
-                    Node {
-                        width: px(15.0 * pen.k),
-                        height: px(22.0 * pen.k),
-                        margin: UiRect::right(px(7.0 * pen.k)),
-                        border: UiRect::all(px(1.5 * pen.k)),
-                        border_radius: BorderRadius::all(px(7.5 * pen.k)),
-                        justify_content: JustifyContent::Center,
-                        ..default()
-                    },
-                    BorderColor::all(white),
-                ))
-                .with_child((
-                    Node {
-                        width: px(2.0 * pen.k),
-                        height: px(6.0 * pen.k),
-                        margin: UiRect::top(px(3.0 * pen.k)),
-                        ..default()
-                    },
-                    BackgroundColor(white),
-                ));
-                match way {
-                    // The ring on the dial.
-                    Way::Any => drop(p.spawn((
-                        Node {
-                            width: px(17.0 * pen.k),
-                            height: px(17.0 * pen.k),
-                            border: UiRect::all(px(2.5 * pen.k)),
-                            border_radius: BorderRadius::all(px(9.0 * pen.k)),
-                            ..default()
-                        },
-                        BorderColor::all(GOLD.mix(&DARK, dim)),
-                    ))),
-                    Way::To => drop(p.spawn(pen.text(binds.mark(to, true), 21.0, white))),
-                    Way::Away => drop(p.spawn(pen.text(binds.mark(opposite(to), true), 21.0, white))),
-                    Way::Up => drop(p.spawn(pen.text(binds.mark(Act::Up, true), 21.0, white))),
-                    Way::Down => drop(p.spawn(pen.text(binds.mark(Act::Down, true), 21.0, white))),
                 }
             });
         }
@@ -836,33 +772,6 @@ fn board_keys(p: &mut ChildSpawnerCommands, pen: Pen, b: &Binds, need: Held, lef
     }
 }
 
-/// The mouse, small, like the keyboard.
-fn board_mouse(p: &mut ChildSpawnerCommands, pen: Pen, b: &Binds, need: Held, x: f32, y: f32) {
-    use MouseButton as M;
-    for (m, at) in [
-        (M::Forward, (x - 8.0, y + 40.0, 18.0, 24.0, 5.0)),
-        (M::Back, (x - 8.0, y + 67.0, 18.0, 24.0, 5.0)),
-        (M::Left, (x, y, 37.0, 50.0, 17.0)),
-        (M::Right, (x + 39.0, y, 37.0, 50.0, 17.0)),
-        (M::Middle, (x + 31.0, y + 10.0, 14.0, 28.0, 7.0)),
-    ] {
-        if m == M::Left {
-            p.spawn((
-                pen.block(x, y, 76.0, 122.0, 34.0),
-                BackgroundColor(SHELL.with_alpha(0.95)),
-                BorderColor::all(EDGE),
-            ));
-        }
-        let act = b.of(Press::Mouse(m));
-        p.spawn((
-            Cap(act, act.is_some_and(|a| need.has(a))),
-            pen.block(at.0, at.1, at.2, at.3, at.4),
-            BackgroundColor(DARK),
-            BorderColor::all(EDGE),
-        ));
-    }
-}
-
 /// The controller's buttons, by what they do.
 fn buttons(p: &mut ChildSpawnerCommands, pen: Pen, b: &Binds, need: Held, left: f32, top: f32) {
     let mut node = pen.at(left, top, 520.0, 150.0);
@@ -890,7 +799,7 @@ fn buttons(p: &mut ChildSpawnerCommands, pen: Pen, b: &Binds, need: Held, left: 
 }
 
 /// Where the stick is, and where it should be.
-fn dial(p: &mut ChildSpawnerCommands, pen: Pen, aim: Option<f32>, x: f32, y: f32) {
+fn dial(p: &mut ChildSpawnerCommands, pen: Pen, x: f32, y: f32) {
     let ring = |r: f32, fill: Color, edge: Color| {
         let at = (DIAL - r) / 2.0;
         (pen.block(x + at, y + at, r, r, r), BackgroundColor(fill), BorderColor::all(edge))
@@ -902,20 +811,6 @@ fn dial(p: &mut ChildSpawnerCommands, pen: Pen, aim: Option<f32>, x: f32, y: f32
         let c = (Vec2::new(v.x, -v.y) + 1.0) * DIAL / 2.0 - size / 2.0;
         pen.block(x + c.x, y + c.y, size, size, size)
     };
-    if let Some(deg) = aim {
-        p.spawn((
-            spot(Vec2::from_angle(deg.to_radians()), 26.0),
-            BorderColor::all(GOLD),
-            BackgroundColor(GOLD.with_alpha(0.22)),
-        ));
-    }
-    p.spawn((
-        Mouse,
-        Visibility::Hidden,
-        spot(Vec2::ZERO, 14.0),
-        BackgroundColor(Act::Special.color()),
-        BorderColor::all(Color::WHITE),
-    ));
     p.spawn((Dot, spot(Vec2::ZERO, 18.0), BackgroundColor(PALE), BorderColor::all(Color::WHITE)));
     let mut node = pen.at(x - 30.0, y + DIAL + 6.0, DIAL + 60.0, 24.0);
     node.justify_content = JustifyContent::Center;
@@ -931,7 +826,6 @@ fn light(
     mut caps: Query<(&Cap, &mut BackgroundColor, &mut BorderColor)>,
     mut marks: Query<(&Mark, &mut BackgroundColor, &mut BorderColor), Without<Cap>>,
     mut dot: Query<&mut UiTransform, With<Dot>>,
-    mut mouse: Query<(&mut UiTransform, &mut Visibility), (With<Mouse>, Without<Dot>)>,
     mut angle: Query<&mut Text, With<Angle>>,
 ) {
     let pulse = (time.elapsed_secs() * 5.0).sin() * 0.5 + 0.5;
@@ -960,15 +854,6 @@ fn light(
     for mut d in &mut dot {
         let to = Vec2::new(t.stick.x, -t.stick.y) * DIAL / 2.0 * k;
         d.translation = Val2::px(to.x, to.y);
-    }
-    for (mut at, mut seen) in &mut mouse {
-        let to = t.aim.unwrap_or_default() * Vec2::new(1.0, -1.0) * DIAL / 2.0 * k;
-        at.translation = Val2::px(to.x, to.y);
-        seen.set_if_neq(if t.aim.is_some() {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
     }
     let far = t.stick.length();
     let say = if far < 0.05 {

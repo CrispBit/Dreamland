@@ -42,20 +42,16 @@ pub struct Step {
     pub name: &'static str,
     /// What to press, in symbols. See [`symbols`].
     pub keys: &'static str,
-    /// The stick should point here, in degrees from the right.
-    pub aim: Option<f32>,
     done: fn(&Look, &mut Memo) -> bool,
     show: fn(&Look, &Memo) -> Held,
 }
 
 /// One thing in a row of symbols. As text: an [`Act`] by its name, `any`, `to` and `away` for the stick,
-/// `atmark`, `atfoe`, `ataway`, `atup` and `atdown` for where the mouse should be, `+` for together, `>` for after that, a word in capitals for the moment, and `x3`. `_` means hold it.
+/// `+` for together, `>` for after that, a word in capitals for the moment, and `x3`. `_` means hold it.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Symbol {
     Press(Act, bool),
     Stick(Way, bool),
-    /// The mouse, pointed: at the mark, if it is any way.
-    Point(Way),
     And,
     Then,
     When(&'static str),
@@ -67,8 +63,6 @@ pub enum Way {
     /// Toward the opponent.
     To,
     Away,
-    Up,
-    Down,
 }
 
 pub fn symbols(text: &'static str) -> impl Iterator<Item = Symbol> {
@@ -80,11 +74,6 @@ pub fn symbols(text: &'static str) -> impl Iterator<Item = Symbol> {
             "any" => Symbol::Stick(Way::Any, held),
             "to" => Symbol::Stick(Way::To, held),
             "away" => Symbol::Stick(Way::Away, held),
-            "atmark" => Symbol::Point(Way::Any),
-            "ataway" => Symbol::Point(Way::Away),
-            "atfoe" => Symbol::Point(Way::To),
-            "atup" => Symbol::Point(Way::Up),
-            "atdown" => Symbol::Point(Way::Down),
             _ => match Act::ALL.into_iter().find(|a| format!("{a:?}") == name) {
                 Some(a) => Symbol::Press(a, held),
                 None => Symbol::When(name),
@@ -106,8 +95,6 @@ pub struct Lesson {
     pub string: bool,
     /// Over so soon that it is shown in slow motion.
     pub slow: bool,
-    /// For the mouse and the keyboard: the mouse aims.
-    mouse: bool,
     pub steps: Vec<Step>,
 }
 
@@ -264,13 +251,7 @@ fn landed(l: &Look, m: &mut Memo) -> Option<f32> {
 }
 
 fn step(name: &'static str, keys: &'static str, done: fn(&Look, &mut Memo) -> bool, show: fn(&Look, &Memo) -> Held) -> Step {
-    Step {
-        name,
-        keys,
-        aim: None,
-        done,
-        show,
-    }
+    Step { name, keys, done, show }
 }
 
 /// Back and forth on the line, well inside the stage.
@@ -342,34 +323,12 @@ fn lesson(name: &'static str, about: &'static str, steps: Vec<Step>) -> Lesson {
         gap: 4.0,
         string: false,
         slow: false,
-        mouse: false,
         steps,
     }
 }
 
-/// The lessons for a keyboard alone, or for one with a mouse. Most are the same, but for the keys.
-pub fn all(alone: bool) -> Vec<Lesson> {
-    let mut all = every();
-    all.retain(|l| !alone || l.name != "Aiming");
-    if !alone {
-        for l in &mut all {
-            l.mouse = true;
-            for s in &mut l.steps {
-                s.keys = match s.keys {
-                    "Tilt_ + to_ + Attack" => "to_ + atfoe + Attack",
-                    "SmashRight" => "atfoe + Smash",
-                    "SmashRight_" => "atfoe + Smash_",
-                    "AIR away_ + Attack" => "AIR any_ + ataway + Attack",
-                    "Grab > away" => "Grab > any + ataway",
-                    k => k,
-                };
-            }
-        }
-    }
-    all
-}
-
-fn every() -> Vec<Lesson> {
+/// Every lesson, in the order they are best learnt in.
+pub fn all() -> Vec<Lesson> {
     vec![
         lesson(
             "Running",
@@ -380,6 +339,18 @@ fn every() -> Vec<Lesson> {
                     "any_",
                     |l, m| lasts(m, l.me().action == Action::Run, 20),
                     |l, _| l.go(round(l)),
+                ),
+                step(
+                    "Walk",
+                    "Tilt_ + any_",
+                    |l, m| lasts(m, l.me().action == Action::Walk, 25),
+                    |l, _| {
+                        if l.free() || l.me().action == Action::Walk {
+                            l.go(round(l)).with(Act::Tilt)
+                        } else {
+                            NONE
+                        }
+                    },
                 ),
                 step(
                     "Dash back and forth",
@@ -468,64 +439,6 @@ fn every() -> Vec<Lesson> {
                             Some(f) if f > 30 && !matches!(l.me().action, Action::Attack { .. }) => l.go(l.to()),
                             _ => NONE,
                         },
-                    ),
-                ],
-            )
-        },
-        Lesson {
-            gap: 1.4,
-            ..lesson(
-                "Aiming",
-                "Hold any direction and point: over you for what goes up, under you for what goes low. A smash always goes there.",
-                vec![
-                    step(
-                        "Up",
-                        "any_ + atup + Attack",
-                        |l, _| l.swing(Move::UpTilt),
-                        |l, _| {
-                            if l.free() { l.go(l.to()).and(l.tap(Act::Attack)) } else { NONE }
-                        },
-                    ),
-                    step(
-                        "Low",
-                        "any_ + atdown + Attack",
-                        |l, _| l.swing(Move::DownTilt),
-                        |l, _| {
-                            if l.free() { l.go(l.to()).and(l.tap(Act::Attack)) } else { NONE }
-                        },
-                    ),
-                    step(
-                        "Rush back",
-                        "any_ + ataway + Special",
-                        |l, _| l.swing(Move::Rush) && l.me().facing.dot(l.to()) < 0.0,
-                        |l, _| {
-                            if l.free() { l.go(l.to()).and(l.tap(Act::Special)) } else { NONE }
-                        },
-                    ),
-                    Step {
-                        aim: Some(60.0),
-                        ..step(
-                            "Rise at the mark",
-                            "any_ + atmark + Special",
-                            |l, _| {
-                                let f = l.me();
-                                let right = Vec2::new(-l.forward.y, l.forward.x);
-                                matches!(f.action, Action::Attack { m: Move::Rise, .. }) && f.frame == 17 && flat(f.vel).dot(right) > 0.02
-                            },
-                            |l, _| match l.me().action {
-                                Action::Attack { m: Move::Rise, .. } => keys(&[Act::Right]),
-                                Action::JumpSquat { .. } => keys(&[Act::Right, Act::Special]),
-                                _ if l.free() && flat(l.me().pos).length() > 5.0 => l.go(-flat(l.me().pos)),
-                                _ if l.free() => keys(&[Act::Right]).and(l.tap(Act::Special)),
-                                _ => NONE,
-                            },
-                        )
-                    },
-                    step(
-                        "Smash",
-                        "atfoe + Smash",
-                        |l, _| l.hit(Move::ForwardSmash),
-                        |l, _| l.up_to(1.4, if l.free() { keys(&[Act::Smash]) } else { NONE }),
                     ),
                 ],
             )
@@ -1377,31 +1290,11 @@ impl Lesson {
     /// The keys that do the step it is at.
     pub fn show(&self, c: &Course, l: &Look) -> Held {
         // Back to the middle first, when a hit has sent it far.
-        let mut held = if self.foe != Foe::Still && l.free() && flat(l.me().pos).length() > 6.0 {
+        if self.foe != Foe::Still && l.free() && flat(l.me().pos).length() > 6.0 {
             l.go(-flat(l.me().pos))
         } else {
             self.steps.get(c.at).map_or(NONE, |s| (s.show)(l, &c.memo))
-        };
-        for a in [Act::SmashLeft, Act::SmashRight] {
-            if self.mouse && held.has(a) {
-                held = held.without(a).with(Act::Smash);
-            }
         }
-        held
-    }
-
-    /// Where the mouse points while a step is shown, on the screen, if the step uses it.
-    pub fn aim(&self, c: &Course, l: &Look) -> Option<Vec2> {
-        let s = self.steps.get(c.at).filter(|_| self.mouse)?;
-        let foe = Vec2::X * seen(l.to(), l.forward).x.signum();
-        symbols(s.keys).find_map(|x| match x {
-            Symbol::Point(Way::Any) => s.aim.map(|d| Vec2::from_angle(d.to_radians())),
-            Symbol::Point(Way::To) => Some(foe),
-            Symbol::Point(Way::Away) => Some(-foe),
-            Symbol::Point(Way::Up) => Some(Vec2::Y),
-            Symbol::Point(Way::Down) => Some(Vec2::NEG_Y),
-            _ => None,
-        })
     }
 
     /// Between strings everybody is as fresh as they started.
@@ -1433,30 +1326,25 @@ impl Lesson {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::controls::{Past, steers};
+    use crate::controls::Past;
 
     /// The way the camera looks.
     fn camera(w: &World) -> Vec2 {
         dreamland_fight::world::up(w.line)
     }
 
-    /// For the mouse and for the keyboard alone.
-    fn both() -> impl Iterator<Item = Lesson> {
-        all(false).into_iter().chain(all(true))
-    }
-
     /// Every lesson can be finished by doing what it shows.
     #[test]
     fn every_lesson_shows_how_to_finish_it() {
         let mut stuck = vec![];
-        for lesson in both() {
+        for lesson in all() {
             let mut w = lesson.world();
             let (mut c, mut t, mut past) = (Course::default(), 0, Past::default());
             let mut spent = 0;
             while c.at < lesson.steps.len() && spent < 2400 && t < 9000 {
                 let forward = camera(&w);
                 let held = lesson.show(&c, &Look { w: &w, forward });
-                let (input, _) = held.input(forward, &mut past, lesson.aim(&c, &Look { w: &w, forward }), steers(&w.fighters[0]));
+                let (input, _) = held.input(forward, &mut past);
                 let foe = lesson.puppet(&w);
                 w.step([input, foe]);
                 match lesson.follow(&mut c, &Look { w: &w, forward }) {
@@ -1481,14 +1369,14 @@ mod tests {
     /// Each step can be shown by itself too, from the start of a fight.
     #[test]
     fn every_step_can_be_shown_alone() {
-        for lesson in both().filter(|l| !l.string) {
+        for lesson in all().into_iter().filter(|l| !l.string) {
             for (at, s) in lesson.steps.iter().enumerate() {
                 let (mut w, mut past) = (lesson.world(), Past::default());
                 let mut c = Course { at, ..Default::default() };
                 let done = (0..1500).any(|_| {
                     let forward = camera(&w);
                     let held = lesson.show(&c, &Look { w: &w, forward });
-                    let (input, _) = held.input(forward, &mut past, lesson.aim(&c, &Look { w: &w, forward }), steers(&w.fighters[0]));
+                    let (input, _) = held.input(forward, &mut past);
                     let foe = lesson.puppet(&w);
                     w.step([input, foe]);
                     let went = lesson.follow(&mut c, &Look { w: &w, forward });
@@ -1509,7 +1397,7 @@ mod tests {
     #[test]
     fn nobody_walks_off_while_it_is_shown() {
         let (mut falls, mut astray) = (vec![], vec![]);
-        for lesson in both().filter(|l| l.foe != Foe::Still) {
+        for lesson in all().into_iter().filter(|l| l.foe != Foe::Still) {
             for late in 0..40 {
                 let (mut w, mut past) = (lesson.world(), Past::default());
                 let mut c = Course::default();
@@ -1523,7 +1411,7 @@ mod tests {
                     let look = Look { w: &w, forward };
                     let held = if gap > 0 { NONE } else { lesson.show(&c, &look) };
                     gap = gap.saturating_sub(1);
-                    let (input, _) = held.input(forward, &mut past, lesson.aim(&c, &look), steers(&w.fighters[0]));
+                    let (input, _) = held.input(forward, &mut past);
                     let foe = lesson.puppet(&w);
                     w.step([input, foe]);
                     if lesson.follow(&mut c, &Look { w: &w, forward }) == Went::Done {
@@ -1555,14 +1443,14 @@ mod tests {
     /// Out of the first one, with the hit taken: not by running away, and not at the tenth try.
     #[test]
     fn slipping_out_is_shown_at_once() {
-        for lesson in both().filter(|l| l.name == "Slipping out") {
+        for lesson in all().into_iter().filter(|l| l.name == "Slipping out") {
             let (mut w, mut past, mut c) = (lesson.world(), Past::default(), Course::default());
             let mut hit = false;
             for t in 0.. {
                 let forward = camera(&w);
                 let look = Look { w: &w, forward };
                 let held = lesson.show(&c, &look);
-                let (input, _) = held.input(forward, &mut past, lesson.aim(&c, &look), steers(&w.fighters[0]));
+                let (input, _) = held.input(forward, &mut past);
                 let foe = lesson.puppet(&w);
                 w.step([input, foe]);
                 hit |= w.events.iter().any(|e| matches!(e, Event::Hit { who: 0, .. }));
@@ -1578,7 +1466,7 @@ mod tests {
 
     #[test]
     fn every_symbol_means_something() {
-        for s in both().flat_map(|l| l.steps) {
+        for s in all().into_iter().flat_map(|l| l.steps) {
             for x in symbols(s.keys) {
                 if let Symbol::When(w) = x {
                     let known = ["AIR", "PEAK", "LAND", "EDGE", "HIT", "FLY", "FREE", "x3"];

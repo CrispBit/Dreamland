@@ -36,8 +36,6 @@ pub mod button {
     pub const GRAB: u8 = 16;
     /// Fast fall, drop through platforms, sink while flying, low attacks.
     pub const DOWN: u8 = 32;
-    /// With a smash from the right stick: it goes where the left stick points.
-    pub const AIM: u8 = 64;
 }
 
 /// What one player does on one frame. `stick` is in world space (x, z), already turned by the

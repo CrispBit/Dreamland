@@ -1225,7 +1225,7 @@ impl Fighter {
     /// With the aimed smash it is the left stick that says where.
     fn sideways(&self) -> Option<Vec2> {
         let c = self.input.cstick();
-        (c.x.abs() > 0.5 && c.x.abs() >= c.y.abs() && !self.input.held(b::AIM)).then(|| self.right * c.x.signum())
+        (c.x.abs() > 0.5 && c.x.abs() >= c.y.abs()).then(|| self.right * c.x.signum())
     }
 
     /// Face where the stick points. Nobody is turned toward the other by themselves: which way to face is

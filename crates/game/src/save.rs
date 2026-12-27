@@ -5,6 +5,7 @@ use crate::hud::{Art, slab, text};
 use crate::sound::Play;
 use crate::{Screen, store};
 use bevy::prelude::*;
+use dreamland_engine::level::load;
 use serde::{Deserialize, Serialize};
 
 pub const SLOTS: usize = 5;
@@ -137,6 +138,7 @@ pub fn plugin(app: &mut App) {
                 (work, draw)
                     .chain()
                     .distributive_run_if(resource_exists::<Slots>.and_then(in_state(Screen::Menu))),
+                warm.run_if(resource_exists_and_changed::<Slots>),
                 close.run_if(not(resource_exists::<Slots>)),
             ),
         );
@@ -144,6 +146,21 @@ pub fn plugin(app: &mut App) {
 
 fn close(q: Query<Entity, With<Page>>, mut commands: Commands) {
     q.iter().for_each(|e| commands.entity(e).despawn());
+}
+
+/// A page has a lot to fetch, so it begins with whatever the line leads to, before anybody presses anything.
+fn warm(page: Res<Slots>, saves: Res<Saves>, assets: Res<AssetServer>, mut had: Local<[bool; 2]>) {
+    let later = saves.all[page.row].is_some_and(|s| s.at > Reached::Lab);
+    if std::mem::replace(&mut had[usize::from(later)], true) {
+        return;
+    }
+    // A mistake is told once it is needed.
+    let _ = load::fetch(if later { "outside" } else { "lab" }, &assets);
+    if later {
+        for m in ["second", "robot", "flyer"] {
+            load::warm(&format!("models/{m}.glb"), &assets);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

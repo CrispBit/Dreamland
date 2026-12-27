@@ -3,7 +3,6 @@
 //! anybody picks the stage. Whoever is alone also picks for the computer.
 
 use crate::arena::{Stages, enter, fetch};
-use crate::binds::Binds;
 use crate::hud::{Art, name, side, slab, text};
 use crate::sound::Play;
 use crate::{Screen, Setup};
@@ -18,7 +17,7 @@ use std::collections::HashSet;
 pub enum Device {
     /// Whatever there is, for somebody alone.
     Any,
-    /// The keyboard, with the mouse or without. Only one can play on it.
+    /// The keyboard. Only one can play on it.
     Desk,
     Pad(Entity),
 }
@@ -275,11 +274,10 @@ pub fn title(name: &str) -> String {
         .replace('_', " ")
 }
 
-fn called(d: Device, binds: &Binds) -> &'static str {
+fn called(d: Device) -> &'static str {
     match d {
         Device::Pad(_) => "Controller",
-        _ if binds.alone => "Keyboard",
-        _ => "Keyboard and mouse",
+        _ => "Keyboard",
     }
 }
 
@@ -310,7 +308,6 @@ fn chip(p: &mut ChildSpawnerCommands, who: usize, bot: bool, sure: bool) {
 fn draw(
     page: Res<Select>,
     setup: Res<Setup>,
-    binds: Res<Binds>,
     stages: Res<Stages>,
     art: Res<Art>,
     assets: Res<AssetServer>,
@@ -447,7 +444,7 @@ fn draw(
                         let what = match cpu {
                             true if turn => format!("{level}      up / down changes it"),
                             true => level,
-                            false => called(Select::owner(&setup, i), &binds).into(),
+                            false => called(Select::owner(&setup, i)).into(),
                         };
                         p.spawn(text(what, 2.3, SOFT));
                         if cpu && !setup.watch {

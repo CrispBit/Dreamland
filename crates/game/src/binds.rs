@@ -25,14 +25,12 @@ pub enum Act {
     SmashDown,
     SmashLeft,
     SmashRight,
-    /// With an attack: a tilt, where it would be a smash.
+    /// A light push of the stick: a walk, and with an attack a tilt where it would be a smash.
     Tilt,
-    /// A smash to where the mouse points.
-    Smash,
 }
 
 impl Act {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 14] = [
         Self::Up,
         Self::Down,
         Self::Left,
@@ -46,7 +44,6 @@ impl Act {
         Self::SmashDown,
         Self::SmashLeft,
         Self::SmashRight,
-        Self::Smash,
         Self::Tilt,
     ];
 
@@ -66,8 +63,7 @@ impl Act {
             Self::SmashDown => "Smash down",
             Self::SmashLeft => "Smash left",
             Self::SmashRight => "Smash right",
-            Self::Tilt => "Tilt, with attack",
-            Self::Smash => "Smash, aimed",
+            Self::Tilt => "Walk, tilt with attack",
         }
     }
 
@@ -79,8 +75,7 @@ impl Act {
             Self::Left => "Left",
             Self::Right => "Right",
             Self::Jump => "Jump",
-            Self::Tilt => "Tilt",
-            Self::Smash => "Smash",
+            Self::Tilt => "Walk",
             _ => self.name(),
         }
     }
@@ -93,7 +88,7 @@ impl Act {
             Self::Jump => Color::srgb(0.22, 0.66, 0.36),
             Self::Shield => Color::srgb(0.55, 0.36, 0.86),
             Self::Grab => Color::srgb(0.80, 0.62, 0.12),
-            Self::SmashUp | Self::SmashDown | Self::SmashLeft | Self::SmashRight | Self::Smash => Color::srgb(0.80, 0.28, 0.56),
+            Self::SmashUp | Self::SmashDown | Self::SmashLeft | Self::SmashRight => Color::srgb(0.80, 0.28, 0.56),
             Self::Tilt => Color::srgb(0.90, 0.46, 0.18),
         }
     }
@@ -106,14 +101,13 @@ struct Desk {
     mouse: Vec<MouseButton>,
 }
 
-/// A key does one thing, but a thing can have several keys. There are two sets for the keyboard and two
-/// for the controller, each changed by itself, and one of each is in use.
+/// A key does one thing, but a thing can have several keys. There is one set for the keyboard and the mouse, and
+/// two for the controller, each changed by itself.
 #[derive(Resource, Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Binds {
-    desks: [BTreeMap<Act, Desk>; 2],
+    #[serde(default)]
+    desk: BTreeMap<Act, Desk>,
     pads: [BTreeMap<Act, Vec<GamepadButton>>; 2],
-    /// Keyboard only. Otherwise the mouse aims.
-    pub alone: bool,
     /// The controller is laid out as a GameCube's, with jump on Z.
     pub cube: bool,
     /// Move with the right stick and smash with the left.
@@ -125,10 +119,11 @@ type Of<T> = (Act, &'static [T]);
 /// So many keys or buttons at most are a shield, on each set of controls.
 const SHIELDS: usize = 2;
 
-/// With a mouse: the left hand moves, the right aims. The little finger holds the shield, and the thumb has
-/// what makes a tilt, as Mod X is on a B0XX. The keys from J on, and the arrows, are spare, for
-/// whoever has no mouse at hand.
-const KEYS: [Of<KeyCode>; 15] = {
+/// The left hand moves. Its little finger holds the shield, and its thumb jumps and has what makes a walk of a
+/// run and a tilt of a smash, as Mod X is on a B0XX. The right hand rests on J, K and L, with the smashes round
+/// its middle finger, each on the side it goes to. On foot it has the mouse instead, to look round, so
+/// whatever is needed there is by the left hand or on the mouse too.
+const KEYS: [Of<KeyCode>; 14] = {
     use KeyCode as K;
     [
         (Act::Up, &[K::KeyW]),
@@ -137,51 +132,18 @@ const KEYS: [Of<KeyCode>; 15] = {
         (Act::Right, &[K::KeyD]),
         (Act::Attack, &[K::KeyJ]),
         (Act::Special, &[K::KeyK]),
-        (Act::Jump, &[K::Space]),
-        (Act::Shield, &[K::ShiftLeft]),
-        (Act::Grab, &[K::KeyE, K::KeyF, K::KeyL]),
-        (Act::Smash, &[K::KeyV]),
-        (Act::SmashUp, &[K::ArrowUp]),
-        (Act::SmashDown, &[K::ArrowDown]),
-        (Act::SmashLeft, &[K::ArrowLeft]),
-        (Act::SmashRight, &[K::ArrowRight]),
+        (Act::Jump, &[K::Space, K::KeyP]),
+        (Act::Shield, &[K::ShiftLeft, K::Semicolon]),
+        (Act::Grab, &[K::KeyL, K::KeyE]),
+        (Act::SmashUp, &[K::KeyI]),
+        (Act::SmashDown, &[K::Comma]),
+        (Act::SmashLeft, &[K::KeyU]),
+        (Act::SmashRight, &[K::KeyO]),
         (Act::Tilt, &[K::KeyC]),
     ]
 };
 
-const MOUSE: [Of<MouseButton>; 5] = {
-    use MouseButton as M;
-    [
-        (Act::Attack, &[M::Left]),
-        (Act::Special, &[M::Right]),
-        (Act::Smash, &[M::Middle]),
-        // The two by the thumb.
-        (Act::Shield, &[M::Back]),
-        (Act::Grab, &[M::Forward]),
-    ]
-};
-
-/// The right hand has what it has in b0xx-ahk. The left one moves with four keys of its own, as up is
-/// something to hold here, and on a B0XX it is by the right thumb.
-const BOX: [Of<KeyCode>; 14] = {
-    use KeyCode as K;
-    [
-        (Act::Up, &[K::KeyW]),
-        (Act::Down, &[K::KeyS]),
-        (Act::Left, &[K::KeyA]),
-        (Act::Right, &[K::KeyD]),
-        (Act::Attack, &[K::KeyM]),
-        (Act::Special, &[K::KeyO]),
-        (Act::Jump, &[K::KeyP, K::Digit0]),
-        (Act::Shield, &[K::ShiftLeft, K::Digit9]),
-        (Act::Grab, &[K::BracketLeft]),
-        (Act::SmashUp, &[K::KeyK]),
-        (Act::SmashDown, &[K::Space]),
-        (Act::SmashLeft, &[K::KeyN]),
-        (Act::SmashRight, &[K::Comma]),
-        (Act::Tilt, &[K::KeyC]),
-    ]
-};
+const MOUSE: [Of<MouseButton>; 2] = [(Act::Attack, &[MouseButton::Left]), (Act::Special, &[MouseButton::Right])];
 
 const PAD: [Of<GamepadButton>; 7] = {
     use GamepadButton as G;
@@ -218,21 +180,17 @@ fn fits(k: KeyCode) -> bool {
 
 impl Default for Binds {
     fn default() -> Self {
-        let desk = |keys: &[Of<KeyCode>], mouse: &[Of<MouseButton>]| {
-            let mut all = BTreeMap::<Act, Desk>::new();
-            for (a, k) in keys {
-                all.entry(*a).or_default().keys = k.iter().copied().filter(|k| fits(*k)).collect();
-            }
-            for (a, m) in mouse {
-                all.entry(*a).or_default().mouse = m.to_vec();
-            }
-            all
-        };
+        let mut desk = BTreeMap::<Act, Desk>::new();
+        for (a, k) in KEYS {
+            desk.entry(a).or_default().keys = k.iter().copied().filter(|k| fits(*k)).collect();
+        }
+        for (a, m) in MOUSE {
+            desk.entry(a).or_default().mouse = m.to_vec();
+        }
         let pad = |all: &[Of<GamepadButton>]| all.iter().map(|(a, g)| (*a, g.to_vec())).collect();
         Self {
-            desks: [desk(&KEYS, &MOUSE), desk(&BOX, &[])],
+            desk,
             pads: [pad(&PAD), pad(&CUBE)],
-            alone: false,
             cube: false,
             swap: false,
         }
@@ -266,24 +224,19 @@ impl Press {
 }
 
 impl Binds {
-    fn desk(&self) -> &BTreeMap<Act, Desk> {
-        &self.desks[self.alone as usize]
-    }
-
-    /// The keyboard in use as it first was, or the controller.
+    /// The keyboard and mouse as they first were, or the controller in use.
     pub fn reset(&mut self, pad: bool) {
         let fresh = Self::default();
         if pad {
             self.pads[self.cube as usize] = fresh.pads[self.cube as usize].clone();
         } else {
-            self.desks[self.alone as usize] = fresh.desks[self.alone as usize].clone();
+            self.desk = fresh.desk;
         }
     }
 
-    /// Whether anything on the keyboard in use has been changed, and on the controller.
+    /// Whether anything on the keyboard or mouse has been changed, and on the controller in use.
     pub fn changed(&self) -> (bool, bool) {
         let fresh = Self {
-            alone: self.alone,
             cube: self.cube,
             ..default()
         };
@@ -294,32 +247,22 @@ impl Binds {
         )
     }
 
-    /// Everything there is to do with the keyboard in use: only one of them has the mouse to aim a smash.
-    pub fn acts(&self) -> impl Iterator<Item = Act> + use<> {
-        let alone = self.alone;
-        Act::ALL.into_iter().filter(move |a| !alone || *a != Act::Smash)
-    }
-
     pub fn keys(&self, a: Act) -> &[KeyCode] {
-        self.desk().get(&a).map_or(&[], |s| &s.keys)
+        self.desk.get(&a).map_or(&[], |s| &s.keys)
     }
 
     pub fn mouse(&self, a: Act) -> &[MouseButton] {
-        self.desk().get(&a).map_or(&[], |s| &s.mouse)
+        self.desk.get(&a).map_or(&[], |s| &s.mouse)
     }
 
     pub fn pad(&self, a: Act) -> &[GamepadButton] {
         self.pads[self.cube as usize].get(&a).map_or(&[], |s| s)
     }
 
-    /// Mouse buttons first, then keys. The two by the thumb come last, as not every mouse has them.
+    /// Keys first, then mouse buttons.
     pub fn at_desk(&self, a: Act) -> impl Iterator<Item = Press> + '_ {
-        let mouse = |rare: bool| {
-            let all = self.mouse(a).iter().copied();
-            all.filter(move |m| rare != matches!(m, MouseButton::Left | MouseButton::Right | MouseButton::Middle))
-                .map(Press::Mouse)
-        };
-        mouse(false).chain(self.keys(a).iter().map(|k| Press::Key(*k))).chain(mouse(true))
+        let mouse = self.mouse(a).iter().map(|m| Press::Mouse(*m));
+        self.keys(a).iter().map(|k| Press::Key(*k)).chain(mouse)
     }
 
     pub fn all(&self, a: Act) -> impl Iterator<Item = Press> + '_ {
@@ -334,7 +277,7 @@ impl Binds {
     /// Give `p` to `a`, whoever had it. If that was `a` itself, take it off instead.
     pub fn give(&mut self, a: Act, p: Press) {
         let had = self.of(p);
-        let (desk, pad) = (&mut self.desks[self.alone as usize], &mut self.pads[self.cube as usize]);
+        let (desk, pad) = (&mut self.desk, &mut self.pads[self.cube as usize]);
         for s in desk.values_mut() {
             s.keys.retain(|x| Press::Key(*x) != p);
             s.mouse.retain(|x| Press::Mouse(*x) != p);
@@ -367,7 +310,7 @@ impl Binds {
     }
 
     pub fn clear(&mut self, a: Act) {
-        self.desks[self.alone as usize].insert(a, default());
+        self.desk.insert(a, default());
         self.pads[self.cube as usize].insert(a, default());
     }
 
@@ -397,7 +340,7 @@ impl Binds {
             Act::SmashUp => format!("{smash}\u{2191}"),
             Act::SmashDown => format!("{smash}\u{2193}"),
             Act::SmashLeft => format!("{smash}\u{2190}"),
-            Act::SmashRight | Act::Smash => format!("{smash}\u{2192}"),
+            Act::SmashRight => format!("{smash}\u{2192}"),
             // A stick needs no modifier: it goes part of the way.
             Act::Tilt => "\u{bd}".into(),
             _ => "?".into(),
@@ -405,7 +348,7 @@ impl Binds {
     }
 
     /// Fills in a hint: `{Attack}` becomes the keys for it, `{move}` and `{look}` the ones for walking
-    /// and looking round.
+    /// and looking round, and `{use}` what a hand on the mouse has for an attack.
     pub fn fill(&self, hint: &str) -> String {
         let mut s = hint.to_string();
         for a in Act::ALL {
@@ -427,41 +370,38 @@ impl Binds {
             "{move}",
             &format!("{} / {left} stick", four([Act::Up, Act::Left, Act::Down, Act::Right])),
         )
-        .replace(
-            "{look}",
-            &format!(
-                "{} / {right} stick",
-                if self.alone {
-                    four([Act::SmashUp, Act::SmashLeft, Act::SmashDown, Act::SmashRight])
-                } else {
-                    "Mouse".into()
-                }
-            ),
-        )
+        .replace("{look}", &format!("Mouse / {right} stick"))
+        .replace("{use}", &{
+            let pad = self.pad(Act::Attack).first().map(|g| pad_name(*g));
+            let click = self.mouse(Act::Attack).first().map(|m| mouse_name(*m));
+            match (click, pad) {
+                (Some(m), Some(g)) => format!("{m} / {g}"),
+                (Some(m), None) => m,
+                _ => self.say(Act::Attack),
+            }
+        })
     }
 
     fn read(text: &str) -> Result<Self, String> {
         let mut b: Self = ron::from_str(text).map_err(|e| e.to_string())?;
         // Something newer than the file: its usual keys, if nothing else has them by now.
-        let (alone, cube, usual) = (b.alone, b.cube, Self::default());
+        let (cube, usual) = (b.cube, Self::default());
         for i in [false, true] {
-            (b.alone, b.cube) = (i, i);
-            let k = i as usize;
-            let new = |a: &Act| (!b.desks[k].contains_key(a), !b.pads[k].contains_key(a));
-            for (a, (desk, pad)) in Act::ALL.map(|a| (a, new(&a))) {
-                let keys = usual.desks[k].get(&a).filter(|_| desk).cloned().unwrap_or_default();
-                let buttons = usual.pads[k].get(&a).filter(|_| pad).cloned().unwrap_or_default();
-                let all = (keys.keys.into_iter().map(Press::Key))
-                    .chain(keys.mouse.into_iter().map(Press::Mouse))
-                    .chain(buttons.into_iter().map(Press::Pad));
-                for p in all {
+            b.cube = i;
+            for a in Act::ALL {
+                let desk = usual.desk.get(&a).filter(|_| !b.desk.contains_key(&a)).cloned().unwrap_or_default();
+                let pads = usual.pads[i as usize].get(&a).filter(|_| !b.pads[i as usize].contains_key(&a));
+                let all = (desk.keys.into_iter().map(Press::Key))
+                    .chain(desk.mouse.into_iter().map(Press::Mouse))
+                    .chain(pads.into_iter().flatten().map(|g| Press::Pad(*g)));
+                for p in all.collect::<Vec<_>>() {
                     if b.of(p).is_none() {
                         b.give(a, p);
                     }
                 }
             }
         }
-        (b.alone, b.cube) = (alone, cube);
+        b.cube = cube;
         Ok(b)
     }
 
@@ -586,7 +526,7 @@ mod tests {
         b.give(Act::Grab, Press::Key(KeyCode::Numpad4));
         b.give(Act::Jump, Press::Mouse(MouseButton::Other(9)));
         b.give(Act::Left, Press::Pad(GamepadButton::DPadLeft));
-        (b.swap, b.alone) = (true, true);
+        b.swap = true;
         b.clear(Act::Shield);
         let text = ron::ser::to_string_pretty(&b, default()).unwrap();
         assert_eq!(Binds::read(&text), Ok(b));
@@ -596,22 +536,20 @@ mod tests {
     #[test]
     fn something_missing_gets_its_usual_keys_if_they_are_free() {
         let mut b = Binds::default();
-        b.give(Act::Jump, Press::Key(KeyCode::KeyF));
-        b.desks[0].remove(&Act::Grab);
+        b.give(Act::Jump, Press::Key(KeyCode::KeyE));
+        b.desk.remove(&Act::Grab);
         let read = Binds::read(&ron::to_string(&b).unwrap()).unwrap();
-        assert_eq!(read.keys(Act::Grab), [KeyCode::KeyE, KeyCode::KeyL]);
-        assert_eq!(read.of(Press::Key(KeyCode::KeyF)), Some(Act::Jump));
+        assert_eq!(read.keys(Act::Grab), [KeyCode::KeyL]);
+        assert_eq!(read.of(Press::Key(KeyCode::KeyE)), Some(Act::Jump));
     }
 
     #[test]
     fn hints_say_the_keys_there_are() {
         let mut b = Binds::default();
         assert_eq!(
-            b.fill("Move: {move}. Hit: {Attack}, {Jump}"),
-            "Move: WASD / left stick. Hit: LMB / A, Space / X"
+            b.fill("Move: {move}. Hit: {Attack}, {Jump}. Listen: {use}"),
+            "Move: WASD / left stick. Hit: J / A, Space / X. Listen: LMB / A"
         );
-        b.alone = true;
-        assert_eq!(b.fill("{Attack}"), "M / A");
         b.clear(Act::Attack);
         b.give(Act::Attack, Press::Key(KeyCode::Enter));
         assert_eq!(b.fill("{Attack}"), "Enter");
@@ -621,9 +559,9 @@ mod tests {
     fn every_set_has_everything_once() {
         let mut b = Binds::default();
         for i in [false, true] {
-            (b.alone, b.cube) = (i, i);
+            b.cube = i;
             for a in Act::ALL {
-                assert_eq!(b.at_desk(a).next().is_some(), b.acts().any(|x| x == a), "{a:?}");
+                assert!(!b.keys(a).is_empty(), "{a:?}");
                 for p in b.all(a) {
                     assert_eq!(b.of(p), Some(a), "{p:?}");
                     assert!(p.free());
@@ -632,41 +570,48 @@ mod tests {
         }
     }
 
-    /// Changing one set leaves the other as it is, and going back and forth loses nothing.
+    /// Changing one set leaves the others as they are, and going back and forth loses nothing.
     #[test]
     fn each_set_is_changed_by_itself() {
         let mut b = Binds::default();
-        b.give(Act::Jump, Press::Key(KeyCode::KeyG));
-        assert_eq!(b.changed(), (true, false));
-        b.alone = true;
+        b.give(Act::Jump, Press::Pad(GamepadButton::LeftThumb));
+        assert_eq!(b.changed(), (false, true));
+        b.cube = true;
         assert_eq!(b.changed(), (false, false));
-        assert_eq!(b.of(Press::Key(KeyCode::KeyG)), None);
-        b.alone = false;
-        assert_eq!(b.of(Press::Key(KeyCode::KeyG)), Some(Act::Jump));
+        b.give(Act::Jump, Press::Key(KeyCode::KeyG));
+        b.cube = false;
+        assert_eq!(b.changed(), (true, true));
         b.reset(false);
+        b.reset(true);
         assert_eq!(b, Binds::default());
+    }
+
+    /// There were two sets for the keyboard once. What was changed on the controller stays.
+    #[test]
+    fn an_older_file_keeps_its_controller() {
+        let mut b = Binds::default();
+        b.give(Act::Jump, Press::Pad(GamepadButton::LeftThumb));
+        let text = ron::to_string(&b).unwrap();
+        let (from, to) = (text.find("desk:").unwrap(), text.find("pads:").unwrap());
+        let old = format!(
+            "{}desks:({{Smash:(keys:[KeyV],mouse:[Middle])}},{{}}),alone:true,{}",
+            &text[..from],
+            &text[to..]
+        );
+        assert_eq!(Binds::read(&old), Ok(b));
     }
 
     #[test]
     fn there_are_two_shields_at_most() {
-        for alone in [false, true] {
-            let mut b = Binds { alone, ..default() };
-            for k in [KeyCode::KeyQ, KeyCode::KeyT, KeyCode::KeyG] {
-                b.give(Act::Shield, Press::Key(k));
-                b.give(Act::Shield, Press::Pad(GamepadButton::LeftTrigger));
-                assert_eq!(b.of(Press::Key(k)), Some(Act::Shield));
-                assert_eq!(b.at_desk(Act::Shield).count(), 2);
-                assert!(b.pad(Act::Shield).len() <= 2);
-            }
+        let mut b = Binds::default();
+        for k in [KeyCode::KeyQ, KeyCode::KeyT, KeyCode::KeyG] {
+            b.give(Act::Shield, Press::Key(k));
+            b.give(Act::Shield, Press::Pad(GamepadButton::LeftTrigger));
+            assert_eq!(b.of(Press::Key(k)), Some(Act::Shield));
+            assert_eq!(b.at_desk(Act::Shield).count(), 2);
+            assert!(b.pad(Act::Shield).len() <= 2);
         }
-        for b in [
-            Binds::default(),
-            Binds {
-                alone: true,
-                cube: true,
-                ..default()
-            },
-        ] {
+        for b in [Binds::default(), Binds { cube: true, ..default() }] {
             assert!(b.at_desk(Act::Shield).count() == 2 && b.pad(Act::Shield).len() == 2);
         }
     }

@@ -85,9 +85,8 @@ enum Row {
     Done,
 }
 
-/// The two keyboards do not have quite the same actions.
-fn rows(b: &Binds) -> Vec<Row> {
-    let all = b.acts().map(Row::Act);
+fn rows() -> Vec<Row> {
+    let all = Act::ALL.into_iter().map(Row::Act);
     all.chain([Row::Swap, Row::Keys, Row::Pad, Row::Done]).collect()
 }
 
@@ -124,7 +123,7 @@ fn work(
     }
     let click = page.bypass_change_detection().clicked.take();
     let before = binds.clone();
-    let rows = rows(&binds);
+    let rows = rows();
     let at = rows[page.row.min(rows.len() - 1)];
     if let (true, Row::Act(act)) = (page.listen, at) {
         let key = keys.get_just_pressed().map(|k| Press::Key(*k));
@@ -132,7 +131,7 @@ fn work(
         // The left one is for clicking, so it is given by clicking it in the drawing.
         let other = mouse
             .get_just_pressed()
-            .filter(|m| **m != MouseButton::Left && !binds.alone)
+            .filter(|m| **m != MouseButton::Left)
             .map(|m| Press::Mouse(*m));
         let hit = key.chain(button).chain(other).next().or(match click {
             Some(Click::Press(p, _)) => Some(p),
@@ -161,7 +160,7 @@ fn work(
         }
     } else if let Some(mut pick) = page.pick {
         let (x, y, mut go, back, start) = pressed(&keys, &pads);
-        let acts: Vec<_> = binds.acts().map(Some).chain([None]).collect();
+        let acts: Vec<_> = Act::ALL.into_iter().map(Some).chain([None]).collect();
         let n = acts.len() as i32;
         if (x, y) != (0, 0) {
             pick.at = (pick.at as i32 + x + y * ACROSS as i32).rem_euclid(n) as usize;
@@ -222,7 +221,7 @@ fn work(
             keys.any_just_pressed([KeyCode::Backspace, KeyCode::Delete]) || pads.iter().any(|p| p.just_pressed(GamepadButton::West));
         // These have two sides.
         let at = rows[page.row];
-        go |= x != 0 && matches!(at, Row::Swap | Row::Keys | Row::Pad);
+        go |= x != 0 && matches!(at, Row::Swap | Row::Pad);
         if go {
             sounds.write(Play::new("menu_ok"));
             page.said.clear();
@@ -239,14 +238,13 @@ fn work(
             }
             Row::Act(_) if go => page.listen = true,
             Row::Swap if go => binds.swap = !binds.swap,
-            Row::Keys if go => {
-                binds.alone = !binds.alone;
-                // Still this line, though there may be more over it now.
-                page.row = self::rows(&binds).iter().position(|r| *r == at).unwrap_or(0);
-            }
             Row::Pad if go => binds.cube = !binds.cube,
-            Row::Keys | Row::Pad if clear => {
-                binds.reset(at == Row::Pad);
+            Row::Keys if go || clear => {
+                binds.reset(false);
+                page.said = "Back to how it was at first".into();
+            }
+            Row::Pad if clear => {
+                binds.reset(true);
                 page.said = "Back to how it was at first".into();
             }
             Row::Done if go => {
@@ -264,7 +262,7 @@ fn work(
 /// Start choosing what a key is for, from what it does now.
 fn chosen(b: &Binds, press: Press, place: Vec2) -> Option<Pick> {
     let had = b.of(press);
-    let at = had.map_or(0, |h| b.acts().position(|a| a == h).unwrap_or(0));
+    let at = had.map_or(0, |h| Act::ALL.into_iter().position(|a| a == h).unwrap_or(0));
     press.free().then_some(Pick { press, place, at })
 }
 
@@ -453,7 +451,7 @@ fn draw(
     let k = (room.x / 1600.0).min(room.y / 900.0);
     let pen = Pen {
         k,
-        lit: binds.acts().nth(page.row),
+        lit: Act::ALL.get(page.row).copied(),
         pick: page.pick.map(|p| p.press),
     };
     commands
@@ -493,13 +491,11 @@ fn draw(
                 ));
                 list(p, pen, &page, &binds);
                 keys(p, pen, &binds);
-                if !binds.alone {
-                    mouse(p, pen, &binds);
-                }
+                mouse(p, pen, &binds);
                 controller(p, pen, &binds);
                 words(p, pen, &page, &binds);
                 if let Some(pick) = page.pick {
-                    choices(p, pen, pick, &binds);
+                    choices(p, pen, pick);
                 }
             });
         });
@@ -512,7 +508,7 @@ fn said(name: &str, changed: bool) -> String {
 
 /// Every action, and what it is on.
 fn list(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
-    for (i, r) in rows(b).into_iter().enumerate() {
+    for (i, r) in rows().into_iter().enumerate() {
         let on = i == page.row;
         let y = 118.0 + i as f32 * 32.4 + if matches!(r, Row::Act(_)) { 0.0 } else { 14.0 };
         let mut node = pen.block(52.0, y, 440.0, 31.0, 6.0);
@@ -535,10 +531,7 @@ fn list(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
                 }
                 .into(),
             ),
-            Row::Keys => (
-                "Keyboard",
-                said(if b.alone { "keyboard only" } else { "with mouse" }, b.changed().0),
-            ),
+            Row::Keys => ("Keyboard and mouse", if b.changed().0 { "changed" } else { "as at first" }.into()),
             Row::Pad => ("Controller", said(if b.cube { "GameCube" } else { "standard" }, b.changed().1)),
             Row::Done => ("Done", String::new()),
         };
@@ -582,9 +575,9 @@ fn list(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
 }
 
 /// The menu beside a key: everything it could be for.
-fn choices(p: &mut ChildSpawnerCommands, pen: Pen, pick: Pick, b: &Binds) {
+fn choices(p: &mut ChildSpawnerCommands, pen: Pen, pick: Pick) {
     const LINE: Vec2 = Vec2::new(188.0, 32.0);
-    let acts: Vec<_> = b.acts().map(Some).chain([None]).collect();
+    let acts: Vec<_> = Act::ALL.into_iter().map(Some).chain([None]).collect();
     let lines = acts.len().div_ceil(ACROSS) as f32;
     let size = Vec2::new(LINE.x * ACROSS as f32 + 16.0, LINE.y * lines + 48.0);
     // Under the key, or over it where there is no room.
@@ -838,7 +831,7 @@ fn controller(p: &mut ChildSpawnerCommands, pen: Pen, b: &Binds) {
 
 /// What to press now, and what cannot be drawn on a key.
 fn words(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
-    let act = b.acts().nth(page.row).map_or("", |a| a.name());
+    let act = Act::ALL.get(page.row).map_or("", |a| a.name());
     let how = if let Some(pick) = page.pick {
         format!(
             "Click what {} should do, here or in the list      Esc / B: never mind",
@@ -848,7 +841,9 @@ fn words(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
         format!(
             "Press a key or button for \u{201c}{act}\u{201d}, or click one. Press one it has to take it off.    Esc / Start: never mind"
         )
-    } else if matches!(rows(b)[page.row], Row::Keys | Row::Pad) {
+    } else if rows()[page.row] == Row::Keys {
+        "Enter / A: as it was at first      Esc / B: back".into()
+    } else if rows()[page.row] == Row::Pad {
         "Enter / A: the other one      Backspace / X: as it was at first      Esc / B: back".into()
     } else {
         "Click a key to change it      Enter / A: change this line      Backspace / X: take all off      Esc / B: back".into()
@@ -865,11 +860,7 @@ fn words(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
         ("Attack in flight", "spin.  To the side: lance.  Up: arc.  Down: drop".to_string()),
         (
             "Up and down",
-            if b.alone {
-                b.fill("with an attack they are a smash.  With {Tilt} as well, a tilt.  Down alone crouches and drops")
-            } else {
-                b.fill("with an attack: a smash, with {Tilt} a tilt.  Or hold a side and point: up, low, to them or away")
-            },
+            b.fill("with an attack: a smash.  Hold {Tilt} for a tilt, and to walk.  Down alone crouches and drops"),
         ),
     ]
     .into_iter()
@@ -917,10 +908,10 @@ mod tests {
                 .add_message::<Play>();
             app.world_mut().resource_mut::<NextState<Screen>>().set(Screen::Menu);
             app.update();
-            let find = |app: &App, r: Row| rows(app.world().resource::<Binds>()).iter().position(|x| *x == r).unwrap();
-            let row_of_keys = find(&app, Row::Keys);
+            let find = |r: Row| rows().iter().position(|x| *x == r).unwrap();
+            app.world_mut().resource_mut::<Binds>().give(Act::Jump, Press::Key(KeyCode::KeyG));
             app.insert_resource(Pads {
-                row: row_of_keys,
+                row: find(Row::Keys),
                 ..default()
             });
             app.update();
@@ -931,10 +922,9 @@ mod tests {
                 app.update();
                 app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
             };
-            press(&mut app, KeyCode::ArrowRight);
-            assert!(app.world().resource::<Binds>().alone);
-            assert_eq!(app.world().resource::<Pads>().row, find(&app, Row::Keys));
-            let row = find(&app, row);
+            press(&mut app, KeyCode::Enter);
+            assert!(*app.world().resource::<Binds>() == Binds::default());
+            let row = find(row);
             app.world_mut().resource_mut::<Pads>().row = row;
             press(&mut app, out);
             app.update();
@@ -960,25 +950,25 @@ mod tests {
             app.update();
         };
         let of = |app: &App, k: KeyCode| app.world().resource::<Binds>().of(Press::Key(k));
-        let nth = |app: &App, act: Act| app.world().resource::<Binds>().acts().position(|a| a == act).unwrap();
+        let nth = |act: Act| Act::ALL.into_iter().position(|a| a == act).unwrap();
         let key = |k: KeyCode| Click::Press(Press::Key(k), Vec2::ZERO);
         // One that does nothing yet, from the menu beside it and from the list.
         for (k, by_list) in [(KeyCode::KeyG, false), (KeyCode::KeyH, true)] {
             assert_eq!(of(&app, k), None);
             click(&mut app, key(k));
             assert!(app.world().resource::<Pads>().pick.is_some());
-            let i = nth(&app, Act::Jump);
+            let i = nth(Act::Jump);
             click(&mut app, if by_list { Click::Row(i) } else { Click::Choice(i) });
             assert_eq!(of(&app, k), Some(Act::Jump));
             assert!(app.world().resource::<Pads>().pick.is_none());
         }
         // To something else, to nothing, and never mind.
         click(&mut app, key(KeyCode::KeyG));
-        let i = nth(&app, Act::Grab);
+        let i = nth(Act::Grab);
         click(&mut app, Click::Choice(i));
         assert_eq!(of(&app, KeyCode::KeyG), Some(Act::Grab));
         click(&mut app, key(KeyCode::KeyG));
-        let nothing = app.world().resource::<Binds>().acts().count();
+        let nothing = Act::ALL.len();
         click(&mut app, Click::Choice(nothing));
         assert_eq!(of(&app, KeyCode::KeyG), None);
         click(&mut app, key(KeyCode::Space));
@@ -986,7 +976,7 @@ mod tests {
         assert!(app.world().resource::<Pads>().pick.is_none());
         assert_eq!(of(&app, KeyCode::Space), Some(Act::Jump));
         // The list still works the other way round.
-        let i = nth(&app, Act::Shield);
+        let i = nth(Act::Shield);
         click(&mut app, Click::Row(i));
         click(&mut app, key(KeyCode::KeyT));
         assert_eq!(of(&app, KeyCode::KeyT), Some(Act::Shield));

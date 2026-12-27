@@ -399,6 +399,11 @@ pub mod tests {
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::ArrowRight);
         assert_eq!(*app.world().resource::<Quality>(), Quality::MEDIUM);
+        // From all of a 1920 by 1080 screen to the next that is smaller.
+        press(&mut app, KeyCode::ArrowDown);
+        press(&mut app, KeyCode::ArrowDown);
+        press(&mut app, KeyCode::ArrowRight);
+        assert_eq!(app.world().resource::<Quality>().lines, 900);
         press(&mut app, KeyCode::Escape);
         assert!(!app.world().contains_resource::<Graphics>() && open(&app));
         to(&mut app, Line::Music.name());

@@ -180,7 +180,7 @@ fn navigate(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
     mut cursor: ResMut<Cursor>,
-    (mut setup, mut places, binds): (ResMut<Setup>, ResMut<Places>, Res<crate::binds::Binds>),
+    (mut setup, mut places): (ResMut<Setup>, ResMut<Places>),
     mut commands: Commands,
     mut next: ResMut<NextState<Screen>>,
     mut lines: Query<(&Line, &mut Text, &mut TextColor), Without<Value>>,
@@ -215,7 +215,7 @@ fn navigate(
             if let Err(e) = enter(&mut places, "floating") {
                 error!("{e}");
             }
-            let t = Training::new(binds.alone);
+            let t = Training::new();
             commands.insert_resource(t.build());
             commands.insert_resource(t);
             next.set(Screen::Fight);

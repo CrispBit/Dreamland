@@ -202,6 +202,15 @@ impl Story {
 #[derive(Resource, Default)]
 struct Coming(u32);
 
+/// What is said after so many frames in the dark. It moves, or it would look stuck.
+fn loading(waited: u32, from: u32) -> &'static str {
+    match waited.checked_sub(from) {
+        None => "",
+        // As wide with one dot as with three, so the word stays where it is.
+        Some(n) => ["Loading .\u{2007}\u{2007}", "Loading . .\u{2007}", "Loading . . ."][(n / 25 % 3) as usize],
+    }
+}
+
 /// `--auto`, or `?auto` on the page: the story plays itself, to see whether it can be finished there.
 fn by_itself() -> bool {
     #[cfg(target_arch = "wasm32")]
@@ -242,7 +251,7 @@ fn begin(
     let ready = load::fetch(first, &assets);
     if ready == Ok(false) {
         coming.0 += 1;
-        said.set_if_neq(Text(if coming.0 > 30 { "Loading" } else { "" }.into()));
+        said.set_if_neq(Text(loading(coming.0, 30).into()));
         if crate::menu::pressed(&keys, &pads).4 {
             next.set(Screen::Menu);
         }
@@ -652,7 +661,7 @@ fn direct(
         Beat::Lab => {
             s.goal = "Move: {move}      Look: {look}".into();
             if flat(p - places.level().spot("recorder")).length() < 1.5 {
-                s.prompt = "Listen: {Attack}".into();
+                s.prompt = "Listen: {use}".into();
                 if act {
                     s.say(&[RECORDING]);
                     s.go(Beat::Recording);
@@ -696,7 +705,7 @@ fn direct(
                 String::new()
             };
             if near("house_door", 2.0) && p.y > -0.5 {
-                s.prompt = if s.key { "Use the key: {Attack}" } else { "Locked" }.into();
+                s.prompt = if s.key { "Use the key: {use}" } else { "Locked" }.into();
                 if s.key && act {
                     s.walker.pos = places.level().spot("porch");
                     s.walker.vel = Vec3::ZERO;
@@ -968,7 +977,7 @@ fn show(
     saves: Res<Saves>,
 ) {
     black.set_if_neq(BackgroundColor(Color::srgba(0.0, 0.0, 0.0, s.fade)));
-    let loading = if s.wait > 45 { "Loading" } else { "" };
+    let loading = loading(s.wait, 45);
     texts.p0().set_if_neq(Text(s.lines.front().copied().unwrap_or(loading).into()));
     texts.p1().set_if_neq(Text(binds.fill(&s.prompt)));
     texts.p2().set_if_neq(Text(binds.fill(&s.goal)));

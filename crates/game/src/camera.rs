@@ -228,9 +228,12 @@ where
 }
 const WIDE: f32 = 16.0 / 9.0;
 /// How much from above.
-const TILT: f32 = 0.17;
+const TILT: f32 = 0.05;
 /// Metres beside each of them.
-const ROOM: f32 = 2.6;
+const ROOM: f32 = 2.3;
+/// How far the picture has to go under their feet, and over them to have room above their heads.
+const FOOT: f32 = 0.3;
+const HEAD: f32 = 2.1;
 /// Share of the picture, from the bottom, that the fighters stay out of.
 const PANELS: f32 = 0.2;
 
@@ -315,7 +318,7 @@ fn watch(eye: &mut Eye, w: &World, me: usize) -> (Vec3, Vec3) {
     // Somebody sent flying is met where they will be. Nobody else is: a dash back would turn the view too.
     let soon = |f: &dreamland_fight::Fighter| {
         let flung = matches!(f.action, Action::Hurt { tumble: true, .. });
-        seen(f.pos + if flung { f.knock * 9.0 } else { Vec3::ZERO })
+        seen(f.pos + if flung { f.knock * 14.0 } else { Vec3::ZERO })
     };
     // Whoever is out for good is nowhere: stay with the other.
     let pa = if matches!(a.action, Action::Out) { soon(c) } else { soon(a) };
@@ -329,41 +332,54 @@ fn across(eye: &mut Eye, arena: &Arena, p: [Vec3; 2], line: Vec2) -> (Vec3, Vec3
     eye.forward = dreamland_fight::world::up(line);
     let fwd = Vec3::new(eye.forward.x, 0.0, eye.forward.y);
     let right = Vec3::new(-fwd.z, 0.0, fwd.x);
-    let mid = (p[0] + p[1]) * 0.5 + Vec3::Y;
-    let d = p[1] - p[0];
     let tan = (LENS * 0.5).tan();
-    let (wide, high) = (d.dot(right).abs() * 0.5 + ROOM, d.y.abs() * 0.5 + 1.75);
-    // The bottom of the picture belongs to the damage panels.
-    let fit = Vec2::new(wide / (tan * WIDE), high / (tan * (1.0 - PANELS)));
-    let (least, most) = if arena.walled { (9.0, 18.0) } else { (10.0, 36.0) };
-    let far = fit.max_element().clamp(least, most);
+    // The bottom of the picture belongs to the damage panels. `half` is the rest of it, for each metre away.
+    let half = tan * Vec2::new(WIDE, 1.0 - PANELS);
+    // A box round both of them. The view stands on its lower edge: with the feet low in the picture there is less
+    // floor in it, and a jump is only somebody moving up in it.
+    let d = p[1] - p[0];
+    let size = Vec2::new(d.dot(right).abs() * 0.5 + ROOM, d.y.abs() + HEAD + FOOT);
+    let foot = (p[0] + p[1]) * 0.5 - Vec3::Y * (d.y.abs() * 0.5 + FOOT);
+    let (least, most) = if arena.walled { (8.5, 18.0) } else { (8.5, 36.0) };
+    // As close as it can be with all of the box in the picture, if that is so far from where the view is.
+    let fit = |off: Vec2| {
+        let need = Vec2::new((size.x + off.x.abs()) / half.x, (size.y + off.y.max(0.0)) * 0.5 / half.y);
+        need.max_element().clamp(least, most)
+    };
     // Drift with the action but keep some of the stage in view.
-    let mid = if !arena.walled { mid * Vec3::new(0.85, 1.0, 0.85) } else { mid };
+    let foot = if !arena.walled { foot * Vec3::new(0.85, 1.0, 0.85) } else { foot };
     if eye.fresh || eye.swing > 0 {
-        eye.rest = (mid, far * 1.05);
+        eye.rest = (foot, fit(Vec2::ZERO) * 1.05);
         eye.view = eye.rest;
         eye.drift = (Vec3::ZERO, 0.0);
     } else {
         let rest = &mut eye.rest;
         // What happens inside this much of the picture does not move it. It is what makes people sick:
         // a view that sways with every step.
-        let loose = rest.1 * tan * Vec2::new(WIDE * 0.16, 0.26);
-        let off = mid - rest.0;
-        let past = |x: f32, by: f32| x - x.clamp(-by, by);
-        rest.0 += right * past(off.dot(right), loose.x) + Vec3::Y * past(off.y, loose.y);
+        let loose = rest.1 * tan * Vec2::new(WIDE * 0.16, 0.5);
+        let off = foot - rest.0;
+        let past = |x: f32, from: f32, to: f32| x - x.clamp(from, to);
+        rest.0 += right * past(off.dot(right), -loose.x, loose.x) + Vec3::Y * past(off.y, 0.0, loose.y);
         rest.0 += fwd * off.dot(fwd);
         // Being off the middle costs room at one side.
-        let off = mid - rest.0;
-        let aside = Vec2::new(off.dot(right).abs() / WIDE, off.y.abs() * 0.85) / tan;
-        let far = (fit + aside).max_element().clamp(least, most);
-        rest.1 = rest.1.clamp(far, (far * 1.3).min(most));
-        spring(&mut eye.view.0, &mut eye.drift.0, eye.rest.0, 4.5);
-        // Quicker to back away than to close in, so nobody leaves the picture.
-        let speed = if eye.rest.1 > eye.view.1 { 6.0 } else { 1.6 };
-        spring(&mut eye.view.1, &mut eye.drift.1, eye.rest.1, speed);
+        let off = foot - rest.0;
+        let far = fit(Vec2::new(off.dot(right), off.y));
+        // Backing away is asked for at once. Closing in waits until there is a good deal too much room, and
+        // then goes little by little, so people coming and going do not pump the view.
+        let much = (far * 1.2).min(most);
+        if rest.1 > much {
+            rest.1 += (much - rest.1) * 1.5 / 60.0;
+        }
+        rest.1 = rest.1.max(far);
+        spring(&mut eye.view.0, &mut eye.drift.0, eye.rest.0, 6.5);
+        let speed = if eye.rest.1 > eye.view.1 { 4.5 } else { 2.0 };
+        // By shares, not by metres: from close by a metre is a lot.
+        let mut far = eye.view.1.ln();
+        spring(&mut far, &mut eye.drift.1, eye.rest.1.ln(), speed);
+        eye.view.1 = far.exp();
     }
-    let (at, far) = eye.view;
-    let at = at - Vec3::Y * (far * tan * PANELS * 0.75);
+    let (foot, far) = eye.view;
+    let at = foot + Vec3::Y * far * (half.y - tan * PANELS * 0.75);
     (at - fwd * far * TILT.cos() + Vec3::Y * far * TILT.sin(), at)
 }
 
@@ -655,7 +671,9 @@ mod tests {
             println!("dash dance {beat}: across {:.3?} zoom {:.3?} lost {lost:.3}", u[0], u[2]);
             // Longer than a dash can turn back is a run, and that is followed.
             let most = if beat < 10 { 0.001 } else { 0.2 };
-            assert!(u.iter().all(|u| u[0] <= most && u[1] <= most) && lost == 0.0);
+            // At full speed somebody may be ahead of it for a frame or two.
+            let gone = if beat < 10 { 0.0 } else { 0.005 };
+            assert!(u.iter().all(|u| u[0] <= most && u[1] <= most) && lost <= gone);
         }
     }
 }

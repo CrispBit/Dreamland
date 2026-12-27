@@ -24,8 +24,8 @@ pub enum Shadows {
 
 #[derive(Resource, Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Quality {
-    /// Points of the picture on each side, of those there are on the screen.
-    pub scale: f32,
+    /// Lines of points the world is drawn with. 0, or more than there are on the screen: as many as there are.
+    pub lines: u32,
     pub shadows: Shadows,
     /// Smooth edges.
     pub smooth: bool,
@@ -37,19 +37,19 @@ pub struct Quality {
 
 impl Quality {
     pub const HIGH: Self = Self {
-        scale: 1.0,
+        lines: 0,
         shadows: Shadows::High,
         smooth: true,
         glow: true,
         grass: true,
     };
     pub const MEDIUM: Self = Self {
-        scale: 0.85,
+        lines: 1080,
         shadows: Shadows::Low,
         ..Self::HIGH
     };
     pub const LOW: Self = Self {
-        scale: 0.7,
+        lines: 720,
         shadows: Shadows::Off,
         smooth: false,
         glow: false,
@@ -107,8 +107,10 @@ fn outside(window: &Query<&Window, With<PrimaryWindow>>, shot: &Option<Res<Targe
     }
 }
 
-fn points(size: UVec2, scale: f32) -> UVec2 {
-    (size.as_vec2() * scale).round().as_uvec2().max(UVec2::splat(2))
+/// So many lines of points, in the shape of the screen, if that is fewer than the screen has.
+pub fn points(size: UVec2, lines: u32) -> Option<UVec2> {
+    let wide = (size.x * lines + size.y / 2) / size.y.max(1);
+    (0 < lines && lines < size.y).then_some(UVec2::new(wide.max(2), lines.max(2)))
 }
 
 fn blank(size: UVec2) -> Image {
@@ -117,28 +119,17 @@ fn blank(size: UVec2) -> Image {
 
 /// The world's camera counts in the same units as the screen, so whoever asks it where something is in the
 /// picture need not know how many points that has.
-fn into(picture: &Handle<Image>, scale: f32, unit: f32) -> RenderTarget {
+fn into(picture: &Handle<Image>, points: UVec2, size: UVec2, unit: f32) -> RenderTarget {
     RenderTarget::Image(ImageRenderTarget {
         handle: picture.clone(),
-        scale_factor: unit * scale,
+        scale_factor: unit * points.y as f32 / size.y as f32,
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn switch(
-    quality: Res<Quality>,
-    mut done: Local<Option<Quality>>,
-    cam: Single<Entity, With<Camera3d>>,
-    canvas: Query<Entity, With<Canvas>>,
-    window: Query<&Window, With<PrimaryWindow>>,
-    shot: Option<Res<Target>>,
-    mut images: ResMut<Assets<Image>>,
-    mut commands: Commands,
-) {
-    if *done == Some(*quality) {
+fn switch(quality: Res<Quality>, mut done: Local<Option<Quality>>, cam: Single<Entity, With<Camera3d>>, mut commands: Commands) {
+    if done.replace(*quality) == Some(*quality) {
         return;
     }
-    let was = done.replace(*quality);
     let mut e = commands.entity(*cam);
     e.insert(if quality.smooth { Msaa::Sample4 } else { Msaa::Off });
     if quality.glow {
@@ -146,24 +137,54 @@ fn switch(
     } else {
         e.remove::<Bloom>();
     }
-    if was.map_or(1.0, |w| w.scale) == quality.scale {
-        return;
-    }
-    canvas.iter().for_each(|c| commands.entity(c).despawn());
-    let screen = shot
-        .as_ref()
-        .map_or_else(RenderTarget::default, |t| RenderTarget::Image(t.0.clone().into()));
-    if quality.scale >= 1.0 {
-        commands.entity(*cam).insert((screen, IsDefaultUiCamera));
-        commands.remove_resource::<Picture>();
-        return;
-    }
+}
+
+/// Keep the picture as large as it should be, and in the shape of the window. If that is as large as the
+/// window itself, there is none.
+#[allow(clippy::too_many_arguments)]
+fn fit(
+    quality: Res<Quality>,
+    picture: Option<ResMut<Picture>>,
+    cam: Single<(Entity, &RenderTarget), With<Camera3d>>,
+    mut shown: Query<&mut ImageNode, With<Canvas>>,
+    canvas: Query<Entity, With<Canvas>>,
+    window: Query<&Window, With<PrimaryWindow>>,
+    shot: Option<Res<Target>>,
+    mut images: ResMut<Assets<Image>>,
+    mut commands: Commands,
+) {
     let (size, unit) = outside(&window, &shot, &images);
-    let picture = images.add(blank(points(size, quality.scale)));
+    let screen = || {
+        shot.as_ref()
+            .map_or_else(RenderTarget::default, |t| RenderTarget::Image(t.0.clone().into()))
+    };
+    let Some(want) = points(size, quality.lines) else {
+        if picture.is_some() {
+            canvas.iter().for_each(|c| commands.entity(c).despawn());
+            commands.entity(cam.0).insert((screen(), IsDefaultUiCamera));
+            commands.remove_resource::<Picture>();
+        }
+        return;
+    };
+    if let Some(mut picture) = picture {
+        let there = images.get(&picture.0).is_some_and(|i| i.size() == want);
+        let as_it_is = into(&picture.0, want, size, unit);
+        let same = |a: &RenderTarget, b: &RenderTarget| match (a, b) {
+            (RenderTarget::Image(a), RenderTarget::Image(b)) => a.scale_factor == b.scale_factor,
+            _ => false,
+        };
+        if !there || !same(cam.1, &as_it_is) {
+            picture.0 = images.add(blank(want));
+            commands.entity(cam.0).insert(into(&picture.0, want, size, unit));
+            shown.iter_mut().for_each(|mut n| n.image = picture.0.clone());
+        }
+        return;
+    }
+    let picture = images.add(blank(want));
     commands
-        .entity(*cam)
+        .entity(cam.0)
         .remove::<IsDefaultUiCamera>()
-        .insert(into(&picture, quality.scale, unit));
+        .insert(into(&picture, want, size, unit));
     let over = commands
         .spawn((
             Canvas,
@@ -171,7 +192,7 @@ fn switch(
             Camera { order: 1, ..default() },
             Msaa::Off,
             IsDefaultUiCamera,
-            screen,
+            screen(),
         ))
         .id();
     commands.spawn((
@@ -189,31 +210,6 @@ fn switch(
         ImageNode::new(picture.clone()),
     ));
     commands.insert_resource(Picture(picture));
-}
-
-/// Keep the picture the shape of the window.
-#[allow(clippy::too_many_arguments)]
-fn fit(
-    quality: Res<Quality>,
-    picture: Option<ResMut<Picture>>,
-    cam: Single<(Entity, &RenderTarget), With<Camera3d>>,
-    mut shown: Query<&mut ImageNode, With<Canvas>>,
-    window: Query<&Window, With<PrimaryWindow>>,
-    shot: Option<Res<Target>>,
-    mut images: ResMut<Assets<Image>>,
-    mut commands: Commands,
-) {
-    let Some(mut picture) = picture else { return };
-    let (size, unit) = outside(&window, &shot, &images);
-    let want = points(size, quality.scale);
-    let same = |t: &RenderTarget| matches!(t, RenderTarget::Image(t) if t.scale_factor == unit * quality.scale);
-    if images.get(&picture.0).is_some_and(|i| i.size() == want) && same(cam.1) {
-        return;
-    }
-    let new = images.add(blank(want));
-    commands.entity(cam.0).insert(into(&new, quality.scale, unit));
-    shown.iter_mut().for_each(|mut n| n.image = new.clone());
-    picture.0 = new;
 }
 
 #[allow(clippy::type_complexity)]
@@ -270,5 +266,23 @@ fn mow(quality: Res<Quality>, new: Query<(), Added<Turf>>, mut turf: Query<&mut 
         turf.iter_mut().for_each(|mut v| {
             v.set_if_neq(want);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_picture_has_the_shape_of_the_screen() {
+        let full = UVec2::new(2560, 1440);
+        assert_eq!(points(full, 1080), Some(UVec2::new(1920, 1080)));
+        assert_eq!(points(full, 720), Some(UVec2::new(1280, 720)));
+        // Nothing to gain by drawing more than can be shown.
+        for lines in [0, 1440, 2160] {
+            assert_eq!(points(full, lines), None);
+        }
+        assert_eq!(points(UVec2::new(3440, 1440), 1080), Some(UVec2::new(2580, 1080)));
+        assert_eq!(points(UVec2::ZERO, 720), None);
     }
 }

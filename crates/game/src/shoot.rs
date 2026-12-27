@@ -17,7 +17,7 @@
 //! Each run also writes DIR/sounds.txt, everything it would have played, for `art/sound/mixdown.py`.
 //! Add `--low` to any of them for the least work, and `--boxes` to see what hits and what can be hit.
 
-use crate::binds::{Act, Binds, Press};
+use crate::binds::{Act, Binds};
 use crate::controls::{self, Held};
 use crate::{Match, Screen};
 use bevy::app::ScheduleRunnerPlugin;
@@ -39,10 +39,8 @@ use std::time::Duration;
 #[derive(Clone, PartialEq)]
 enum Show {
     Menu,
-    /// Lesson times ten, plus the step.
-    /// Which, and whether with the keyboard only.
-    /// Which steps, whether for the keyboard alone, and whether as a film.
-    Training(Vec<u32>, bool, bool),
+    /// Which steps, as ten times the lesson and the step, and whether as a film.
+    Training(Vec<u32>, bool),
     Fight(Vec<u32>, bool),
     /// Ticks after each blow to look at.
     Hits(Vec<u32>),
@@ -98,10 +96,7 @@ impl Plan {
         let ticks = || extra.split(',').filter_map(|s| s.parse().ok()).collect::<Vec<u32>>();
         let show = match args.get(2).map(String::as_str) {
             Some("menu") => Show::Menu,
-            Some("training") => {
-                let with = |w: &str| args.iter().skip(4).any(|a| a == w);
-                Show::Training(ticks(), with("alone"), with("film"))
-            }
+            Some("training") => Show::Training(ticks(), args.iter().skip(4).any(|a| a == "film")),
             Some("moves") => Show::Moves(match extra.as_str() {
                 "robot" => Kind::Robot,
                 "flyer" => Kind::Flyer,
@@ -218,69 +213,8 @@ fn nearest(stick: Vec2) -> Held {
     h
 }
 
-/// The same hands with a mouse: a direction is held, and the mouse says where the attack goes.
-fn clicks(i: Input, stick: Vec2, to: Vec2, f: &dreamland_fight::Fighter) -> (Held, Option<Vec2>) {
-    let c = i.cstick();
-    let mut held = Held::default();
-    let mut aim = None;
-    let side = |v: Vec2| Vec2::new(if v.x == 0.0 { to.x } else { v.x }.signum(), 0.12).normalize();
-    let (up, down) = (
-        Vec2::new(0.35 * to.x.signum(), 1.0).normalize(),
-        Vec2::new(0.3 * to.x.signum(), -1.0).normalize(),
-    );
-    let press = |a, on: bool, held: &mut Held| {
-        if on {
-            *held = held.with(a);
-        }
-    };
-    if c.length() > 0.6 {
-        press(Act::Smash, true, &mut held);
-        aim = Some(match c {
-            c if c.y > c.x.abs() => up,
-            c if -c.y > c.x.abs() => down,
-            c => side(c),
-        });
-    } else if i.held(b::ATTACK) || c.y > 0.2 {
-        press(Act::Attack, true, &mut held);
-        aim = match () {
-            _ if c.y > 0.2 => Some(up),
-            _ if i.held(b::DOWN) => Some(down),
-            _ if stick.length() > 0.25 => Some(side(stick)),
-            _ => None,
-        };
-    } else if i.held(b::SPECIAL) {
-        press(Act::Special, true, &mut held);
-        aim = match () {
-            _ if i.held(b::JUMP) => Some(Vec2::new(stick.x.clamp(-0.6, 0.6) + 0.05, 1.0).normalize()),
-            _ if i.held(b::DOWN) => Some(down),
-            _ if stick.length() > 0.25 => Some(side(stick)),
-            _ => None,
-        };
-    } else if i.held(b::GRAB) {
-        press(Act::Grab, true, &mut held);
-        aim = Some(side(stick));
-    }
-    let hits = held != Held::default();
-    press(Act::Jump, i.held(b::JUMP) && !(hits && i.held(b::SPECIAL)), &mut held);
-    press(Act::Shield, i.held(b::SHIELD), &mut held);
-    press(Act::Down, i.held(b::DOWN) && !hits, &mut held);
-    // Which way to throw is only asked with a direction.
-    if matches!(f.action, Action::Holding { .. }) && !hits && stick.length() > 0.25 {
-        aim = Some(side(stick));
-    }
-    (held, aim)
-}
-
 #[allow(clippy::too_many_arguments)]
-fn typing(
-    mut plan: ResMut<Plan>,
-    m: Res<Match>,
-    eye: Res<crate::camera::Eye>,
-    binds: Res<Binds>,
-    mut keys: ResMut<ButtonInput<KeyCode>>,
-    mut mouse: ResMut<ButtonInput<MouseButton>>,
-    mut hand: Option<ResMut<controls::Hand>>,
-) {
+fn typing(mut plan: ResMut<Plan>, m: Res<Match>, eye: Res<crate::camera::Eye>, binds: Res<Binds>, mut keys: ResMut<ButtonInput<KeyCode>>) {
     let Some(t) = &mut plan.typist else { return };
     let w = &m.fight;
     if w.time == t.last {
@@ -289,44 +223,28 @@ fn typing(
     t.last = w.time;
     let i = t.bot.act(w, 0);
     let stick = controls::seen(i.stick(), eye.forward);
-    let mut way = nearest(stick);
+    let way = nearest(stick);
     let c = i.cstick();
     let mut held = Held::default();
-    if let Some(hand) = &mut hand {
-        let f = &w.fighters;
-        let to = controls::seen(flat(f[1].pos - f[0].pos), eye.forward);
-        let (what, aim) = clicks(i, stick, to, &f[0]);
-        held = what;
-        if let Some(aim) = aim {
-            hand.0 = aim;
-            // There has to be a direction for the mouse to turn, or it is a jab.
-            if way == Held::default() {
-                way = Held::default().with(if to.x < 0.0 { Act::Left } else { Act::Right });
-            }
-        } else if held == Held::default() {
-            // Idly on the opponent.
-            let rest = flat(f[1].pos - f[0].pos).length().max(0.5);
-            let rest = Vec2::new(to.x.signum() * rest, f[1].pos.y - f[0].pos.y).normalize();
-            hand.0 = hand.0.lerp(rest, 0.12).normalize_or(rest);
-        }
-    } else {
-        for (act, on) in [
-            (Act::Up, c.y > 0.2 && c.y <= 0.6),
-            (Act::Tilt, i.held(b::ATTACK) && (i.held(b::DOWN) || c.y > 0.2 && c.y <= 0.6)),
-            (Act::SmashUp, c.y > 0.6),
-            (Act::SmashDown, c.y < -0.6),
-            (Act::SmashLeft, c.x < -0.6),
-            (Act::SmashRight, c.x > 0.6),
-            (Act::Attack, i.held(b::ATTACK)),
-            (Act::Special, i.held(b::SPECIAL)),
-            (Act::Jump, i.held(b::JUMP)),
-            (Act::Shield, i.held(b::SHIELD)),
-            (Act::Grab, i.held(b::GRAB)),
-            (Act::Down, i.held(b::DOWN)),
-        ] {
-            if on {
-                held = held.with(act);
-            }
+    for (act, on) in [
+        (Act::Up, c.y > 0.2 && c.y <= 0.6),
+        (
+            Act::Tilt,
+            i.held(b::ATTACK) && (i.held(b::DOWN) || c.y > 0.2 && c.y <= 0.6) || (0.25..0.7).contains(&stick.length()),
+        ),
+        (Act::SmashUp, c.y > 0.6),
+        (Act::SmashDown, c.y < -0.6),
+        (Act::SmashLeft, c.x < -0.6),
+        (Act::SmashRight, c.x > 0.6),
+        (Act::Attack, i.held(b::ATTACK)),
+        (Act::Special, i.held(b::SPECIAL)),
+        (Act::Jump, i.held(b::JUMP)),
+        (Act::Shield, i.held(b::SHIELD)),
+        (Act::Grab, i.held(b::GRAB)),
+        (Act::Down, i.held(b::DOWN)),
+    ] {
+        if on {
+            held = held.with(act);
         }
     }
     // Fingers are not that quick, except when something has to go somewhere.
@@ -334,48 +252,26 @@ fn typing(
         (t.way, t.since) = (way, w.time);
     }
     let held = held.and(t.way);
-    for a in binds.acts() {
-        // Whatever the mouse can do, it does.
-        let first = |mouse: bool| {
-            binds
-                .all(a)
-                .find(|p| matches!(p, Press::Mouse(_)) == mouse && !matches!(p, Press::Pad(_)))
-        };
-        match first(hand.is_some()).or(first(false)) {
-            Some(Press::Mouse(b)) if held.has(a) => mouse.press(b),
-            Some(Press::Mouse(b)) => mouse.release(b),
-            Some(Press::Key(k)) if held.has(a) => keys.press(k),
-            Some(Press::Key(k)) => keys.release(k),
-            _ => {}
+    for a in Act::ALL {
+        if let Some(k) = binds.keys(a).first() {
+            if held.has(a) { keys.press(*k) } else { keys.release(*k) }
         }
     }
 }
 
 /// Writes down what was held, where the stick went, where the opponent is, and what came of it.
-fn typed(
-    mut plan: ResMut<Plan>,
-    m: Res<Match>,
-    c: Res<controls::Controls>,
-    eye: Res<crate::camera::Eye>,
-    binds: Res<Binds>,
-    cam: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
-) {
+fn typed(mut plan: ResMut<Plan>, m: Res<Match>, c: Res<controls::Controls>, eye: Res<crate::camera::Eye>) {
     use std::fmt::Write;
     if plan.typist.is_none() {
         return;
     }
     let f = &m.fight.fighters;
     let to = controls::seen(flat(f[1].pos - f[0].pos), eye.forward);
-    let keys: Vec<String> = (binds.acts().filter(|a| c.acts.has(*a))).map(|a| format!("{a:?}")).collect();
-    // Where the mouse is drawn: his chest in the picture, and the way it points from there.
-    let chest = cam
-        .iter()
-        .next()
-        .and_then(|(c, at)| c.world_to_ndc(at, f[0].pos + Vec3::Y))
-        .unwrap_or_default();
-    let aim = c.aim.unwrap_or_default();
+    let keys: Vec<String> = (Act::ALL.into_iter().filter(|a| c.acts.has(*a)))
+        .map(|a| format!("{a:?}"))
+        .collect();
     let line = format!(
-        "{}|{}|{:.3} {:.3}|{:.3} {:.3}|{:?}|{}|{:.0} {:.0}|{} {}|{:.4} {:.4}|{:.3} {:.3}",
+        "{}|{}|{:.3} {:.3}|{:.3} {:.3}|{:?}|{}|{:.0} {:.0}|{} {}",
         m.fight.time,
         keys.join(" "),
         c.screen.x,
@@ -388,10 +284,6 @@ fn typed(
         f[1].percent,
         f[0].stocks,
         f[1].stocks,
-        chest.x,
-        chest.y,
-        aim.x,
-        aim.y
     );
     let _ = writeln!(plan.pressed, "{line}");
 }
@@ -727,16 +619,14 @@ fn run(
     let mut done = false;
     match &show {
         // Each lesson asked for is shown being done.
-        Show::Training(all, alone, film) => {
+        Show::Training(all, film) => {
             let long = if *film { 330 } else { 130 };
             let now = frame.saturating_sub(WARMUP);
             let (i, t) = ((now / long) as usize, now % long);
             match all.get(i) {
                 Some(n) if t == 0 && frame >= WARMUP => {
                     let (lesson, step) = ((n / 10) as usize, (n % 10) as usize);
-                    let (t, m) = crate::training::Training::pose(lesson, step, true, *alone);
-                    let alone = *alone;
-                    commands.queue(move |w: &mut bevy::prelude::World| w.resource_mut::<crate::binds::Binds>().alone = alone);
+                    let (t, m) = crate::training::Training::pose(lesson, step, true);
                     commands.insert_resource(t);
                     commands.insert_resource(m);
                     // Set again, it would be left and entered anew.
@@ -785,7 +675,7 @@ fn run(
                 commands.insert_resource(crate::pads::pose(9, true, None));
                 commands.queue(|w: &mut bevy::prelude::World| {
                     let mut b = w.resource_mut::<crate::binds::Binds>();
-                    (b.alone, b.cube) = (true, true);
+                    b.cube = true;
                 });
             }
             if frame == WARMUP + 760 || frame == WARMUP + 800 {
@@ -854,13 +744,6 @@ fn run(
                         way: default(),
                         since: 0,
                         last: 0,
-                    });
-                    let mouse = std::env::args().any(|a| a == "mouse");
-                    commands.queue(move |w: &mut bevy::prelude::World| {
-                        w.resource_mut::<crate::binds::Binds>().alone = !mouse;
-                        if mouse {
-                            w.insert_resource(controls::Hand(Vec2::X));
-                        }
                     });
                 }
                 let on = std::env::args().find_map(|a| a.strip_prefix("on=").map(String::from));
