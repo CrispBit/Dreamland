@@ -233,7 +233,7 @@ const TILT: f32 = 0.05;
 const ROOM: f32 = 2.3;
 /// How far the picture has to go under their feet, and over them to have room above their heads.
 const FOOT: f32 = 0.3;
-const HEAD: f32 = 2.1;
+const HEAD: f32 = 2.4;
 /// Share of the picture, from the bottom, that the fighters stay out of.
 const PANELS: f32 = 0.2;
 
@@ -323,12 +323,22 @@ fn watch(eye: &mut Eye, w: &World, me: usize) -> (Vec3, Vec3) {
     // Whoever is out for good is nowhere: stay with the other.
     let pa = if matches!(a.action, Action::Out) { soon(c) } else { soon(a) };
     let pc = if matches!(c.action, Action::Out) { pa } else { soon(c) };
-    across(eye, &a.arena, [pa, pc], w.line)
+    // A jump is seen to its top from when it begins: backing away once they are up there is too late, and has to
+    // be so quick that it shows.
+    let top = [a, c].map(|f| {
+        let up = if f.grounded || matches!(f.action, Action::Out) {
+            0.0
+        } else {
+            f.vel.y.max(0.0)
+        };
+        seen(f.pos + Vec3::Y * up * up / (2.0 * f.stats().gravity)).y
+    });
+    across(eye, &a.arena, [pa, pc], top[0].max(top[1]), w.line)
 }
 
 /// From the side, wide enough for both, and always square to the line they fight on, so what goes along it
 /// goes straight across the picture.
-fn across(eye: &mut Eye, arena: &Arena, p: [Vec3; 2], line: Vec2) -> (Vec3, Vec3) {
+fn across(eye: &mut Eye, arena: &Arena, p: [Vec3; 2], top: f32, line: Vec2) -> (Vec3, Vec3) {
     eye.forward = dreamland_fight::world::up(line);
     let fwd = Vec3::new(eye.forward.x, 0.0, eye.forward.y);
     let right = Vec3::new(-fwd.z, 0.0, fwd.x);
@@ -338,7 +348,8 @@ fn across(eye: &mut Eye, arena: &Arena, p: [Vec3; 2], line: Vec2) -> (Vec3, Vec3
     // A box round both of them. The view stands on its lower edge: with the feet low in the picture there is less
     // floor in it, and a jump is only somebody moving up in it.
     let d = p[1] - p[0];
-    let size = Vec2::new(d.dot(right).abs() * 0.5 + ROOM, d.y.abs() + HEAD + FOOT);
+    let low = p[0].y.min(p[1].y);
+    let size = Vec2::new(d.dot(right).abs() * 0.5 + ROOM, (d.y.abs()).max(top - low) + HEAD + FOOT);
     let foot = (p[0] + p[1]) * 0.5 - Vec3::Y * (d.y.abs() * 0.5 + FOOT);
     let (least, most) = if arena.walled { (8.5, 18.0) } else { (8.5, 36.0) };
     // As close as it can be with all of the box in the picture, if that is so far from where the view is.
@@ -356,7 +367,7 @@ fn across(eye: &mut Eye, arena: &Arena, p: [Vec3; 2], line: Vec2) -> (Vec3, Vec3
         let rest = &mut eye.rest;
         // What happens inside this much of the picture does not move it. It is what makes people sick:
         // a view that sways with every step.
-        let loose = rest.1 * tan * Vec2::new(WIDE * 0.16, 0.5);
+        let loose = rest.1 * tan * Vec2::new(WIDE * 0.16, 0.7);
         let off = foot - rest.0;
         let past = |x: f32, from: f32, to: f32| x - x.clamp(from, to);
         rest.0 += right * past(off.dot(right), -loose.x, loose.x) + Vec3::Y * past(off.y, 0.0, loose.y);
@@ -371,8 +382,22 @@ fn across(eye: &mut Eye, arena: &Arena, p: [Vec3; 2], line: Vec2) -> (Vec3, Vec3
             rest.1 += (much - rest.1) * 1.5 / 60.0;
         }
         rest.1 = rest.1.max(far);
+        // Up and down more softly, and up most of all: a jump is over before the view has gone with it.
+        let (mut up, mut lift) = (eye.view.0.y, eye.drift.0.y);
+        // While it is still backing away from a high jump it looks up a little too, and whoever is down there is
+        // behind the panels for a moment rather than the other one out of the picture.
+        let high = (size.y * 0.5 / half.y).min(most) - eye.view.1;
+        let short = (high * half.y * 1.6).clamp(0.0, eye.view.1 * tan * PANELS * 1.5);
+        let to = eye.rest.0.y + short;
+        let speed = if to < up { 6.0 } else { 5.5 };
+        spring(&mut up, &mut lift, to, speed);
         spring(&mut eye.view.0, &mut eye.drift.0, eye.rest.0, 6.5);
-        let speed = if eye.rest.1 > eye.view.1 { 4.5 } else { 2.0 };
+        (eye.view.0.y, eye.drift.0.y) = (up, lift);
+        let speed = match eye.rest.1 > eye.view.1 {
+            true if high > 0.0 => 6.0,
+            true => 4.5,
+            false => 2.0,
+        };
         // By shares, not by metres: from close by a metre is a lot.
         let mut far = eye.view.1.ln();
         spring(&mut far, &mut eye.drift.1, eye.rest.1.ln(), speed);
@@ -643,22 +668,62 @@ mod tests {
         (std::array::from_fn(|k| [(sum[k] / n).sqrt(), turns[k] / n * 60.0]), lost / n)
     }
 
+    /// Nobody jumps out of the picture, however they jump.
+    #[test]
+    fn a_jump_stays_in_the_picture() {
+        use dreamland_fight::button as b;
+        for (name, run, twice) in [
+            ("up", 0.0, false),
+            ("run", 1.0, false),
+            ("up twice", 0.0, true),
+            ("run twice", 1.0, true),
+        ] {
+            for kind in [Kind::Third, Kind::Robot, Kind::Ball] {
+                let (mut w, mut eye) = (World::new([kind, Kind::Third]), Eye::default());
+                let mut top = f32::MIN;
+                for i in 0..160 {
+                    let go = if (60..110).contains(&i) { run } else { 0.0 };
+                    let jump = (70..82).contains(&i) || twice && (92..100).contains(&i);
+                    let side = w.fighters[0].facing * go;
+                    w.step([Input::new(side, Vec2::ZERO, if jump { b::JUMP } else { 0 }), Input::default()]);
+                    let (pos, at) = watch(&mut eye, &w, 0);
+                    eye.fresh = false;
+                    let look = Transform::from_translation(pos).looking_at(at, Vec3::Y).to_matrix().inverse();
+                    let head = look.transform_point3(w.fighters[0].pos + Vec3::Y * 1.75);
+                    top = top.max(-(head.y / head.z) / (LENS * 0.5).tan());
+                }
+                println!("{name} {kind:?}: head at {top:.2} of the way up");
+                // The quickest double jump there is may hide the top of a head for a moment.
+                assert!(top < if twice { 1.15 } else { 0.9 }, "{name} {kind:?} {top}");
+            }
+        }
+    }
+
     /// A view that sways or pumps with every step makes people sick. Before it had a middle in which nothing
     /// moves it, it slid by a third of the picture each second and turned back seven times in a dash dance.
     #[test]
     fn the_view_is_calm() {
         use dreamland_fight::bot::{Bot, Level, Policy};
         for kinds in [[Kind::Third, Kind::Third], [Kind::Third, Kind::Robot], [Kind::Third, Kind::Flyer]] {
-            for seed in [3, 8] {
+            let mut mean = [0.0; 4];
+            // Bots with neighbouring seeds play the same.
+            for seed in (1..25).step_by(2) {
                 let mut bots = [Bot::new(Level::Hard, seed), Bot::new(Level::Hard, seed + 50)];
                 let (u, lost) = unrest(|_, w| std::array::from_fn(|i| bots[i].act(w, i)), kinds);
                 println!(
                     "{kinds:?} {seed}: across {:.3?} up {:.3?} zoom {:.3?} lost {lost:.3}",
                     u[0], u[1], u[2]
                 );
-                assert!(u[0][0] < 0.2 && u[1][0] < 0.12 && u[2][0] < 0.33 && u.iter().all(|u| u[1] < 0.9));
-                assert!(lost < 0.03, "{lost}");
+                // The liveliest match there is, and below what they are like on the whole.
+                assert!(u[0][0] < 0.23 && u[1][0] < 0.13 && u[2][0] < 0.33 && u.iter().all(|u| u[1] < 0.9));
+                assert!(lost < 0.045, "{lost}");
+                for (m, x) in mean.iter_mut().zip([u[0][0], u[1][0], u[2][0], lost]) {
+                    *m += x / 12.0;
+                }
             }
+            println!("{kinds:?} on the whole: {mean:.3?}");
+            let most = [0.18, 0.08, 0.27, 0.015];
+            assert!(mean.iter().zip(most).all(|(m, most)| *m < most), "{kinds:?} {mean:?}");
         }
         for beat in [4, 8, 12, 18] {
             let (u, lost) = unrest(

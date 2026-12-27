@@ -220,6 +220,8 @@ pub struct Fighter {
     pub rushed: bool,
     /// Turning over in a second jump: 1 forward, -1 backward, 0 not at all.
     pub flip: i8,
+    /// The way he jumped off the ground, seen from the way he faces: 1 ahead, -1 back, 0 straight up.
+    pub hop: i8,
     pub charge: u16,
     /// Which hit groups of the current move already connected.
     pub hit_groups: u8,
@@ -339,6 +341,7 @@ impl Fighter {
             fast_fall: false,
             rushed: false,
             flip: 0,
+            hop: 0,
             up: 0.0,
             flick: 999,
             braced: 999,
@@ -418,6 +421,7 @@ impl Fighter {
         self.action = action;
         self.frame = 0;
         self.flip = 0;
+        self.hop = 0;
     }
 
     pub fn right(&self) -> Vec2 {
@@ -781,6 +785,8 @@ impl Fighter {
                     (self.vel.x, self.vel.z) = (v.x, v.y);
                     self.fast_fall = false;
                     self.set(Action::Air);
+                    let ahead = stick.dot(self.facing);
+                    self.hop = i8::from(ahead > 0.3) - i8::from(ahead < -0.3);
                     self.events.push(Cue::Jump);
                 }
             }
@@ -1694,7 +1700,7 @@ impl Fighter {
                     } else if self.fast_fall {
                         -s.fast_fall
                     } else {
-                        (self.vel.y - s.gravity).max(-terminal)
+                        (self.vel.y - if free { s.gravity } else { s.heft }).max(-terminal)
                     };
                 }
             }

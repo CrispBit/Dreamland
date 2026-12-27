@@ -339,7 +339,7 @@ fn ahead(f: &Fighter, n: u16) -> Vec3 {
     let (mut pos, mut fall, mut knock) = (f.pos, f.vel.y, f.knock);
     for _ in 0..n.saturating_sub(f.hitlag) {
         if !f.grounded {
-            fall = (fall - s.gravity).max(-s.fall);
+            fall = (fall - s.heft).max(-s.fall);
         }
         let k = knock.length();
         knock *= (k - 0.051 * U).max(0.0) / k.max(1e-6);

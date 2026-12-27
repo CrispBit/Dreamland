@@ -211,6 +211,8 @@ pub fn solve(bones: &[Rest], hips: Vec3, p: &Pose, x: &Extra, out: &mut [Posed])
         let c = Vec3::new(0.0, hips.y, 0.0);
         c + lean * (model(t) - c) + if p.lean.x.abs() > 1.0 { model(p.hips) } else { Vec3::ZERO }
     };
+    // A robot's spikes point wherever it wants.
+    let human = bones.iter().any(|b| matches!(b.role, Role::Fore(_)));
     let mut middle = [[Vec3::ZERO; 2]; 2];
     for (i, b) in bones.iter().enumerate() {
         let up = b.parent.map_or(Posed::REST, |q| out[q]);
@@ -258,7 +260,17 @@ pub fn solve(bones: &[Rest], hips: Vec3, p: &Pose, x: &Extra, out: &mut [Posed])
             Role::Foot(s) => {
                 size *= p.paws[s];
                 // Flat to the ground unless told otherwise.
-                lean * tilt(Vec3::new(p.toes[s] - libm::atanf(x.slope.y), 0.0, 0.0))
+                let flat = lean * tilt(Vec3::new(p.toes[s] - libm::atanf(x.slope.y), 0.0, 0.0));
+                // Off the ground it belongs to the shin, and goes no further than an ankle does.
+                let free = ((place(p.feet[s]).y - 0.16) / 0.24).clamp(0.0, 1.0);
+                if human && free > 0.0 {
+                    let toe = pt.inverse() * flat * Vec3::NEG_Z;
+                    let pitch = libm::atan2f(-toe.y, -toe.z).clamp(-0.45, 0.95);
+                    let aside = libm::asinf(toe.x.clamp(-1.0, 1.0)).clamp(-0.25, 0.25);
+                    flat.slerp(pt * tilt(Vec3::new(pitch, aside, 0.0)), free)
+                } else {
+                    flat
+                }
             }
             Role::Finger(axis, amount) => pt * Quat::from_axis_angle(axis, amount * p.fist),
             Role::Follow => pt,

@@ -32,7 +32,8 @@ impl Stuff {
     /// How far it may bend from its shape, as a share of its length.
     fn give(self) -> f32 {
         match self {
-            Stuff::Knit => 2.0,
+            // Up on top of a raised thigh, but never folded back on itself.
+            Stuff::Knit => 1.15,
             Stuff::Hair => 0.75,
         }
     }
@@ -61,7 +62,8 @@ pub struct Soft {
     /// Hip and knee, left and right.
     legs: Option<[[usize; 2]; 2]>,
     owned: Vec<bool>,
-    was: Option<Transform>,
+    /// Where the body was, and for each bead the bone its chain grows from.
+    was: Option<(Transform, Vec<Transform>)>,
     left: f32,
 }
 
@@ -153,17 +155,27 @@ impl Soft {
         // Beads live in the world, so that turning and stopping throw them about.
         let target: Vec<Vec3> = self.beads.iter().map(|b| *whole * posed[b.bone].pos).collect();
         let fixed: Vec<Vec3> = self.beads.iter().map(|b| *whole * posed[b.root].pos).collect();
-        let was = self.was.replace(*whole);
-        let Some(was) = was.filter(|w| w.translation.distance(whole.translation) < 1.5) else {
+        let holds: Vec<Transform> = self
+            .beads
+            .iter()
+            .map(|b| {
+                let up = posed[plan[b.root].parent.unwrap_or(b.root)];
+                *whole * Transform::from_translation(up.pos).with_rotation(up.turn)
+            })
+            .collect();
+        let was = self.was.replace((*whole, holds.clone()));
+        let Some((_, was)) = was.filter(|w| w.0.translation.distance(whole.translation) < 1.5) else {
             for (b, t) in self.beads.iter_mut().zip(&target) {
                 (b.pos, b.old) = (*t, *t);
             }
             return;
         };
         // They are carried along by the body, all but a little. Otherwise a dash, at Melee's speeds,
-        // would leave them standing in the air.
-        let carry = |p: Vec3| *whole * was.compute_affine().inverse().transform_point3(p);
-        for b in &mut self.beads {
+        // would leave them standing in the air. It is the hips or the head that carry them: those drop in a
+        // crouch while the body as a whole goes nowhere.
+        for ((b, now), was) in self.beads.iter_mut().zip(&holds).zip(&was) {
+            let back = was.compute_affine().inverse();
+            let carry = |p: Vec3| *now * back.transform_point3(p);
             let lag = if dt > 0.0 { b.stuff.lag() } else { 0.0 };
             let (p, o) = (carry(b.pos), carry(b.old));
             let left = (b.pos - p) * lag;

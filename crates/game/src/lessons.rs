@@ -1163,6 +1163,8 @@ fn air_grab(l: &Look, then: Held) -> Held {
         Action::Holding { .. } if f.frame > 8 => then,
         Action::Dash | Action::Run => NONE,
         _ if l.free() && gap > 0.9 => l.go(l.to()),
+        // Run past: round again, without going anywhere.
+        _ if l.free() && f.facing.dot(l.to()) < 0.0 => l.go(l.to()).and(keys(&[Act::Tilt])),
         _ if l.free() && matches!(o.action, Action::JumpSquat { .. }) => keys(&[Act::Jump]),
         Action::JumpSquat { .. } => keys(&[Act::Jump]),
         Action::Air if !o.grounded && f.frame > 2 && (o.pos.y - f.pos.y).abs() < 0.6 => l.tap(Act::Grab),

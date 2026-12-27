@@ -28,7 +28,10 @@ pub enum Kind {
 #[derive(Clone, Copy, Debug)]
 pub struct Stats {
     pub weight: f32,
+    /// How soon a jump slows down.
     pub gravity: f32,
+    /// The same for somebody thrown about by a hit: heavier, or they would hang there.
+    pub heft: f32,
     pub fall: f32,
     pub fast_fall: f32,
     pub walk: f32,
@@ -69,10 +72,12 @@ pub struct Flight {
 }
 
 // Everyone falls fast. That is what makes jumps quick and lets hits link: a fighter that floats away
-// after a hit cannot be followed. `examples/combos.rs` measures it.
+// after a hit cannot be followed. `examples/combos.rs` measures it. A jump still takes its time on the way
+// up, as Falcon's does in Melee: it leaves the ground at no great speed and slows down over some 20 frames.
 const THIRD: Stats = Stats {
     weight: 82.0,
-    gravity: 0.2 * U,
+    gravity: 0.15 * U,
+    heft: 0.2 * U,
     fall: 2.8 * U,
     fast_fall: 3.5 * U,
     walk: 0.55 * U,
@@ -80,9 +85,9 @@ const THIRD: Stats = Stats {
     run: 1.55 * U,
     traction: 0.08 * U,
     jump_squat: 4,
-    short_hop: 2.15 * U,
-    full_hop: 3.7 * U,
-    air_jump: 3.5 * U,
+    short_hop: 1.86 * U,
+    full_hop: 3.2 * U,
+    air_jump: 3.03 * U,
     air_jumps: 1,
     air_speed: 1.0 * U,
     air_accel: 0.08 * U,
@@ -105,7 +110,8 @@ const THIRD: Stats = Stats {
 
 const ROBOT: Stats = Stats {
     weight: 120.0,
-    gravity: 0.17 * U,
+    gravity: 0.145 * U,
+    heft: 0.17 * U,
     fall: 2.7 * U,
     fast_fall: 3.4 * U,
     walk: 0.45 * U,
@@ -113,9 +119,9 @@ const ROBOT: Stats = Stats {
     run: 1.4 * U,
     traction: 0.07 * U,
     jump_squat: 4,
-    short_hop: 1.95 * U,
-    full_hop: 3.35 * U,
-    air_jump: 3.0 * U,
+    short_hop: 1.8 * U,
+    full_hop: 3.09 * U,
+    air_jump: 2.77 * U,
     air_jumps: 1,
     air_speed: 1.1 * U,
     air_accel: 0.08 * U,
@@ -149,7 +155,8 @@ const FLYER: Stats = Stats {
 /// Broad and low, and nobody rolls faster.
 const BALL: Stats = Stats {
     weight: 100.0,
-    gravity: 0.19 * U,
+    gravity: 0.145 * U,
+    heft: 0.19 * U,
     fall: 2.75 * U,
     fast_fall: 3.45 * U,
     walk: 0.45 * U,
@@ -157,9 +164,9 @@ const BALL: Stats = Stats {
     run: 1.7 * U,
     traction: 0.07 * U,
     jump_squat: 4,
-    short_hop: 2.0 * U,
-    full_hop: 3.5 * U,
-    air_jump: 3.2 * U,
+    short_hop: 1.75 * U,
+    full_hop: 3.06 * U,
+    air_jump: 2.8 * U,
     air_jumps: 1,
     air_speed: 1.15 * U,
     air_accel: 0.085 * U,

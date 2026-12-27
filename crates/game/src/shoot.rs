@@ -116,7 +116,7 @@ impl Plan {
             ),
             Some("storyfilm") => Show::Story(spans(&ticks())),
             Some("hits") => Show::Hits(vec![1, 6, 14, 24]),
-            Some("film" | "keys" | "tour" | "sky" | "ledge" | "charge") => Show::Fight(spans(&ticks()), true),
+            Some("film" | "keys" | "tour" | "sky" | "ledge" | "charge" | "acts") => Show::Fight(spans(&ticks()), true),
             // As a player would see it.
             Some("play") => Show::Fight(ticks(), true),
             _ => Show::Fight(ticks(), false),
@@ -137,6 +137,7 @@ impl Plan {
                 Some("sky") => Some(sky),
                 Some("ledge") => Some(ledge),
                 Some("charge") => Some(charge),
+                Some("acts") => Some(acts),
                 _ => None,
             },
             foe: match args.get(4).map(String::as_str) {
@@ -480,6 +481,47 @@ fn charge(w: &World) -> Input {
     }
 }
 
+/// How long each of `acts` has.
+const ACT: u32 = 70;
+
+/// Jumps every way and then each plain attack, one after another, at nobody.
+fn acts(w: &World) -> Input {
+    let f = &w.fighters[0];
+    let Some(t) = w.time.checked_sub(150) else {
+        return Input::default();
+    };
+    let (n, t) = (t / ACT, t % ACT);
+    let (ahead, side) = (f.facing, |x: f32| f.facing * x);
+    let go = |stick: Vec2, c: Vec2, buttons: u8| Input::new(stick, c, buttons);
+    let hop = |c: Vec2, air: u8| match t {
+        0..=11 => go(Vec2::ZERO, Vec2::ZERO, b::JUMP),
+        14..=15 => go(Vec2::ZERO, c, air),
+        _ => Input::default(),
+    };
+    let still = |stick: Vec2, c: Vec2, buttons: u8| if t < 2 { go(stick, c, buttons) } else { Input::default() };
+    match n {
+        // Ahead, back, and straight up.
+        0 | 1 if t < 34 => go(side(if n == 0 { 1.0 } else { -1.0 }), Vec2::ZERO, if t < 12 { b::JUMP } else { 0 }),
+        2 => hop(Vec2::ZERO, 0),
+        3 if t < 2 || (14..16).contains(&t) || (28..30).contains(&t) => go(Vec2::ZERO, Vec2::ZERO, b::ATTACK),
+        4 => still(ahead * 0.5, Vec2::ZERO, b::ATTACK),
+        5 => still(Vec2::ZERO, Vec2::Y * 0.5, b::ATTACK),
+        6 if t < 14 => go(Vec2::ZERO, Vec2::ZERO, b::DOWN | if t > 10 { b::ATTACK } else { 0 }),
+        // Off the platform if he was on one, so once more on the floor.
+        6 if (40..46).contains(&t) => go(Vec2::ZERO, Vec2::ZERO, b::DOWN | if t > 43 { b::ATTACK } else { 0 }),
+        7 => still(Vec2::ZERO, w.side(ahead), 0),
+        8 => still(Vec2::ZERO, Vec2::Y, 0),
+        9 => still(Vec2::ZERO, Vec2::NEG_Y, 0),
+        10 => hop(Vec2::ZERO, b::ATTACK),
+        11 => hop(w.side(ahead), 0),
+        12 => hop(w.side(-ahead), 0),
+        13 => hop(Vec2::Y, 0),
+        14 => hop(Vec2::NEG_Y, 0),
+        15 if t < 22 => go(ahead, Vec2::ZERO, if t > 19 { b::ATTACK } else { 0 }),
+        _ => Input::default(),
+    }
+}
+
 /// Off the edge and back over it, then up onto a platform by its edge.
 fn ledge(w: &World) -> Input {
     let f = &w.fighters[0];
@@ -718,6 +760,17 @@ fn run(
             }
         }
         Show::Fight(ticks, play) => {
+            // Near enough to see where the feet are.
+            if let Some(m) = &m
+                && std::env::args().any(|a| a == "close")
+            {
+                let f = &m.fight.fighters[0];
+                let side = dreamland_fight::world::up(m.fight.line);
+                let at = Vec3::new(f.pos.x, f.pos.y + 0.85, f.pos.z);
+                eye.hold = true;
+                eye.look(at - Vec3::new(side.x, -0.06, side.y) * 3.6, at);
+                hud.iter_mut().for_each(|mut v| *v = Visibility::Hidden);
+            }
             let now = m.as_ref().map_or(0, |m| m.fight.time);
             if let Some(t) = ticks.get(plan.taken) {
                 if m.is_some() && now >= *t {
@@ -730,7 +783,9 @@ fn run(
             if frame == WARMUP {
                 let mine = Bot::new(Level::Hard, plan.seed);
                 let level = if plan.tour.is_some() { Level::Dummy } else { Level::Normal };
-                let charging = std::env::args().nth(3).is_some_and(|a| a == "charge");
+                let charging = std::env::args()
+                    .nth(3)
+                    .is_some_and(|a| a == "charge" || a == "acts" && plan.foe != Kind::Third);
                 let kinds = match plan.foe {
                     Kind::Third if charging => [Kind::Third, Kind::Robot],
                     k if charging => [k, Kind::Third],

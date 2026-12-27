@@ -884,7 +884,8 @@ fn jump(kind: Kind, fast: bool, attack: bool) -> u32 {
 fn nobody_floats() {
     for kind in [Kind::Third, Kind::Robot] {
         let (slow, fast) = (jump(kind, false, false), jump(kind, true, false));
-        assert!(slow <= 40, "{kind:?} hangs for {slow} frames");
+        // Falcon's full jump in Melee, by its gravity and speed, would be some 48.
+        assert!(slow <= 42, "{kind:?} hangs for {slow} frames");
         assert!(fast + 6 <= slow, "{kind:?} {fast} {slow}");
         // Falling fast in the middle of an attack works just as well.
         assert!(jump(kind, true, true) <= fast + 1);
@@ -1954,4 +1955,49 @@ fn the_remote_reaches_only_so_far() {
         "{:?}",
         w.fighters[0].action
     );
+}
+
+/// Whoever stands on a foot does not skate on it, and nothing goes through the floor. The spinning sweep turns
+/// on its foot, so that one may move.
+#[test]
+fn feet_stay_where_they_are_put() {
+    use Move::*;
+    use dreamland_fight::data::Spot;
+    use dreamland_fight::skeleton::Bone;
+    for m in [
+        Jab1,
+        Jab2,
+        Jab3,
+        ForwardTilt,
+        UpTilt,
+        DownTilt,
+        ForwardSmash,
+        UpSmash,
+        DownSmash,
+        DashAttack,
+    ] {
+        let mut w = open([Kind::Third; 2]);
+        w.fighters[1].pos = Vec3::new(0.0, 0.0, 900.0);
+        for _ in 0..30 {
+            w.step([NONE; 2]);
+        }
+        let f = &mut w.fighters[0];
+        (f.action, f.frame, f.hit_groups) = (Action::Attack { m, air: false }, 0, 0);
+        let (mut slid, mut last) = (0.0, None);
+        for _ in 0..60 {
+            w.step([NONE; 2]);
+            let f = &w.fighters[0];
+            // The ball of each foot.
+            let [front, back] =
+                [Bone::FootL, Bone::FootR].map(|b| f.body.spot(Spot::Near(b, Vec3::new(0.0, -0.078, 0.138)), f.pos, false).0);
+            assert!(front.y > -0.02 && back.y > -0.02, "{m:?} {} {} {}", f.frame, front.y, back.y);
+            if let Some(l) = last.replace(front)
+                && l.y < 0.02
+                && front.y < 0.02
+            {
+                slid += (front - l).with_y(0.0).length();
+            }
+        }
+        assert!(slid < 0.12 || m == DownSmash, "{m:?} slides {slid}");
+    }
 }
