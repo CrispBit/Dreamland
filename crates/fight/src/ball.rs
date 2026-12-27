@@ -297,7 +297,7 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, base: Goal, turn: f32) -> Goal {
             g
         }
         // Round like a top, arms out.
-        DownSmash | SpinKick | DownTilt => {
+        DownSmash | DownTilt => {
             let mut g = open(0.6);
             let k = smooth(frame - first + 3.0, last - first + 6.0);
             g.spin.y = k * TAU * if m == DownTilt { 1.0 } else { 2.0 };

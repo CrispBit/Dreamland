@@ -16,7 +16,26 @@ pub const MAX_ENERGY: f32 = 100.0;
 pub const START_ENERGY: f32 = 50.0;
 /// Below this, energy comes back slowly on the ground.
 const LOW_ENERGY: f32 = 22.0;
-pub const SHIELD_MAX: f32 = 60.0;
+// Shields go by the numbers of Super Smash Bros. Ultimate.
+pub const SHIELD_MAX: f32 = 50.0;
+const SHIELD_DRAIN: f32 = 0.15;
+const SHIELD_GROWTH: f32 = 0.08;
+/// Frames a shield is up at least, and how long letting go of it takes.
+const SHIELD_LEAST: u16 = 3;
+pub const LOWERING: u16 = 11;
+/// A hit in so many frames after letting go is parried.
+const PARRY: u16 = 5;
+/// A dash goes on for this many frames whatever the stick does, and turns back no sooner. Asked for
+/// earlier, it does so then. So the shortest dash dance still goes somewhere.
+const DASH_LEAST: u16 = 7;
+/// And from here on it is a run, which has to brake to turn.
+const DASH_MOST: u16 = 11;
+/// How much of its speed a dash back has on its first frames: he plants a foot and pushes off.
+const PUSH_OFF: [f32; 2] = [0.15, 0.6];
+/// After a block, the next letting go only parries if it comes this much later.
+const PARRY_REST: u16 = 3;
+/// And a grab out of the shield is this much later.
+const BRACED: u16 = 4;
 pub const STOCKS: u8 = 3;
 const BLACKOUT_FRAMES: u16 = 150;
 /// Shield this many frames before the floor or a wall, and you catch yourself.
@@ -34,6 +53,15 @@ const DRIFT: f32 = 0.5;
 const FORESIGHT: u16 = 5;
 /// Pushing this often within a moment is flailing, not reading, and is worth only this much.
 const FLAILING: f32 = 2.4;
+/// From here on the stick is a dash. Short of it, it only turns a fighter round.
+pub const GO: f32 = 0.7;
+/// How far up the stick asks for what goes up.
+pub const UP: f32 = 0.6;
+/// A stick that got this far up or down, within so many frames of the attack, makes it a smash.
+const HARD: f32 = 0.8;
+const FLICK: u16 = 4;
+/// Frames in which a dash can still become a forward tilt.
+const LIGHT: u16 = 4;
 const FLAIL_WORTH: f32 = 0.2;
 /// Frames a light hit leaves someone open for who was lying down.
 const RESET: u16 = 22;
@@ -55,12 +83,6 @@ const STALE: [f32; 9] = [0.09, 0.08, 0.07, 0.06, 0.05, 0.04, 0.03, 0.02, 0.01];
 const LEAST_FLIGHT: f32 = 4.0;
 /// Frames the third stays level in flight after jump is let go.
 const HOVER: u16 = 50;
-/// A step round the opponent: how long it is, and its speed.
-const STEP: u16 = 15;
-const STEP_SPEED: f32 = 1.2 * U;
-const CIRCLE_SPEED: f32 = 0.6 * U;
-/// How much of the drift in a jump is left for going round them.
-const CURVE: f32 = 0.6;
 /// How far the stick bends the third's rise: sideways for each metre up.
 pub const RISE_STEER: f32 = 0.75;
 /// Speed lost in the air each frame with the stick let go, or beyond top speed.
@@ -71,15 +93,8 @@ pub enum Action {
     Idle,
     /// Down held on the ground. Hits taken here launch a third less.
     Crouch,
+    /// Only on foot, outside fights.
     Walk,
-    /// A quick step round the opponent, facing them. 1 is to their right, -1 to their left.
-    Sidestep {
-        way: f32,
-    },
-    /// Walking round them.
-    Circle {
-        way: f32,
-    },
     Dash,
     Run,
     /// Turning around at a run, toward `to`.
@@ -87,6 +102,10 @@ pub enum Action {
         to: Vec2,
     },
     Skid,
+    /// Letting go of the shield. A hit right at its start is parried.
+    Lower,
+    /// Caught a hit that way: frozen for a moment, and then free to do anything.
+    Parry,
     JumpSquat {
         short: bool,
     },
@@ -167,6 +186,17 @@ pub struct Fighter {
     /// The way to the opponent, and how far off they are. Set by the world on every frame.
     pub ahead: Vec2,
     pub gap: f32,
+    /// How far up the stick is, -1 for down, and frames since it was pushed there hard.
+    pub up: f32,
+    flick: u16,
+    /// Frames since the last blocked hit let go of him, and whether this shield can still parry.
+    braced: u16,
+    parries: bool,
+    /// Frames since the stick was pushed against the dash he is in, and whether that began as a turn itself.
+    against: u16,
+    doubled: bool,
+    /// The last attack was asked for with up held.
+    upward: bool,
     /// To the right along the line, as the camera has it. Set by the world on every frame.
     pub right: Vec2,
     /// Always at its start value for fighters without an energy meter.
@@ -238,7 +268,6 @@ pub enum Cue {
     Dash,
     /// Stopped short by a shield.
     Brake,
-    Sidestep,
     FastFall,
     FlyStart,
     Dodge,
@@ -307,6 +336,13 @@ impl Fighter {
             fast_fall: false,
             rushed: false,
             flip: 0,
+            up: 0.0,
+            flick: 999,
+            braced: 999,
+            parries: false,
+            against: 999,
+            doubled: false,
+            upward: false,
             charge: 0,
             hit_groups: 0,
             combo: false,
@@ -412,6 +448,7 @@ impl Fighter {
     pub fn intangible(&self) -> bool {
         self.invuln > 0
             || match self.action {
+                Action::Parry => true,
                 Action::SpotDodge => (2..=15).contains(&self.frame),
                 Action::Roll { .. } => (4..=19).contains(&self.frame),
                 Action::AirDodge { .. } => (4..=29).contains(&self.frame),
@@ -452,9 +489,40 @@ impl Fighter {
         matches!(self.action, Action::Shield | Action::ShieldStun { .. })
     }
 
-    /// First frames of a shield block for free.
-    pub fn perfect_shield(&self) -> bool {
-        matches!(self.action, Action::Shield) && self.frame <= 3
+    /// Letting go of a shield right as a hit lands.
+    pub fn parries(&self) -> bool {
+        self.action == Action::Lower && self.parries && self.frame < PARRY
+    }
+
+    /// Caught it: nothing lost, and whoever swung is stuck for longer than he is.
+    pub fn parry(&mut self) {
+        self.set(Action::Parry);
+        self.vel = Vec3::ZERO;
+    }
+
+    /// Let go of the shield.
+    fn lower(&mut self) {
+        self.parries = self.braced >= PARRY_REST;
+        self.set(Action::Lower);
+    }
+
+    /// What needs no letting go first: a jump, an up smash, and the way up.
+    fn out_of_shield(&mut self, target: Option<Vec3>) -> bool {
+        let c = self.input.cstick();
+        let up = c.y > UP || self.up > UP;
+        if self.buffered(b::ATTACK) && (up || self.upward) || c.y > UP && self.last.cstick().y < UP {
+            self.eat(b::ATTACK);
+            self.start_attack(Move::UpSmash, false, target);
+            true
+        } else if (up || self.input.held(b::JUMP)) && self.special(target) {
+            true
+        } else if self.buffered(b::JUMP) {
+            self.eat(b::JUMP);
+            self.set(Action::JumpSquat { short: false });
+            true
+        } else {
+            false
+        }
     }
 
     pub fn alive(&self) -> bool {
@@ -484,6 +552,12 @@ impl Fighter {
     pub fn read(&mut self, input: Input) {
         self.last = self.input;
         self.input = input;
+        let up = input.cstick().y > UP;
+        // While the shield is stuck, the right stick is waited for like a button.
+        let flicked = up && self.last.cstick().y < UP && matches!(self.action, Action::ShieldStun { .. });
+        if self.pressed(b::ATTACK) || flicked {
+            self.upward = up || self.up > UP;
+        }
         for i in 0..6 {
             self.since[i] = match self.pressed(bit(i)) {
                 true => 0,
@@ -491,6 +565,9 @@ impl Fighter {
                 false if self.hitlag > 0 => self.since[i],
                 false => self.since[i].saturating_add(1),
             };
+        }
+        if flicked {
+            self.since[b::ATTACK.trailing_zeros() as usize] = 0;
         }
         if self.pressed(b::SHIELD) && self.tech > TECH_REST {
             self.tech = 0;
@@ -534,8 +611,9 @@ impl Fighter {
         self.dragged = self.dragged.saturating_sub(1);
         self.air_time = if self.grounded { 0 } else { self.air_time.saturating_add(1) };
         if !self.shielding() {
-            self.shield = (self.shield + 0.07).min(SHIELD_MAX);
+            self.shield = (self.shield + SHIELD_GROWTH).min(SHIELD_MAX);
         }
+        self.braced = self.braced.saturating_add(1);
         if self.uses_energy()
             && !matches!(self.action, Action::Blackout { .. } | Action::Out | Action::Respawn | Action::Held)
             && (self.energy >= MAX_ENERGY || self.energy <= 0.0)
@@ -557,37 +635,16 @@ impl Fighter {
         self.physics();
     }
 
-    /// The part of the stick that goes round the opponent, if it asks for that more than for going to or from
-    /// them.
-    fn around(&self, stick: Vec2) -> Option<f32> {
-        let side = stick.dot(self.ahead.perp());
-        (side.abs() > stick.dot(self.ahead).abs()).then_some(side)
+    /// How far up the stick is, before [`Self::read`].
+    pub fn lean(&mut self, up: f32) {
+        let fresh = up.abs() > HARD && self.up * up.signum() < HARD;
+        self.flick = if fresh { 0 } else { self.flick.saturating_add(1) };
+        self.up = up;
     }
 
-    /// The stick for moving in the air: a jump only curves round the opponent. Off the stage it is all
-    /// about getting home, so there any way is as good as another.
-    fn drift(&self) -> Vec2 {
-        let stick = self.input.stick();
-        if flat(self.pos).length() > self.arena.radius {
-            return stick;
-        }
-        let side = self.ahead.perp();
-        stick - side * stick.dot(side) * (1.0 - CURVE)
-    }
-
-    /// Set off the way the stick points: a dash, a step round them, or a walk round them.
-    fn set_off(&mut self, stick: Vec2) {
-        let Some(side) = self.around(stick) else {
-            return self.start_dash(stick);
-        };
-        let way = side.signum();
-        let fresh = self.around(self.last.stick()).is_none_or(|s| s * way < 0.6);
-        if stick.length() > 0.8 && fresh {
-            self.set(Action::Sidestep { way });
-            self.events.push(Cue::Sidestep);
-        } else if self.action != (Action::Circle { way }) {
-            self.set(Action::Circle { way });
-        }
+    /// Toward the right or the left of the picture, whichever `way` is nearer to.
+    fn side(&self, way: Vec2) -> Vec2 {
+        if way.dot(self.right) < 0.0 { -self.right } else { self.right }
     }
 
     // --- decisions -----------------------------------------------------------
@@ -619,62 +676,22 @@ impl Fighter {
             }
         }
         match self.action {
-            Action::Idle | Action::Walk => {
+            Action::Idle => {
                 if self.ground_options(target, true) {
                     return;
                 }
                 if self.input.held(b::DOWN) {
                     return self.set(Action::Crouch);
                 }
-                // A flick of the stick dashes, a gentle push walks.
-                let flick = stick.length() > 0.8 && self.last.stick().length() < 0.8;
-                // Already held all the way as something else ends, it dashes too: a chase starts at once.
-                let held = stick.length() > 0.95 && (self.action == Action::Idle || self.frame > 3);
-                if flick || held || self.around(stick).is_some() {
-                    self.set_off(stick);
+                // There is no walking: enough of a push is a dash, and less only turns him.
+                if stick.length() > GO {
+                    self.start_dash(stick);
                 } else if stick.length() > 0.0 {
-                    if self.action != Action::Walk {
-                        self.set(Action::Walk);
-                    }
                     self.turn_toward(stick, 0.35);
                 } else {
-                    if self.action != Action::Idle {
-                        self.set(Action::Idle);
-                    }
                     if let Some(t) = target {
-                        self.turn_toward(flat(t - self.pos), 0.16);
+                        self.turn_toward(flat(t - self.pos), 0.26);
                     }
-                }
-            }
-            Action::Sidestep { way } => {
-                self.turn_toward(self.ahead, 0.4);
-                // Out of the step comes whatever punishes what it stepped round.
-                if self.frame > 5 && self.ground_options(target, true) {
-                    return;
-                }
-                let (new, last) = (stick.length() > 0.8, self.last.stick().length() > 0.8);
-                match self.around(stick) {
-                    // Again, or back the other way.
-                    Some(s) if new && self.frame > 9 && (!last || s * way < 0.0) => self.set_off(stick),
-                    None if new && self.frame > 9 => self.start_dash(stick),
-                    Some(s) if self.frame >= STEP => self.set(Action::Circle { way: s.signum() }),
-                    _ if self.frame >= STEP => self.set(Action::Idle),
-                    _ => {}
-                }
-            }
-            Action::Circle { way } => {
-                self.turn_toward(self.ahead, 0.3);
-                if self.ground_options(target, true) {
-                    return;
-                }
-                if self.input.held(b::DOWN) {
-                    return self.set(Action::Crouch);
-                }
-                match self.around(stick) {
-                    Some(s) if s * way < 0.0 => self.set_off(stick),
-                    Some(_) => {}
-                    None if stick.length() > 0.8 => self.start_dash(stick),
-                    None => self.set(Action::Idle),
                 }
             }
             Action::Crouch => {
@@ -689,10 +706,14 @@ impl Fighter {
                 if self.ground_options(target, false) {
                     return;
                 }
-                // Dash dance: a new direction during the dash starts a fresh one at once.
-                if self.frame > 2 && stick.length() > 0.8 && stick.normalize().dot(self.facing) < 0.3 {
-                    self.set_off(stick);
-                } else if self.frame >= 12 && stick.length() > 0.6 {
+                // Dash dance: pushed the other way, he turns as soon as the dash has gone somewhere.
+                self.against = self.against.saturating_add(1);
+                if stick.length() > GO && stick.dot(self.facing) < 0.0 {
+                    self.against = 0;
+                }
+                if self.frame >= DASH_LEAST && self.against < BUFFER {
+                    self.start_dash(-self.facing);
+                } else if self.frame >= DASH_MOST && stick.length() > 0.6 {
                     self.set(Action::Run);
                 } else if self.frame >= 15 {
                     self.set(Action::Idle);
@@ -708,8 +729,6 @@ impl Fighter {
                     self.set(Action::Crouch);
                 } else if stick.length() < 0.5 {
                     self.set(Action::Skid);
-                } else if self.around(stick).is_some() {
-                    self.set_off(stick);
                 } else if stick.normalize().dot(self.facing) < -0.4 {
                     self.set(Action::RunTurn { to: stick.normalize() });
                 } else {
@@ -735,8 +754,8 @@ impl Fighter {
                 }
                 if self.input.held(b::DOWN) {
                     self.set(Action::Crouch);
-                } else if self.frame > 6 && stick.length() > 0.8 {
-                    self.set_off(stick);
+                } else if self.frame > 6 && stick.length() > GO {
+                    self.start_dash(stick);
                 } else if self.frame >= 14 {
                     self.set(Action::Idle);
                 }
@@ -756,7 +775,7 @@ impl Fighter {
                     self.grounded = false;
                     self.vel.y = if short { s.short_hop } else { s.full_hop };
                     // Some ground speed carries into the jump, up to a little over air speed.
-                    let v = flat(self.vel) * 0.85 + self.drift() * s.air_speed * 0.6;
+                    let v = flat(self.vel) * 0.85 + stick * s.air_speed * 0.6;
                     let v = v.clamp_length_max(s.air_speed * 1.7);
                     (self.vel.x, self.vel.z) = (v.x, v.y);
                     self.fast_fall = false;
@@ -785,12 +804,16 @@ impl Fighter {
                     return;
                 }
                 // Let go of jump to hover for a moment, press down to drop out of it.
-                self.hover = if self.input.held(b::JUMP) { 0 } else { self.hover + 1 };
+                self.hover = if self.input.held(b::JUMP) || self.up > UP {
+                    0
+                } else {
+                    self.hover + 1
+                };
                 let drop = self.hover > 0 && self.input.held(b::DOWN);
                 if self.kind != Kind::Flyer && (drop || self.hover > HOVER) {
                     return self.set(Action::Air);
                 }
-                if stick.length() > 0.3 && self.around(stick).is_none() {
+                if stick.length() > 0.3 {
                     self.turn_toward(stick, 0.14);
                 } else if let Some(t) = target {
                     self.turn_toward(flat(t - self.pos), 0.08);
@@ -810,39 +833,58 @@ impl Fighter {
             }
             Action::Attack { m, air } => self.attacking(m, air, target),
             Action::Shield => {
-                self.shield -= 0.28;
+                self.shield -= SHIELD_DRAIN;
                 if self.shield <= 0.0 {
                     self.events.push(Cue::WornOut);
                     return self.break_shield();
                 }
-                if s.can_grab && self.buffered(b::GRAB) {
-                    self.eat(b::GRAB);
-                    self.set(Action::Grab);
-                } else if self.buffered(b::ATTACK) {
-                    self.eat(b::ATTACK);
-                    self.start_attack(Move::SpinKick, false, target);
-                } else if self.buffered(b::JUMP) {
-                    self.eat(b::JUMP);
-                    self.set(Action::JumpSquat { short: false });
+                if self.out_of_shield(target) {
+                    return;
+                }
+                if s.can_grab && (self.buffered(b::GRAB) || self.buffered(b::ATTACK)) {
+                    if self.braced >= BRACED {
+                        self.eat(b::GRAB);
+                        self.eat(b::ATTACK);
+                        self.assist(target, stick);
+                        self.set(Action::Grab);
+                    }
                 } else if self.input.held(b::DOWN) && self.last.held(b::DOWN) && self.since[5] < 6 {
                     self.set(Action::SpotDodge);
                     self.events.push(Cue::Dodge);
                 } else if stick.length() > 0.8 && self.last.stick().length() < 0.8 {
                     self.set(Action::Roll { dir: stick.normalize() });
                     self.events.push(Cue::Dodge);
-                } else if !self.input.held(b::SHIELD) && self.frame > 7 {
-                    self.set(Action::Land { lag: 8 });
+                } else if !self.input.held(b::SHIELD) && self.frame >= SHIELD_LEAST {
+                    self.lower();
                 }
             }
             Action::ShieldStun { frames } => {
                 if self.frame >= frames {
-                    self.set(Action::Shield);
-                    self.frame = 8; // no second free block from the same shield
+                    self.braced = 0;
+                    if self.input.held(b::SHIELD) || self.buffered(b::ATTACK) || self.buffered(b::GRAB) {
+                        self.set(Action::Shield);
+                        self.frame = 8; // it was up already, so it does not dig in again
+                    } else {
+                        self.lower();
+                    }
                 }
+            }
+            Action::Lower => {
+                if self.out_of_shield(target) {
+                    return;
+                }
+                if self.frame >= LOWERING {
+                    self.set(Action::Idle);
+                    self.ground_options(target, true);
+                }
+            }
+            Action::Parry => {
+                self.set(Action::Idle);
+                self.ground_options(target, true);
             }
             Action::Dizzy => {
                 if self.frame as f32 + self.mash as f32 * 6.0 >= 220.0 {
-                    self.shield = SHIELD_MAX * 0.5;
+                    self.shield = SHIELD_MAX * 0.75;
                     self.set(Action::Idle);
                 }
             }
@@ -926,16 +968,17 @@ impl Fighter {
                     self.set(Action::Air);
                 }
             }
+            Action::Walk => self.set(Action::Idle),
             Action::Out => {}
         }
     }
 
     fn start_dash(&mut self, stick: Vec2) {
-        let d = stick.normalize();
+        let d = self.side(stick);
         self.facing = d;
-        // Turning back in a dash has to fight some of the speed it had.
-        let against = flat(self.vel).dot(d).min(0.0);
-        let v = d * (self.stats().dash + against * 0.35);
+        self.doubled = self.action == Action::Dash;
+        self.against = 999;
+        let v = d * self.stats().dash * if self.doubled { PUSH_OFF[0] } else { 1.0 };
         (self.vel.x, self.vel.z) = (v.x, v.y);
         self.set(Action::Dash);
         self.events.push(Cue::Dash);
@@ -943,7 +986,12 @@ impl Fighter {
 
     fn turn_toward(&mut self, dir: Vec2, rate: f32) {
         let Some(d) = dir.try_normalize() else { return };
-        let angle = self.facing.angle_to(d);
+        let mut angle = self.facing.angle_to(d);
+        if angle.abs() > 2.6 {
+            // Right round, and always past whoever is watching.
+            let viewer = -crate::world::up(self.right);
+            angle = angle.abs() * if self.facing.perp_dot(viewer) < 0.0 { -1.0 } else { 1.0 };
+        }
         self.facing = Vec2::from_angle(angle.clamp(-rate, rate)).rotate(self.facing).normalize();
     }
 
@@ -971,8 +1019,8 @@ impl Fighter {
             if !standing {
                 // Dug in out of a run: it stops him, facing the way the stick is held.
                 let stick = self.input.stick();
-                if stick.length() > 0.5 && self.around(stick).is_none() {
-                    self.facing = stick.normalize();
+                if stick.length() > 0.5 {
+                    self.facing = self.side(stick);
                 }
                 self.events.push(Cue::Brake);
             }
@@ -980,8 +1028,6 @@ impl Fighter {
             return true;
         }
         let (stick, c) = (self.input.stick(), self.input.cstick());
-        // Going round them is no direction for an attack.
-        let stick = if self.around(stick).is_some() { Vec2::ZERO } else { stick };
         let c_new = c.length() > 0.6 && self.last.cstick().length() < 0.6;
         let down = self.input.held(b::DOWN);
         if c_new {
@@ -999,18 +1045,22 @@ impl Fighter {
         if self.buffered(b::ATTACK) {
             self.eat(b::ATTACK);
             let flicked = stick.length() > 0.85 && self.last.stick().length() < 0.6;
-            let m = if down {
-                Move::DownTilt
-            } else if c.y > 0.4 {
-                Move::UpTilt
-            } else if !standing {
-                Move::DashAttack
-            } else if flicked {
-                Move::ForwardSmash
-            } else if stick.length() > 0.3 {
-                Move::ForwardTilt
-            } else {
-                Move::Jab1
+            let hard = self.flick <= FLICK;
+            let light = !standing && self.action == Action::Dash && self.frame <= LIGHT && stick.length() < GO;
+            // The right stick, and the keys, say exactly what they want. With the left one it is a flick.
+            let m = match (c.y, self.up) {
+                (0.6.., _) => Move::UpSmash,
+                (..-0.6, _) => Move::DownSmash,
+                (0.4.., _) => Move::UpTilt,
+                (..-0.4, _) => Move::DownTilt,
+                (_, UP..) if hard => Move::UpSmash,
+                (_, y) if hard && y < -UP => Move::DownSmash,
+                (_, UP..) => Move::UpTilt,
+                _ if down => Move::DownTilt,
+                _ if !standing && !light => Move::DashAttack,
+                _ if flicked => Move::ForwardSmash,
+                _ if stick.length() > 0.3 => Move::ForwardTilt,
+                _ => Move::Jab1,
             };
             self.start_attack(m, false, target);
             return true;
@@ -1033,7 +1083,7 @@ impl Fighter {
             self.eat(b::JUMP);
             self.air_jumps -= 1;
             self.vel.y = s.air_jump;
-            let v = self.drift() * s.air_speed;
+            let v = self.input.stick() * s.air_speed;
             (self.vel.x, self.vel.z) = (v.x, v.y);
             self.fast_fall = false;
             self.knock = Vec3::ZERO;
@@ -1086,11 +1136,13 @@ impl Fighter {
         } else {
             0.0
         };
-        let up = (c_new || self.input.held(b::ATTACK)) && c.y > 0.4;
+        let aside = c_new && c.x.abs() > c.y.abs();
+        let up = !aside && ((c_new || self.input.held(b::ATTACK)) && c.y > 0.4 || self.up > UP);
+        let down = !aside && (c_new && c.y < -0.6 || self.input.held(b::DOWN) || self.input.held(b::ATTACK) && c.y < -0.4);
         let m = if self.action == Action::Fly && self.kind == Kind::Third {
             if up {
                 Move::SkyArc
-            } else if c.y < -0.6 || self.input.held(b::DOWN) {
+            } else if down {
                 Move::SkyDrop
             } else if stick.length() > 0.3 || c_new {
                 Move::SkyLance
@@ -1099,7 +1151,7 @@ impl Fighter {
             }
         } else if up {
             Move::Uair
-        } else if (c_new && c.y < -0.6) || self.input.held(b::DOWN) {
+        } else if down {
             self.eat(b::DOWN); // that press was for this, not for a fast fall
             Move::Dair
         } else if along < -0.45 {
@@ -1136,11 +1188,13 @@ impl Fighter {
             // Close to the ground this angles down on its own, so a jump into air dodge is a wavedash.
             if self.air_time < 9 || self.input.held(b::DOWN) {
                 dir = Vec3::new(dir.x * 0.95, -0.31, dir.z * 0.95);
-            } else if self.input.held(b::JUMP) {
+            } else if self.input.held(b::JUMP) || self.up > UP {
                 dir = Vec3::new(dir.x, 1.0, dir.z).normalize();
             }
         } else if self.input.held(b::DOWN) || self.air_time < 9 {
             dir = Vec3::NEG_Y;
+        } else if self.up > UP {
+            dir = Vec3::Y;
         }
         self.vel = dir * 3.1 * U;
         self.knock = Vec3::ZERO;
@@ -1154,7 +1208,7 @@ impl Fighter {
         if !self.buffered(b::SPECIAL) {
             return false;
         }
-        let m = if self.input.held(b::JUMP) || self.input.cstick().y > 0.6 {
+        let m = if self.input.held(b::JUMP) || self.input.cstick().y > 0.6 || self.up > UP {
             Move::Rise
         } else if self.input.held(b::DOWN) {
             Move::Discharge
@@ -1185,8 +1239,6 @@ impl Fighter {
     /// Fighting in three dimensions needs a little help: face the opponent if they are close and
     /// roughly where the stick points.
     fn assist(&mut self, target: Option<Vec3>, stick: Vec2) {
-        // Attacks are on the line, also out of a step round them.
-        let stick = if self.around(stick).is_some() { self.ahead } else { stick };
         let want = if stick.length() > 0.3 { stick.normalize() } else { self.facing };
         if let Some(t) = target {
             let d = flat(t - self.pos);
@@ -1240,6 +1292,8 @@ impl Fighter {
         if matches!(m, Move::Rise | Move::Rush) {
             self.fast_fall = false;
         }
+        // However far round he was.
+        self.facing = self.side(self.facing);
         self.hit_groups = 0;
         self.charge = 0;
         self.combo = false;
@@ -1404,6 +1458,11 @@ impl Fighter {
                 if self.ground_options(target, true) {
                     return;
                 }
+                // Off after them, without waiting for the last of the swing.
+                let stick = self.input.stick();
+                if stick.length() > GO {
+                    return self.start_dash(stick);
+                }
             } else if !grounded && m != Move::Rise {
                 self.air_options(target);
                 if !matches!(self.action, Action::Attack { .. }) || self.frame == 0 {
@@ -1536,7 +1595,7 @@ impl Fighter {
             self.vel = Vec3::new(-out.x * 0.55 * U, self.stats().full_hop, -out.y * 0.55 * U);
             self.invuln = 12;
             self.events.push(Cue::Jump);
-        } else if self.frame > 8 && (to_stage > 0.4 || self.pressed(b::SHIELD) || self.pressed(b::ATTACK)) {
+        } else if self.frame > 8 && (to_stage > 0.4 || self.up > UP || self.pressed(b::SHIELD) || self.pressed(b::ATTACK)) {
             let edge = out * (radius - 1.1).max(radius * 0.4);
             let to = at + Vec3::new(edge.x, 0.0, edge.y);
             self.set(Action::Climb { from: self.pos, to });
@@ -1569,7 +1628,6 @@ impl Fighter {
             return;
         }
         let stick = self.input.stick();
-        let drift = self.drift();
         let mut v = flat(self.vel);
         if self.grounded {
             let slide = |v: Vec2, k: f32| approach2(v, Vec2::ZERO, s.traction * k);
@@ -1580,20 +1638,13 @@ impl Fighter {
                 self.facing * approach(along, top, rate) + approach2(v - self.facing * along, Vec2::ZERO, s.traction * 2.8)
             };
             v = match self.action {
-                Action::Walk => push(v, s.walk * stick.length(), s.traction * 2.2),
-                Action::Dash if stick.length() > 0.3 => push(v, s.run, s.traction * 2.0),
-                Action::Dash => slide(v, 1.5),
+                Action::Dash if self.doubled && self.frame <= PUSH_OFF.len() as u16 => {
+                    self.facing * s.dash * PUSH_OFF.get(self.frame as usize).copied().unwrap_or(1.0)
+                }
+                Action::Dash if stick.length() > 0.3 || self.frame < DASH_LEAST => push(v, s.run, s.traction * 2.0),
+                Action::Dash => slide(v, 4.5),
                 Action::Run => push(v, s.run, s.traction * 2.0),
                 Action::RunTurn { to } => approach2(v, to * s.run, s.traction * 2.4),
-                Action::Sidestep { way } => {
-                    let speed = if (2..=10).contains(&self.frame) {
-                        STEP_SPEED
-                    } else {
-                        STEP_SPEED * 0.2
-                    };
-                    self.orbit(way * speed)
-                }
-                Action::Circle { way } => approach2(v, self.orbit(way * stick.length() * CIRCLE_SPEED), s.traction * 3.0),
                 Action::Roll { dir } => dir * glide(self.frame, 28, 31.5 * U),
                 Action::Tech { dir } => dir * glide(self.frame, 26, 24.0 * U),
                 Action::GetUp { dir } => {
@@ -1605,7 +1656,7 @@ impl Fighter {
                 }
                 // Not what a blow pushes back: a shield is 8 frames old when it comes out of one.
                 Action::Shield if self.frame < 8 => slide(v, BRAKE),
-                Action::Skid | Action::Shield | Action::JumpSquat { .. } => slide(v, 1.3),
+                Action::Skid | Action::Shield | Action::Lower | Action::JumpSquat { .. } => slide(v, 1.3),
                 Action::Attack { m: Move::Rush, .. } => v,
                 Action::Attack { m: Move::Discharge, .. } if self.kind == Kind::Ball && self.frame > 9 => v,
                 Action::Attack { m, .. } => {
@@ -1620,7 +1671,7 @@ impl Fighter {
                 Action::Fly => {
                     let f = s.flight.expect("only fliers fly");
                     v = approach2(v, stick * f.speed, f.accel);
-                    let up = match (self.input.held(b::DOWN), self.input.held(b::JUMP)) {
+                    let up = match (self.input.held(b::DOWN), self.input.held(b::JUMP) || self.up > UP) {
                         (true, _) if self.kind == Kind::Flyer && self.pos.y < 0.5 => 0.0,
                         (true, _) => f.sink,
                         // Sinks back under its ceiling if something put it above.
@@ -1672,7 +1723,7 @@ impl Fighter {
                         if stick.length() > 0.0 {
                             // Speed from a dash fades by itself. Steering against it is what brakes.
                             let fading = v.length() > top && v.normalize().dot(stick) > 0.5;
-                            v = approach2(v, drift * top, if fading { AIR_FRICTION } else { s.air_accel });
+                            v = approach2(v, stick * top, if fading { AIR_FRICTION } else { s.air_accel });
                         } else {
                             v = approach2(v, Vec2::ZERO, AIR_FRICTION);
                         }
@@ -1698,22 +1749,17 @@ impl Fighter {
         let mut next = self.pos + self.vel + self.knock;
         if self.grounded {
             next.y = self.pos.y;
-            if matches!(self.action, Action::Sidestep { .. } | Action::Circle { .. }) && self.pos.y < 0.1 {
-                // Round the inside of the edge.
-                let p = flat(next).clamp_length_max(self.arena.radius - 0.15);
-                (next.x, next.z) = (p.x, p.y);
-            }
             if self.knock.y > 0.0 {
                 self.grounded = false;
             } else if !self.arena.supported(next) && !matches!(self.action, Action::JumpSquat { .. }) {
-                // Shields, attacks and stuns stop at the edge. Walking and dashing go over it.
+                // Shields, attacks and stuns stop at the edge. Dashing goes over it.
                 let careful = matches!(
                     self.action,
                     Action::Attack { .. }
                         | Action::Land { .. }
                         | Action::Shield
-                        | Action::Sidestep { .. }
-                        | Action::Circle { .. }
+                        | Action::Lower
+                        | Action::Parry
                         | Action::ShieldStun { .. }
                         | Action::Roll { .. }
                         | Action::GetUp { .. }
@@ -1773,11 +1819,6 @@ impl Fighter {
         if !self.grounded && !self.aloft() && !self.arena.walled {
             self.try_ledge();
         }
-    }
-
-    /// Round the opponent without getting nearer or further.
-    fn orbit(&self, speed: f32) -> Vec2 {
-        self.ahead.perp() * speed + self.ahead * (speed * speed / (2.0 * self.gap.max(0.8)))
     }
 
     /// Caught himself on a wall, or under a floor: he lets go of it with the launch gone.
@@ -1928,15 +1969,15 @@ impl Fighter {
     /// Which way the stick asks to go, with jump for up and down for down.
     fn leaning(&self) -> Vec3 {
         let s = self.input.stick();
-        let lift = f32::from(self.input.held(b::JUMP)) - f32::from(self.input.held(b::DOWN));
-        Vec3::new(s.x, lift, s.y).clamp_length_max(1.0)
+        let lift = f32::from(self.input.held(b::JUMP)).max(self.up) - f32::from(self.input.held(b::DOWN));
+        Vec3::new(s.x, lift.max(-1.0), s.y).clamp_length_max(1.0)
     }
 
     /// The stick was pushed somewhere new on this frame.
     fn pushes(&self) -> bool {
         let (now, before) = (self.input.stick(), self.last.stick());
         let stick = now.length() > 0.7 && (before.length() < 0.7 || now.dot(before) < 0.5);
-        stick || self.pressed(b::DOWN) || self.pressed(b::JUMP)
+        stick || self.flick == 0 || self.pressed(b::DOWN) || self.pressed(b::JUMP)
     }
 
     /// Smash DI: each push during the freeze moves the victim a little, up to [`PUSHES`] for a hit.

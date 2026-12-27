@@ -1,8 +1,8 @@
 //! Keyboard and controller to one [`Input`] per tick.
 //!
-//! A fight is a flat picture: left and right go along the line between the two, up and down go round the
-//! other (`World::steer`), so keys lose nothing against a stick. The mouse picks what an attack is by
-//! where it points in that picture ([`aimed`]).
+//! A fight is a flat picture (`World::steer`), so keys lose nothing against a stick. Up and down with an
+//! attack are a smash, and with the tilt key a tilt. The mouse picks what an attack is by where it points
+//! in that picture ([`aimed`]).
 
 use crate::Match;
 use crate::binds::{Act, Binds, Press};
@@ -74,26 +74,29 @@ impl Controls {
 
     pub fn take(&mut self) -> Input {
         let buttons = self.held | std::mem::take(&mut self.tapped);
-        let flicked = self.flicked.take().filter(|_| self.cstick.length() < 0.6);
+        let flicked = self.flicked.take().filter(|_| self.cstick.length() < FLICKED);
         Input::new(self.stick, flicked.unwrap_or(self.cstick), buttons)
     }
 }
 
-const BUTTONS: [(Act, u8); 8] = [
+/// How far the right stick has to go to count, however short.
+const FLICKED: f32 = 0.45;
+
+const BUTTONS: [(Act, u8); 6] = [
     (Act::Attack, b::ATTACK),
-    (Act::Upward, b::ATTACK),
     (Act::Special, b::SPECIAL),
     (Act::Jump, b::JUMP),
     (Act::Shield, b::SHIELD),
     (Act::Grab, b::GRAB),
-    (Act::Drop, b::DOWN),
     (Act::Smash, b::AIM),
 ];
 
 /// What goes where the mouse points.
 const AIMED: [Act; 4] = [Act::Attack, Act::Special, Act::Grab, Act::Smash];
-/// How far the stick goes for it. All the way out of nowhere would be a dash or a smash.
-const POINT: f32 = 0.78;
+/// How far the stick goes for it. All the way would be a dash or a smash.
+const POINT: f32 = 0.55;
+/// How far the rise bends to where the mouse is.
+const BEND: f32 = 0.78;
 /// Seconds after a press that it still counts, as long as the fight remembers one.
 const RECENT: f32 = 0.1;
 
@@ -150,7 +153,8 @@ fn aimed(now: Held, i: (Vec2, Vec2, u8), aim: Option<Vec2>, steer: Steer) -> (Ve
             Where::Down => (Vec2::ZERO, Vec2::NEG_Y, buttons),
         };
     }
-    if far < 0.1 {
+    // The keys for up and down mean just that.
+    if far < 0.1 || stick.y.abs() > 0.5 && steer != Steer::Bend {
         return i;
     }
     match (steer, to) {
@@ -164,14 +168,11 @@ fn aimed(now: Held, i: (Vec2, Vec2, u8), aim: Option<Vec2>, steer: Steer) -> (Ve
     match to {
         Where::Side(s) if attack || special || now.has(Act::Grab) => (Vec2::X * s * far.min(POINT), c, buttons),
         Where::Up if attack => (Vec2::ZERO, Vec2::Y * 0.5, buttons),
-        Where::Up if special => (Vec2::X * a.x * POINT, c, buttons | b::JUMP),
+        Where::Up if special => (Vec2::X * a.x * BEND, c, buttons | b::JUMP),
         Where::Down if attack || special => (Vec2::ZERO, c, buttons | b::DOWN),
         _ => i,
     }
 }
-
-/// How far a walk is from a run.
-const WALK: f32 = 0.6;
 
 /// From the ground to the screen, where up is away from the camera.
 pub fn seen(way: Vec2, forward: Vec2) -> Vec2 {
@@ -248,18 +249,22 @@ impl Held {
             (true, false) => -was,
         };
         let way = Vec2::new(later(Act::Left, Act::Right, past.way.x), later(Act::Down, Act::Up, past.way.y));
+        // What an attack is counts from when it is pressed until it is let go.
+        if !self.has(Act::Attack) {
+            past.blow = None;
+        } else if !past.held.has(Act::Attack) {
+            past.blow = Some((way.y, self.has(Act::Tilt)));
+        }
         (past.held, past.way) = (self, way);
         let mut cstick = Vec2::new(axis(Act::SmashLeft, Act::SmashRight), axis(Act::SmashDown, Act::SmashUp));
         let mut stick = way.normalize_or_zero();
-        if self.has(Act::Walk) {
-            stick *= WALK;
-        }
         if self.has(Act::Smash) {
             cstick = Vec2::X;
         }
-        // The up tilt: attack with the right stick held only part way.
-        if self.has(Act::Upward) {
-            cstick = Vec2::new(0.0, 0.5);
+        match past.blow {
+            Some((y, light)) if y != 0.0 => cstick = Vec2::Y * y * if light { 0.5 } else { 1.0 },
+            Some((_, true)) => stick *= POINT,
+            _ => {}
         }
         (stick, cstick)
     }
@@ -277,6 +282,8 @@ impl Held {
 pub struct Past {
     held: Held,
     way: Vec2,
+    /// The attack being held: up or down, and whether it is a tilt.
+    blow: Option<(f32, bool)>,
 }
 
 impl Past {
@@ -492,9 +499,8 @@ fn sit(d: Device, c: &mut Controls, grip: &mut Grip, me: Option<&Fighter>, all: 
         if binds.swap {
             std::mem::swap(&mut left, &mut right);
         }
-        if left.length() > stick.length() {
-            stick = left;
-        }
+        // Whichever is further, each way by itself, so that the buttons for up and down go with the stick.
+        stick = Vec2::select(left.abs().cmpgt(stick.abs()), left, stick);
         if right.length() > cstick.length() {
             cstick = right;
         }
@@ -503,7 +509,7 @@ fn sit(d: Device, c: &mut Controls, grip: &mut Grip, me: Option<&Fighter>, all: 
     c.screen = stick;
     c.stick = turned(stick, eye.forward);
     let cstick = cstick.clamp_length_max(1.0);
-    if cstick.length() > 0.6 && c.cstick.length() < 0.6 {
+    if cstick.length() > FLICKED && c.cstick.length() < FLICKED {
         c.flicked = Some(cstick);
     }
     c.cstick = cstick;
@@ -656,12 +662,12 @@ mod tests {
         let (mut app, pad) = plugged();
         let mut binds = app.world_mut().resource_mut::<Binds>();
         binds.give(Act::Jump, Press::Key(KeyCode::KeyJ));
-        binds.give(Act::Up, Press::Pad(GamepadButton::DPadUp));
+        binds.give(Act::Left, Press::Pad(GamepadButton::DPadLeft));
         binds.swap = true;
         assert_eq!(hold(&mut app, &[KeyCode::KeyJ]).buttons, b::JUMP);
-        button(&mut app, pad, GamepadButton::DPadUp, 1.0);
+        button(&mut app, pad, GamepadButton::DPadLeft, 1.0);
         assert!((hold(&mut app, &[]).stick().length() - 1.0).abs() < 0.01);
-        button(&mut app, pad, GamepadButton::DPadUp, 0.0);
+        button(&mut app, pad, GamepadButton::DPadLeft, 0.0);
         axis(&mut app, pad, GamepadAxis::RightStickX, 1.0);
         let i = hold(&mut app, &[]);
         assert_eq!((i.stick().length() > 0.98, i.cstick()), (true, Vec2::ZERO));
@@ -683,14 +689,29 @@ mod tests {
         app.world_mut().resource_mut::<Controls>().take()
     }
 
+    /// Up and down with an attack are a smash, and the tilt key makes them tilts. It does nothing else.
     #[test]
-    fn a_walk_is_a_walk_any_way() {
+    fn the_tilt_key_is_only_for_tilts() {
         use KeyCode::*;
-        let mut app = alone();
-        for keys in [vec![KeyD], vec![KeyD, KeyS], vec![KeyW]] {
-            let i = hold(&mut app, &[&keys[..], &[ShiftLeft]].concat());
-            assert!((i.stick().length() - WALK).abs() < 0.01, "{keys:?} {}", i.stick());
+        for (keys, c) in [(vec![KeyW], 1.0), (vec![KeyS], -1.0), (vec![KeyW, KeyD], 1.0)] {
+            for (light, k) in [(false, 1.0), (true, 0.5)] {
+                let mut app = alone();
+                let all = |more: &[KeyCode]| [&keys[..], if light { &[KeyC] } else { &[] }, more].concat();
+                let i = hold(&mut app, &all(&[]));
+                assert!((i.stick().length() - 1.0).abs() < 0.02 && i.cstick() == Vec2::ZERO, "{keys:?}");
+                let i = hold(&mut app, &all(&[KeyM]));
+                assert_eq!(i.buttons, b::ATTACK);
+                assert!((i.cstick() - Vec2::Y * c * k).length() < 0.02, "{keys:?} {light}: {}", i.cstick());
+            }
         }
+        // To the side it is a tilt too, and until then a run.
+        let mut app = alone();
+        assert!(hold(&mut app, &[KeyD, KeyC]).stick().length() > 0.98);
+        assert!((hold(&mut app, &[KeyD, KeyC, KeyM]).stick().length() - POINT).abs() < 0.02);
+        // An attack that is held does not turn into something else.
+        let mut app = alone();
+        hold(&mut app, &[KeyM]);
+        assert_eq!(hold(&mut app, &[KeyM, KeyW]).cstick(), Vec2::ZERO);
         // And a smash is a smash.
         assert_eq!(hold(&mut app, &[KeyD, KeyK]).cstick(), Vec2::Y);
     }
@@ -749,6 +770,8 @@ mod tests {
         );
         assert_eq!(of(&[Act::Special], x, up, Steer::No).2, b::SPECIAL | b::JUMP);
         assert_eq!(of(&[Act::Special], x, down, Steer::No).2, b::SPECIAL | b::DOWN);
+        // The keys for up and down are not overruled.
+        assert_eq!(of(&[Act::Attack], Vec2::Y, down, Steer::No).0, Vec2::Y);
         // A smash always has a way to go.
         assert_eq!(of(&[Act::Smash], Vec2::ZERO, up, Steer::No).1, Vec2::Y);
         assert_eq!(of(&[Act::Smash], Vec2::ZERO, Vec2::NEG_X, Steer::No).0, Vec2::NEG_X * POINT);

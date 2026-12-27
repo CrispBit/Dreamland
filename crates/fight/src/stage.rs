@@ -73,11 +73,17 @@ const THICK: f32 = 1.2;
 pub const START: f32 = 4.0;
 
 impl Arena {
+    /// As a fight along `line` sees it.
+    pub fn along(&self, line: Vec2) -> Self {
+        self.cut(line).into()
+    }
+
     /// The one built in.
     pub fn floating() -> Self {
         static ONE: LazyLock<Arena> = LazyLock::new(|| {
-            let disc = |x, z| Disc {
-                at: Vec3::new(x, 3.1, z),
+            // Fights go along Z.
+            let disc = |y, z| Disc {
+                at: Vec3::new(0.0, y, z),
                 radius: 2.3,
                 ledge: true,
             };
@@ -85,7 +91,7 @@ impl Arena {
                 radius: 11.0,
                 walled: false,
                 ledge: true,
-                platforms: vec![disc(0.0, -5.6), disc(-4.9, 2.8), disc(4.9, 2.8)],
+                platforms: vec![disc(3.1, -5.4), disc(3.1, 5.4), disc(5.9, 0.0)],
                 side: 27.0,
                 top: 21.0,
                 bottom: 13.0,
@@ -108,6 +114,27 @@ impl Arena {
 }
 
 impl Stage {
+    /// What of it lies on a line through the middle. The rest is only scenery.
+    fn cut(&self, line: Vec2) -> Self {
+        let on = |d: &Disc| {
+            let at = Vec2::new(d.at.x, d.at.z);
+            let (along, off) = (at.dot(line), at.perp_dot(line).abs());
+            if off < 1e-3 {
+                return Some(*d);
+            }
+            let half = (d.radius * d.radius - off * off).max(0.0).sqrt();
+            (half >= 0.6).then(|| Disc {
+                at: Vec3::new(line.x * along, d.at.y, line.y * along),
+                radius: half,
+                ..*d
+            })
+        };
+        Self {
+            platforms: self.platforms.iter().filter_map(on).collect(),
+            ..self.clone()
+        }
+    }
+
     /// Why this cannot be fought on, if it cannot.
     pub fn problem(&self) -> Option<String> {
         let all = [self.radius, self.side, self.top, self.bottom];

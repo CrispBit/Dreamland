@@ -59,7 +59,6 @@
         UpSmash: (Robot, UpSmash),
         DownTilt: (Robot, DownTilt),
         DownSmash: (Robot, DownSmash),
-        SpinKick: (Robot, SpinKick),
         Nair: (Robot, Nair),
         Fair: (Robot, Fair),
         Bair: (Robot, Bair),

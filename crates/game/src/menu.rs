@@ -7,7 +7,7 @@ use crate::save::{READY, Slots};
 use crate::select::{Device, Select};
 use crate::sound::Play;
 use crate::training::Training;
-use crate::{Match, Screen, Setup, View};
+use crate::{Match, Screen, Setup};
 use bevy::prelude::*;
 use dreamland_engine::place::Places;
 use dreamland_engine::view::Retro;
@@ -46,13 +46,12 @@ struct Value(usize);
 #[derive(Component)]
 struct Bar(usize);
 #[cfg(not(target_arch = "wasm32"))]
-const WORDS: [&str; 11] = [
+const WORDS: [&str; 10] = [
     "Story",
     "Training",
     "Fight",
     "Watch",
     "Online",
-    "Camera",
     "Look",
     "Music",
     "Frame limit",
@@ -61,9 +60,7 @@ const WORDS: [&str; 11] = [
 ];
 /// Nothing to quit on the web page: it has a tab for that. And it goes with the screen.
 #[cfg(target_arch = "wasm32")]
-const WORDS: [&str; 9] = [
-    "Story", "Training", "Fight", "Watch", "Online", "Camera", "Look", "Music", "Controls",
-];
+const WORDS: [&str; 8] = ["Story", "Training", "Fight", "Watch", "Online", "Look", "Music", "Controls"];
 const LINES: usize = WORDS.len();
 
 fn build(mut commands: Commands, art: Res<Art>) {
@@ -165,7 +162,6 @@ const LOUD: [(f32, &str); 3] = [(1.0, "Full"), (0.5, "Quiet"), (0.0, "Off")];
 /// The settings that can also be changed in the middle of something: one on, or one back.
 pub fn turn(what: &str, step: i32, setup: &mut Setup, retro: &mut Retro) {
     match what {
-        "Camera" => setup.view = if setup.view == View::Side { View::Behind } else { View::Side },
         "Look" => retro.0 = !retro.0,
         "Music" => {
             let i = LOUD.iter().position(|(l, _)| *l == setup.music).unwrap_or(0) as i32;
@@ -182,8 +178,6 @@ pub fn turn(what: &str, step: i32, setup: &mut Setup, retro: &mut Retro) {
 /// How one of them is set.
 pub fn setting(what: &str, setup: &Setup, retro: &Retro) -> Option<&'static str> {
     Some(match what {
-        "Camera" if setup.view == View::Side => "From the side",
-        "Camera" => "Behind you",
         "Look" if retro.0 => "Retro",
         "Look" => "Modern",
         "Frame limit" => setup.frames.name(),
@@ -223,7 +217,7 @@ fn navigate(
     let step = if x != 0 { x } else { go as i32 };
     if y != 0 {
         sounds.write(Play::new("menu_move"));
-    } else if go || (x != 0 && matches!(WORDS[cursor.0], "Camera" | "Look" | "Music" | "Frame limit")) {
+    } else if go || (x != 0 && matches!(WORDS[cursor.0], "Look" | "Music" | "Frame limit")) {
         sounds.write(Play::new(if go { "menu_ok" } else { "menu_move" }));
     }
     match WORDS[cursor.0] {
@@ -247,7 +241,7 @@ fn navigate(
             commands.insert_resource(Select::default());
         }
         "Online" if go => commands.insert_resource(Online::default()),
-        word @ ("Camera" | "Look" | "Music" | "Frame limit") if step != 0 => turn(word, step, &mut setup, &mut retro),
+        word @ ("Look" | "Music" | "Frame limit") if step != 0 => turn(word, step, &mut setup, &mut retro),
         "Controls" if go => commands.insert_resource(Pads::default()),
         "Quit" if go => {
             exit.write(AppExit::Success);

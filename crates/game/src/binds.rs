@@ -12,68 +12,61 @@ pub fn plugin(app: &mut App) {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
 pub enum Act {
     Up,
+    /// Crouch, fast fall, drop through platforms, low attacks. On foot, a way to go.
     Down,
     Left,
     Right,
     Attack,
-    /// An attack straight up, short of a smash.
-    Upward,
     Special,
     Jump,
     Shield,
     Grab,
-    /// Crouch, fast fall, drop through platforms, low attacks.
-    Drop,
     SmashUp,
     SmashDown,
     SmashLeft,
     SmashRight,
-    /// Part of the way, whichever way.
-    Walk,
+    /// With an attack: a tilt, where it would be a smash.
+    Tilt,
     /// A smash to where the mouse points.
     Smash,
 }
 
 impl Act {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 15] = [
         Self::Up,
         Self::Down,
         Self::Left,
         Self::Right,
         Self::Attack,
-        Self::Upward,
         Self::Special,
         Self::Jump,
         Self::Shield,
         Self::Grab,
-        Self::Drop,
         Self::SmashUp,
         Self::SmashDown,
         Self::SmashLeft,
         Self::SmashRight,
         Self::Smash,
-        Self::Walk,
+        Self::Tilt,
     ];
 
     /// What the list on the controls page calls it.
     pub fn name(self) -> &'static str {
         match self {
-            Self::Up => "Move up",
-            Self::Down => "Move down",
+            Self::Up => "Up",
+            Self::Down => "Down: crouch, drop",
             Self::Left => "Move left",
             Self::Right => "Move right",
             Self::Attack => "Attack",
-            Self::Upward => "Attack upward",
             Self::Special => "Special",
             Self::Jump => "Jump, hold to fly",
             Self::Shield => "Shield",
             Self::Grab => "Grab",
-            Self::Drop => "Crouch, drop",
             Self::SmashUp => "Smash up",
             Self::SmashDown => "Smash down",
             Self::SmashLeft => "Smash left",
             Self::SmashRight => "Smash right",
-            Self::Walk => "Walk",
+            Self::Tilt => "Tilt, with attack",
             Self::Smash => "Smash, aimed",
         }
     }
@@ -85,9 +78,8 @@ impl Act {
             Self::Down => "Down",
             Self::Left => "Left",
             Self::Right => "Right",
-            Self::Upward => "Attack up",
             Self::Jump => "Jump",
-            Self::Drop => "Crouch",
+            Self::Tilt => "Tilt",
             Self::Smash => "Smash",
             _ => self.name(),
         }
@@ -97,14 +89,12 @@ impl Act {
         match self {
             Self::Up | Self::Down | Self::Left | Self::Right => Color::srgb(0.30, 0.46, 0.78),
             Self::Attack => Color::srgb(0.86, 0.25, 0.22),
-            Self::Upward => Color::srgb(0.90, 0.46, 0.18),
             Self::Special => Color::srgb(0.10, 0.62, 0.92),
             Self::Jump => Color::srgb(0.22, 0.66, 0.36),
             Self::Shield => Color::srgb(0.55, 0.36, 0.86),
             Self::Grab => Color::srgb(0.80, 0.62, 0.12),
-            Self::Drop => Color::srgb(0.16, 0.56, 0.58),
             Self::SmashUp | Self::SmashDown | Self::SmashLeft | Self::SmashRight | Self::Smash => Color::srgb(0.80, 0.28, 0.56),
-            Self::Walk => Color::srgb(0.52, 0.56, 0.64),
+            Self::Tilt => Color::srgb(0.90, 0.46, 0.18),
         }
     }
 }
@@ -132,9 +122,13 @@ pub struct Binds {
 
 type Of<T> = (Act, &'static [T]);
 
-/// With a mouse: the left hand moves, the right aims. The keys from J on, and the arrows, are spare, for
+/// So many keys or buttons at most are a shield, on each set of controls.
+const SHIELDS: usize = 2;
+
+/// With a mouse: the left hand moves, the right aims. The little finger holds the shield, and the thumb has
+/// what makes a tilt, as Mod X is on a B0XX. The keys from J on, and the arrows, are spare, for
 /// whoever has no mouse at hand.
-const KEYS: [Of<KeyCode>; 17] = {
+const KEYS: [Of<KeyCode>; 15] = {
     use KeyCode as K;
     [
         (Act::Up, &[K::KeyW]),
@@ -142,18 +136,16 @@ const KEYS: [Of<KeyCode>; 17] = {
         (Act::Left, &[K::KeyA]),
         (Act::Right, &[K::KeyD]),
         (Act::Attack, &[K::KeyJ]),
-        (Act::Upward, &[K::KeyE]),
         (Act::Special, &[K::KeyK]),
         (Act::Jump, &[K::Space]),
-        (Act::Shield, &[K::KeyQ]),
-        (Act::Grab, &[K::KeyF, K::KeyL]),
-        (Act::Drop, &[K::KeyC, K::ControlLeft]),
+        (Act::Shield, &[K::ShiftLeft]),
+        (Act::Grab, &[K::KeyE, K::KeyF, K::KeyL]),
         (Act::Smash, &[K::KeyV]),
-        (Act::SmashUp, &[K::KeyR, K::ArrowUp]),
-        (Act::SmashDown, &[K::KeyX, K::ArrowDown]),
+        (Act::SmashUp, &[K::ArrowUp]),
+        (Act::SmashDown, &[K::ArrowDown]),
         (Act::SmashLeft, &[K::ArrowLeft]),
         (Act::SmashRight, &[K::ArrowRight]),
-        (Act::Walk, &[K::ShiftLeft]),
+        (Act::Tilt, &[K::KeyC]),
     ]
 };
 
@@ -170,9 +162,8 @@ const MOUSE: [Of<MouseButton>; 5] = {
 };
 
 /// The right hand has what it has in b0xx-ahk. The left one moves with four keys of its own, as up is
-/// a way to run here, and on a B0XX it is by the right thumb. The attack upward is
-/// next to the C buttons.
-const BOX: [Of<KeyCode>; 16] = {
+/// something to hold here, and on a B0XX it is by the right thumb.
+const BOX: [Of<KeyCode>; 14] = {
     use KeyCode as K;
     [
         (Act::Up, &[K::KeyW]),
@@ -180,34 +171,33 @@ const BOX: [Of<KeyCode>; 16] = {
         (Act::Left, &[K::KeyA]),
         (Act::Right, &[K::KeyD]),
         (Act::Attack, &[K::KeyM]),
-        (Act::Upward, &[K::KeyL]),
         (Act::Special, &[K::KeyO]),
         (Act::Jump, &[K::KeyP, K::Digit0]),
-        (Act::Shield, &[K::KeyQ, K::Digit9]),
+        (Act::Shield, &[K::ShiftLeft, K::Digit9]),
         (Act::Grab, &[K::BracketLeft]),
-        (Act::Drop, &[K::KeyC, K::ControlLeft]),
         (Act::SmashUp, &[K::KeyK]),
         (Act::SmashDown, &[K::Space]),
         (Act::SmashLeft, &[K::KeyN]),
         (Act::SmashRight, &[K::Comma]),
-        (Act::Walk, &[K::ShiftLeft]),
+        (Act::Tilt, &[K::KeyC]),
     ]
 };
 
-const PAD: [Of<GamepadButton>; 6] = {
+const PAD: [Of<GamepadButton>; 7] = {
     use GamepadButton as G;
     [
         (Act::Attack, &[G::South]),
         (Act::Special, &[G::East]),
         (Act::Jump, &[G::West, G::North]),
         (Act::Shield, &[G::LeftTrigger2, G::RightTrigger2]),
-        (Act::Grab, &[G::RightTrigger]),
-        (Act::Drop, &[G::LeftTrigger, G::DPadDown]),
+        (Act::Grab, &[G::RightTrigger, G::LeftTrigger]),
+        (Act::Up, &[G::DPadUp]),
+        (Act::Down, &[G::DPadDown]),
     ]
 };
 
 /// By place, which is how its adapters are read too: B is left of A, X right of it, Y above, and Z is the
-/// right shoulder. L crouches and falls fast, as there is no other finger for it.
+/// right shoulder.
 const CUBE: [Of<GamepadButton>; 7] = {
     use GamepadButton as G;
     [
@@ -215,9 +205,9 @@ const CUBE: [Of<GamepadButton>; 7] = {
         (Act::Special, &[G::West]),
         (Act::Jump, &[G::RightTrigger, G::North]),
         (Act::Grab, &[G::East]),
-        (Act::Shield, &[G::RightTrigger2, G::LeftTrigger]),
-        (Act::Drop, &[G::LeftTrigger2, G::DPadDown]),
-        (Act::Upward, &[G::DPadUp]),
+        (Act::Shield, &[G::RightTrigger2, G::LeftTrigger2]),
+        (Act::Up, &[G::DPadUp]),
+        (Act::Down, &[G::DPadDown]),
     ]
 };
 
@@ -322,10 +312,14 @@ impl Binds {
         self.pads[self.cube as usize].get(&a).map_or(&[], |s| s)
     }
 
-    /// Mouse buttons first, then keys.
+    /// Mouse buttons first, then keys. The two by the thumb come last, as not every mouse has them.
     pub fn at_desk(&self, a: Act) -> impl Iterator<Item = Press> + '_ {
-        let mouse = self.mouse(a).iter().map(|m| Press::Mouse(*m));
-        mouse.chain(self.keys(a).iter().map(|k| Press::Key(*k)))
+        let mouse = |rare: bool| {
+            let all = self.mouse(a).iter().copied();
+            all.filter(move |m| rare != matches!(m, MouseButton::Left | MouseButton::Right | MouseButton::Middle))
+                .map(Press::Mouse)
+        };
+        mouse(false).chain(self.keys(a).iter().map(|k| Press::Key(*k))).chain(mouse(true))
     }
 
     pub fn all(&self, a: Act) -> impl Iterator<Item = Press> + '_ {
@@ -347,6 +341,23 @@ impl Binds {
         }
         pad.values_mut().for_each(|s| s.retain(|x| Press::Pad(*x) != p));
         if had != Some(a) {
+            // There is room for only so many: the new one takes the place of one like it.
+            if a == Act::Shield {
+                if let Some(s) = desk
+                    .get_mut(&a)
+                    .filter(|s| !matches!(p, Press::Pad(_)) && s.keys.len() + s.mouse.len() >= SHIELDS)
+                {
+                    let key = matches!(p, Press::Key(_));
+                    if s.mouse.is_empty() || key && !s.keys.is_empty() {
+                        s.keys.remove(0);
+                    } else {
+                        s.mouse.remove(0);
+                    }
+                }
+                if let Some(s) = pad.get_mut(&a).filter(|s| matches!(p, Press::Pad(_)) && s.len() >= SHIELDS) {
+                    s.remove(0);
+                }
+            }
             match p {
                 Press::Key(k) => desk.entry(a).or_default().keys.push(k),
                 Press::Mouse(m) => desk.entry(a).or_default().mouse.push(m),
@@ -373,7 +384,8 @@ impl Binds {
         if !pad {
             return self.at_desk(a).next().map_or("?".into(), Press::name);
         }
-        if let Some(g) = self.pad(a).first() {
+        let stick = matches!(a, Act::Up | Act::Down | Act::Left | Act::Right);
+        if let Some(g) = self.pad(a).first().filter(|_| !stick) {
             return pad_name(*g);
         }
         let smash = if self.swap { "L" } else { "R" };
@@ -386,9 +398,8 @@ impl Binds {
             Act::SmashDown => format!("{smash}\u{2193}"),
             Act::SmashLeft => format!("{smash}\u{2190}"),
             Act::SmashRight | Act::Smash => format!("{smash}\u{2192}"),
-            Act::Upward => format!("{smash}\u{2191}\u{bd} {}", self.mark(Act::Attack, true)),
             // A stick needs no modifier: it goes part of the way.
-            Act::Walk => "\u{bd}".into(),
+            Act::Tilt => "\u{bd}".into(),
             _ => "?".into(),
         }
     }
@@ -585,11 +596,11 @@ mod tests {
     #[test]
     fn something_missing_gets_its_usual_keys_if_they_are_free() {
         let mut b = Binds::default();
-        b.give(Act::Jump, Press::Key(KeyCode::KeyR));
-        b.desks[0].remove(&Act::SmashUp);
+        b.give(Act::Jump, Press::Key(KeyCode::KeyF));
+        b.desks[0].remove(&Act::Grab);
         let read = Binds::read(&ron::to_string(&b).unwrap()).unwrap();
-        assert_eq!(read.keys(Act::SmashUp), [KeyCode::ArrowUp]);
-        assert_eq!(read.of(Press::Key(KeyCode::KeyR)), Some(Act::Jump));
+        assert_eq!(read.keys(Act::Grab), [KeyCode::KeyE, KeyCode::KeyL]);
+        assert_eq!(read.of(Press::Key(KeyCode::KeyF)), Some(Act::Jump));
     }
 
     #[test]
@@ -634,5 +645,29 @@ mod tests {
         assert_eq!(b.of(Press::Key(KeyCode::KeyG)), Some(Act::Jump));
         b.reset(false);
         assert_eq!(b, Binds::default());
+    }
+
+    #[test]
+    fn there_are_two_shields_at_most() {
+        for alone in [false, true] {
+            let mut b = Binds { alone, ..default() };
+            for k in [KeyCode::KeyQ, KeyCode::KeyT, KeyCode::KeyG] {
+                b.give(Act::Shield, Press::Key(k));
+                b.give(Act::Shield, Press::Pad(GamepadButton::LeftTrigger));
+                assert_eq!(b.of(Press::Key(k)), Some(Act::Shield));
+                assert_eq!(b.at_desk(Act::Shield).count(), 2);
+                assert!(b.pad(Act::Shield).len() <= 2);
+            }
+        }
+        for b in [
+            Binds::default(),
+            Binds {
+                alone: true,
+                cube: true,
+                ..default()
+            },
+        ] {
+            assert!(b.at_desk(Act::Shield).count() == 2 && b.pad(Act::Shield).len() == 2);
+        }
     }
 }

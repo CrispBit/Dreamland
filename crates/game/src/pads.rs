@@ -1,5 +1,6 @@
 //! The controls page: a keyboard, a mouse and a controller, painted with what each key and button does, and a
-//! list to change it from. Pick something in the list, then press a key, or click one in the drawing.
+//! list to change it from. Pick something in the list, then press a key, or click one in the drawing. Or click
+//! a key first, and pick what it is for from the menu that opens beside it.
 
 use crate::Screen;
 use crate::binds::{Act, Binds, Press, key_name};
@@ -28,6 +29,7 @@ pub struct Pads {
     listen: bool,
     /// Something was clicked in the drawing.
     clicked: Option<Click>,
+    pick: Option<Pick>,
     /// What there is to say about the last change.
     said: String,
     old: bool,
@@ -36,7 +38,42 @@ pub struct Pads {
 #[derive(Clone, Copy, PartialEq)]
 enum Click {
     Row(usize),
-    Press(Press),
+    /// A key in the drawing, and where on the page it is.
+    Press(Press, Vec2),
+    /// A line of the menu beside one.
+    Choice(usize),
+    /// Beside everything.
+    Off,
+}
+
+/// A key of the drawing whose use is being chosen.
+#[derive(Clone, Copy, PartialEq)]
+struct Pick {
+    press: Press,
+    place: Vec2,
+    /// The line of the menu it is at: every action, and nothing.
+    at: usize,
+}
+
+/// Columns of that menu.
+const ACROSS: usize = 3;
+
+/// Put `p` on `act`, or on nothing, and say what that changed.
+fn assign(b: &mut Binds, act: Option<Act>, p: Press) -> String {
+    let had = b.of(p);
+    let alone = had.is_some_and(|a| b.all(a).count() == 1);
+    match (act.or(had), had) {
+        (None, _) => return String::new(),
+        // There already.
+        (Some(_), Some(h)) if act == Some(h) => return format!("{} is on {}", p.name(), h.name()),
+        (Some(a), _) => b.give(a, p),
+    }
+    match had {
+        Some(a) if alone => format!("{} now has nothing", a.name()),
+        Some(a) if act.is_none() => format!("{} is off {}", p.name(), a.name()),
+        Some(a) => format!("{} was on {}", p.name(), a.name()),
+        None => String::new(),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -98,7 +135,7 @@ fn work(
             .filter(|m| **m != MouseButton::Left && !binds.alone)
             .map(|m| Press::Mouse(*m));
         let hit = key.chain(button).chain(other).next().or(match click {
-            Some(Click::Press(p)) => Some(p),
+            Some(Click::Press(p, _)) => Some(p),
             _ => None,
         });
         match hit {
@@ -109,13 +146,9 @@ fn work(
             }
             Some(p) if p.free() => {
                 page.listen = false;
-                page.said = match binds.of(p) {
-                    Some(a) if a == act => format!("{} is off {}", p.name(), act.name()),
-                    Some(a) if before.all(a).count() == 1 => format!("{} now has nothing", a.name()),
-                    Some(a) => format!("{} was on {}", p.name(), a.name()),
-                    None => String::new(),
-                };
-                binds.give(act, p);
+                // Pressing one it has takes it off.
+                let to = Some(act).filter(|a| binds.of(p) != Some(*a));
+                page.said = assign(&mut binds, to, p);
                 sounds.write(Play::new("menu_ok"));
             }
             Some(p) => page.said = format!("{} cannot be changed", p.name()),
@@ -125,6 +158,36 @@ fn work(
                     page.listen = matches!(rows[i], Row::Act(_));
                 }
             }
+        }
+    } else if let Some(mut pick) = page.pick {
+        let (x, y, mut go, back, start) = pressed(&keys, &pads);
+        let acts: Vec<_> = binds.acts().map(Some).chain([None]).collect();
+        let n = acts.len() as i32;
+        if (x, y) != (0, 0) {
+            pick.at = (pick.at as i32 + x + y * ACROSS as i32).rem_euclid(n) as usize;
+            page.pick = Some(pick);
+            sounds.write(Play::new("menu_move"));
+        }
+        let mut close = back || start || pads.iter().any(|p| p.just_pressed(GamepadButton::East));
+        match click {
+            Some(Click::Choice(i)) => (pick.at, go) = (i, true),
+            // The list does as well.
+            Some(Click::Row(i)) if matches!(rows[i], Row::Act(_)) => (pick.at, go) = (i, true),
+            Some(Click::Press(p, place)) if p != pick.press => page.pick = chosen(&binds, p, place),
+            Some(_) => close = true,
+            None => {}
+        }
+        if go && !close {
+            let to = acts[pick.at.min(acts.len() - 1)];
+            page.said = assign(&mut binds, to, pick.press);
+            if let Some(i) = to.and_then(|a| rows.iter().position(|r| *r == Row::Act(a))) {
+                page.row = i;
+            }
+            page.pick = None;
+            sounds.write(Play::new("menu_ok"));
+        } else if close {
+            page.pick = None;
+            sounds.write(Play::new("menu_back"));
         }
     } else {
         let (x, mut y, mut go, back, start) = pressed(&keys, &pads);
@@ -143,12 +206,16 @@ fn work(
                 page.row = i;
                 go = true;
             }
-            // Show what a key does.
-            Some(Click::Press(p)) => {
+            Some(Click::Press(p, place)) if p.free() => {
                 if let Some(i) = binds.of(p).and_then(|a| rows.iter().position(|b| *b == Row::Act(a))) {
                     page.row = i;
                 }
+                page.pick = chosen(&binds, p, place);
+                page.said.clear();
+                sounds.write(Play::new("menu_ok"));
             }
+            Some(Click::Press(p, _)) => page.said = format!("{} cannot be changed", p.name()),
+            Some(_) => {}
             None => {}
         }
         let clear =
@@ -192,6 +259,13 @@ fn work(
     if *binds != before && shoot.is_none() {
         binds.save();
     }
+}
+
+/// Start choosing what a key is for, from what it does now.
+fn chosen(b: &Binds, press: Press, place: Vec2) -> Option<Pick> {
+    let had = b.of(press);
+    let at = had.map_or(0, |h| b.acts().position(|a| a == h).unwrap_or(0));
+    press.free().then_some(Pick { press, place, at })
 }
 
 /// The keys of a keyboard, row by row: how wide each is, in keys. No key is a gap.
@@ -254,6 +328,8 @@ pub struct Pen {
     pub k: f32,
     /// The action being looked at stands out.
     pub lit: Option<Act>,
+    /// And so does the key being changed.
+    pub pick: Option<Press>,
 }
 
 impl Pen {
@@ -288,8 +364,18 @@ impl Pen {
         )
     }
 
+    /// The middle of the lower edge of something on the page.
+    fn place(self, n: &Node) -> Vec2 {
+        let of = |v: Val| if let Val::Px(x) = v { x / self.k } else { 0.0 };
+        Vec2::new(of(n.left) + of(n.width) * 0.5, of(n.top) + of(n.height))
+    }
+
     /// The paint of a key: what it does, brighter if that is what is being looked at.
-    fn paint(self, act: Option<Act>, plain: Color) -> (BackgroundColor, BorderColor) {
+    fn paint(self, press: Press, act: Option<Act>, plain: Color) -> (BackgroundColor, BorderColor) {
+        if self.pick == Some(press) {
+            let fill = act.map_or(plain, |a| a.color().mix(&DARK, 0.25));
+            return (BackgroundColor(fill), BorderColor::all(Color::srgb(1.0, 0.86, 0.30)));
+        }
         let Some(a) = act else {
             return (BackgroundColor(plain), BorderColor::all(EDGE.with_alpha(0.55)));
         };
@@ -306,16 +392,17 @@ impl Pen {
     /// A button with its letter, and beside it what it does.
     fn button(self, p: &mut ChildSpawnerCommands, b: &Binds, g: GamepadButton, letter: &str, node: Node) {
         let act = b.of(Press::Pad(g));
+        let place = self.place(&node);
         p.spawn((
             Node {
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
                 ..node
             },
-            self.paint(act, DARK),
+            self.paint(Press::Pad(g), act, DARK),
         ))
         .with_child(self.text(letter, 17.0, PALE))
-        .observe(click(Click::Press(Press::Pad(g))));
+        .observe(click(Click::Press(Press::Pad(g), place)));
     }
 
     /// A line beside the controller: the button's name and what it does.
@@ -337,7 +424,9 @@ impl Pen {
 }
 
 fn click(c: Click) -> impl Fn(On<PointerPress>, Option<ResMut<Pads>>) {
-    move |on, page| {
+    move |mut on, page| {
+        // Not for the page behind it as well.
+        on.propagate(false);
         if let Some(mut p) = page.filter(|_| on.button == PointerButton::Primary) {
             p.clicked = Some(c);
         }
@@ -365,6 +454,7 @@ fn draw(
     let pen = Pen {
         k,
         lit: binds.acts().nth(page.row),
+        pick: page.pick.map(|p| p.press),
     };
     commands
         .spawn((
@@ -381,6 +471,7 @@ fn draw(
             },
             BackgroundColor(Color::srgb(0.012, 0.018, 0.042)),
         ))
+        .observe(click(Click::Off))
         .with_children(|p| {
             p.spawn(Node {
                 position_type: PositionType::Relative,
@@ -407,6 +498,9 @@ fn draw(
                 }
                 controller(p, pen, &binds);
                 words(p, pen, &page, &binds);
+                if let Some(pick) = page.pick {
+                    choices(p, pen, pick, &binds);
+                }
             });
         });
 }
@@ -487,6 +581,62 @@ fn list(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
     }
 }
 
+/// The menu beside a key: everything it could be for.
+fn choices(p: &mut ChildSpawnerCommands, pen: Pen, pick: Pick, b: &Binds) {
+    const LINE: Vec2 = Vec2::new(188.0, 32.0);
+    let acts: Vec<_> = b.acts().map(Some).chain([None]).collect();
+    let lines = acts.len().div_ceil(ACROSS) as f32;
+    let size = Vec2::new(LINE.x * ACROSS as f32 + 16.0, LINE.y * lines + 48.0);
+    // Under the key, or over it where there is no room.
+    let x = (pick.place.x - size.x * 0.5).clamp(510.0, 1590.0 - size.x);
+    let mut y = pick.place.y + 8.0;
+    if y + size.y > 890.0 {
+        y = (pick.place.y - 60.0 - size.y).max(10.0);
+    }
+    p.spawn((
+        pen.block(x, y, size.x, size.y, 12.0),
+        BackgroundColor(Color::srgb(0.05, 0.07, 0.12)),
+        BorderColor::all(Color::srgb(1.0, 0.86, 0.30)),
+        GlobalZIndex(21),
+    ))
+    // A click between the lines does nothing.
+    .observe(|mut on: On<PointerPress>| on.propagate(false))
+    .with_children(|p| {
+        p.spawn(pen.at(12.0, 8.0, size.x - 24.0, 24.0)).with_child(pen.text(
+            format!("{} is for ...", pick.press.name()),
+            17.0,
+            Color::srgb(1.0, 0.86, 0.30),
+        ));
+        for (i, act) in acts.into_iter().enumerate() {
+            let (col, row) = ((i % ACROSS) as f32, (i / ACROSS) as f32);
+            let mut node = pen.block(6.0 + col * LINE.x, 36.0 + row * LINE.y, LINE.x - 4.0, LINE.y - 4.0, 6.0);
+            node.align_items = AlignItems::Center;
+            node.column_gap = px(8.0 * pen.k);
+            node.padding = UiRect::horizontal(px(8.0 * pen.k));
+            let on = i == pick.at;
+            p.spawn((
+                node,
+                BackgroundColor(if on { Color::srgb(0.10, 0.26, 0.56) } else { DARK }),
+                BorderColor::all(if on { Color::srgb(0.45, 0.78, 1.0) } else { Color::NONE }),
+            ))
+            .with_children(|p| {
+                p.spawn((
+                    Node {
+                        width: px(11.0 * pen.k),
+                        height: px(11.0 * pen.k),
+                        border_radius: BorderRadius::all(px(3.0 * pen.k)),
+                        ..default()
+                    },
+                    BackgroundColor(act.map_or(EDGE, Act::color)),
+                    Pickable::IGNORE,
+                ));
+                p.spawn(pen.text(act.map_or("Nothing", Act::name), 16.0, if on { Color::WHITE } else { PALE }));
+            })
+            .observe(click(Click::Choice(i)));
+        }
+    });
+}
+
 fn keys(p: &mut ChildSpawnerCommands, pen: Pen, b: &Binds) {
     const KEY: f32 = 54.0;
     let (left, top) = (540.0, 60.0);
@@ -511,14 +661,15 @@ fn keys(p: &mut ChildSpawnerCommands, pen: Pen, b: &Binds) {
                     KeyCode::PageDown => "PgDn".into(),
                     k => key_name(k).trim_start_matches("R ").to_string(),
                 };
-                p.spawn((node, pen.paint(act, DARK)))
+                let place = pen.place(&node);
+                p.spawn((node, pen.paint(Press::Key(key), act, DARK)))
                     .with_children(|p| {
                         p.spawn(pen.text(name, 14.0, if act.is_some() { Color::WHITE } else { SOFT }));
                         if let Some(a) = act {
                             p.spawn(pen.text(a.short(), 12.0, Color::WHITE));
                         }
                     })
-                    .observe(click(Click::Press(Press::Key(key))));
+                    .observe(click(Click::Press(Press::Key(key), place)));
             }
             x += wide * KEY;
         }
@@ -542,9 +693,10 @@ fn mouse(p: &mut ChildSpawnerCommands, pen: Pen, b: &Binds) {
         let mut node = pen.block(at.0, at.1, at.2, at.3, at.4);
         node.align_items = AlignItems::Center;
         node.justify_content = JustifyContent::Center;
-        p.spawn((node, pen.paint(b.of(Press::Mouse(m)), DARK)))
+        let place = pen.place(&node);
+        p.spawn((node, pen.paint(Press::Mouse(m), b.of(Press::Mouse(m)), DARK)))
             .with_child(pen.text(name, 17.0, PALE))
-            .observe(click(Click::Press(Press::Mouse(m))));
+            .observe(click(Click::Press(Press::Mouse(m), place)));
     }
     for (i, m) in [M::Left, M::Right, M::Middle, M::Forward, M::Back].into_iter().enumerate() {
         let (press, y) = (Press::Mouse(m), y + 200.0 + i as f32 * 25.0);
@@ -687,14 +839,19 @@ fn controller(p: &mut ChildSpawnerCommands, pen: Pen, b: &Binds) {
 /// What to press now, and what cannot be drawn on a key.
 fn words(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
     let act = b.acts().nth(page.row).map_or("", |a| a.name());
-    let how = if page.listen {
+    let how = if let Some(pick) = page.pick {
+        format!(
+            "Click what {} should do, here or in the list      Esc / B: never mind",
+            pick.press.name()
+        )
+    } else if page.listen {
         format!(
             "Press a key or button for \u{201c}{act}\u{201d}, or click one. Press one it has to take it off.    Esc / Start: never mind"
         )
     } else if matches!(rows(b)[page.row], Row::Keys | Row::Pad) {
         "Enter / A: the other one      Backspace / X: as it was at first      Esc / B: back".into()
     } else {
-        "Enter / A: change      Backspace / X: take all off      Esc / B: back".into()
+        "Click a key to change it      Enter / A: change this line      Backspace / X: take all off      Esc / B: back".into()
     };
     let tint = if page.listen { Color::srgb(1.0, 0.86, 0.30) } else { PALE };
     p.spawn(pen.at(540.0, 768.0, 1030.0, 24.0)).with_child(pen.text(how, 17.0, tint));
@@ -703,18 +860,15 @@ fn words(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
     for (i, (what, how)) in [
         (
             "Special",
-            "bolt.  With a direction: rush.  With jump: lightning rise.  With crouch: discharge".to_string(),
+            "bolt.  To the side: rush.  Up, or with jump: lightning rise.  Down: discharge".to_string(),
         ),
-        (
-            "Attack in flight",
-            "spin.  With a direction: lance.  Upward: arc.  With crouch: drop".to_string(),
-        ),
+        ("Attack in flight", "spin.  To the side: lance.  Up: arc.  Down: drop".to_string()),
         (
             "Up and down",
             if b.alone {
-                "round them.  A tap is a quick step that dodges whatever goes straight, holding walks round".to_string()
+                b.fill("with an attack they are a smash.  With {Tilt} as well, a tilt.  Down alone crouches and drops")
             } else {
-                "round them, tap for a quick step.  Hold a direction and point: up, low, to them or away".to_string()
+                b.fill("with an attack: a smash, with {Tilt} a tilt.  Or hold a side and point: up, low, to them or away")
             },
         ),
     ]
@@ -731,10 +885,11 @@ fn words(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
 }
 
 /// For pictures of the page: open it with something chosen, waiting for a key or not.
-pub fn pose(row: usize, listen: bool) -> Pads {
+pub fn pose(row: usize, listen: bool, pick: Option<(Press, Vec2)>) -> Pads {
     Pads {
         row,
         listen,
+        pick: pick.map(|(press, place)| Pick { press, place, at: row }),
         old: true,
         ..default()
     }
@@ -785,5 +940,55 @@ mod tests {
             app.update();
             assert!(!app.world().contains_resource::<Pads>(), "{out:?}");
         }
+    }
+
+    /// Click a key in the drawing, then what it is for.
+    #[test]
+    fn a_key_is_changed_from_the_drawing() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin, AssetPlugin::default()))
+            .init_asset::<Font>()
+            .init_asset::<Image>()
+            .add_systems(Update, work.run_if(resource_exists::<Pads>))
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<Binds>()
+            .add_message::<Play>();
+        app.insert_resource(Pads { old: true, ..default() });
+        let click = |app: &mut App, c: Click| {
+            app.world_mut().resource_mut::<Pads>().clicked = Some(c);
+            app.update();
+        };
+        let of = |app: &App, k: KeyCode| app.world().resource::<Binds>().of(Press::Key(k));
+        let nth = |app: &App, act: Act| app.world().resource::<Binds>().acts().position(|a| a == act).unwrap();
+        let key = |k: KeyCode| Click::Press(Press::Key(k), Vec2::ZERO);
+        // One that does nothing yet, from the menu beside it and from the list.
+        for (k, by_list) in [(KeyCode::KeyG, false), (KeyCode::KeyH, true)] {
+            assert_eq!(of(&app, k), None);
+            click(&mut app, key(k));
+            assert!(app.world().resource::<Pads>().pick.is_some());
+            let i = nth(&app, Act::Jump);
+            click(&mut app, if by_list { Click::Row(i) } else { Click::Choice(i) });
+            assert_eq!(of(&app, k), Some(Act::Jump));
+            assert!(app.world().resource::<Pads>().pick.is_none());
+        }
+        // To something else, to nothing, and never mind.
+        click(&mut app, key(KeyCode::KeyG));
+        let i = nth(&app, Act::Grab);
+        click(&mut app, Click::Choice(i));
+        assert_eq!(of(&app, KeyCode::KeyG), Some(Act::Grab));
+        click(&mut app, key(KeyCode::KeyG));
+        let nothing = app.world().resource::<Binds>().acts().count();
+        click(&mut app, Click::Choice(nothing));
+        assert_eq!(of(&app, KeyCode::KeyG), None);
+        click(&mut app, key(KeyCode::Space));
+        click(&mut app, Click::Off);
+        assert!(app.world().resource::<Pads>().pick.is_none());
+        assert_eq!(of(&app, KeyCode::Space), Some(Act::Jump));
+        // The list still works the other way round.
+        let i = nth(&app, Act::Shield);
+        click(&mut app, Click::Row(i));
+        click(&mut app, key(KeyCode::KeyT));
+        assert_eq!(of(&app, KeyCode::KeyT), Some(Act::Shield));
     }
 }

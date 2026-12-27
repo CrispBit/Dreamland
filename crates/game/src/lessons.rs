@@ -34,8 +34,6 @@ pub struct Memo {
 /// Everything a step can look at.
 pub struct Look<'a> {
     pub w: &'a World,
-    /// The stick as it is on screen: up is away from the camera.
-    pub stick: Vec2,
     /// The way the camera looks.
     pub forward: Vec2,
 }
@@ -157,29 +155,13 @@ impl Look<'_> {
 
     // --- for showing how ---
 
-    /// The keys that come closest to going that way on the ground.
+    /// The key for that side of the picture.
     fn go(&self, way: Vec2) -> Held {
-        let f = self.forward;
-        let way = way.normalize_or_zero();
-        let (x, y) = (way.dot(Vec2::new(-f.y, f.x)), way.dot(f));
-        let mut h = Held::default();
-        // On the ground it is one or the other.
-        let (x, y) = match self.me().grounded {
-            true if x.abs() >= y.abs() => (x, 0.0),
-            true => (0.0, y),
-            false => (x, y),
-        };
-        for (on, a) in [
-            (x > 0.38, Act::Right),
-            (x < -0.38, Act::Left),
-            (y > 0.38, Act::Up),
-            (y < -0.38, Act::Down),
-        ] {
-            if on {
-                h = h.with(a);
-            }
+        match seen(way.normalize_or_zero(), self.forward).x {
+            x if x > 0.3 => keys(&[Act::Right]),
+            x if x < -0.3 => keys(&[Act::Left]),
+            _ => NONE,
         }
-        h
     }
 
     /// The smash to the side the opponent is on.
@@ -191,7 +173,7 @@ impl Look<'_> {
     /// A press that is let go again by itself.
     fn tap(&self, a: Act) -> Held {
         let bit = match a {
-            Act::Attack | Act::Upward => b::ATTACK,
+            Act::Attack => b::ATTACK,
             Act::Special => b::SPECIAL,
             Act::Jump => b::JUMP,
             Act::Shield => b::SHIELD,
@@ -202,16 +184,25 @@ impl Look<'_> {
     }
 
     fn free(&self) -> bool {
-        matches!(self.me().action, Action::Idle | Action::Walk | Action::Crouch)
+        matches!(self.me().action, Action::Idle | Action::Crouch)
     }
 
-    /// Up to the opponent at a walk, then `then`.
+    /// Up to the opponent, then `then`. He runs until it is time to stop, and the last bit is one step.
     fn up_to(&self, gap: f32, then: Held) -> Held {
-        if self.to().length() > gap && self.me().grounded {
-            self.go(self.to()).with(Act::Walk)
-        } else {
-            then
+        let f = self.me();
+        let far = self.to().length() - gap;
+        match f.action {
+            _ if !f.grounded => then,
+            Action::Dash | Action::Run if far > 1.0 => self.go(self.to()),
+            Action::Dash | Action::Run | Action::RunTurn { .. } | Action::Skid => NONE,
+            _ if far > 0.0 => self.go(self.to()),
+            _ => then,
         }
+    }
+
+    /// An attack up or down that is a tilt.
+    fn light(&self, way: Act) -> Held {
+        keys(&[Act::Tilt, way]).and(self.tap(Act::Attack))
     }
 
     /// Jump next to the opponent and do something on the way up.
@@ -232,7 +223,7 @@ impl Look<'_> {
         match f.action {
             Action::Fly if f.pos.y < 1.6 => Held::of(&[Act::Jump]),
             Action::Fly => then,
-            Action::Idle | Action::Walk if f.input.held(b::JUMP) => NONE,
+            Action::Idle if f.input.held(b::JUMP) => NONE,
             Action::Attack { .. } | Action::Land { .. } => NONE,
             _ => Held::of(&[Act::Jump]),
         }
@@ -291,15 +282,6 @@ fn round(l: &Look) -> Vec2 {
     if away { -to } else { to }
 }
 
-/// Round the opponent, whichever way keeps to the stage.
-fn aside(l: &Look) -> Held {
-    keys(&[if flat(l.me().pos).dot(l.forward) > 0.0 {
-        Act::Down
-    } else {
-        Act::Up
-    }])
-}
-
 /// Under the nearest platform and up through it.
 fn climb(l: &Look) -> Held {
     let f = l.me();
@@ -312,21 +294,36 @@ fn climb(l: &Look) -> Held {
     }
 }
 
-/// Over the edge and back to it.
+/// A hop over the edge, and back to it.
 fn overboard(l: &Look) -> Held {
-    let out = flat(l.me().pos).normalize_or(Vec2::X);
-    if l.me().grounded { l.go(out).with(Act::Walk) } else { l.go(-out) }
+    let f = l.me();
+    let out = flat(f.pos).normalize_or(Vec2::X);
+    let beyond = flat(f.pos).length() - f.arena.radius;
+    match f.action {
+        Action::Ledge | Action::Climb { .. } => NONE,
+        _ if !f.grounded && f.pos.y < -1.6 && f.air_jumps > 0 => l.go(-out).and(l.tap(Act::Jump)),
+        _ if !f.grounded && beyond < 0.1 && f.vel.y > 0.0 => l.go(out),
+        _ if !f.grounded => l.go(-out),
+        Action::JumpSquat { .. } => l.go(out),
+        _ if beyond > -2.2 => l.go(out).and(l.tap(Act::Jump)),
+        _ => l.go(out),
+    }
 }
 
-/// The nearest platform.
+/// The nearest platform that one jump reaches.
 fn platform(l: &Look) -> Option<Vec3> {
     let p = l.me().pos;
-    let at = l.me().arena.platforms.iter().map(|d| d.at);
+    let at = l.me().arena.platforms.iter().map(|d| d.at).filter(|d| d.y < 4.0);
     at.min_by(|a, b| flat(*a - p).length().total_cmp(&flat(*b - p).length()))
 }
 
 fn winding(l: &Look) -> Option<u16> {
     matches!(l.foe().action, Action::Attack { .. }).then_some(l.foe().frame)
+}
+
+/// Dashed away while it winds up.
+fn back(l: &Look) -> bool {
+    l.cue(|c| *c == Cue::Dash) && winding(l).is_some_and(|f| f < 30) && l.me().facing.dot(l.to()) < 0.0
 }
 
 fn blocked(l: &Look, well: bool) -> bool {
@@ -359,6 +356,7 @@ pub fn all(alone: bool) -> Vec<Lesson> {
             l.mouse = true;
             for s in &mut l.steps {
                 s.keys = match s.keys {
+                    "Tilt_ + to_ + Attack" => "to_ + atfoe + Attack",
                     "SmashRight" => "atfoe + Smash",
                     "SmashRight_" => "atfoe + Smash_",
                     "AIR away_ + Attack" => "AIR any_ + ataway + Attack",
@@ -374,8 +372,8 @@ pub fn all(alone: bool) -> Vec<Lesson> {
 fn every() -> Vec<Lesson> {
     vec![
         lesson(
-            "Running and walking",
-            "All the way runs, part of the way walks. A stick does both. Keys need one more for a walk.",
+            "Running",
+            "The first step is a dash, and in it you can turn at once. After that you have to slow down to turn.",
             vec![
                 step(
                     "Run",
@@ -384,10 +382,22 @@ fn every() -> Vec<Lesson> {
                     |l, _| l.go(round(l)),
                 ),
                 step(
-                    "Walk",
-                    "Walk_ + any_",
-                    |l, m| lasts(m, l.me().action == Action::Walk && l.stick.length() > 0.45, 30),
-                    |l, _| if l.free() { l.go(round(l)).with(Act::Walk) } else { NONE },
+                    "Dash back and forth",
+                    "to > away > to",
+                    |l, m| {
+                        if l.cue(|c| *c == Cue::Dash) {
+                            // The next one within a few ticks, and the other way.
+                            let turned = flat(m.way).dot(l.me().facing) < 0.0 && m.t - m.v as u32 <= 14;
+                            m.n = if turned { m.n + 1 } else { 1 };
+                            (m.v, m.way) = (m.t as f32, Vec3::new(l.me().facing.x, 0.0, l.me().facing.y));
+                        }
+                        m.n >= 4
+                    },
+                    |l, m| match l.me().action {
+                        Action::Run | Action::RunTurn { .. } | Action::Skid => NONE,
+                        _ if m.t / 7 % 2 == 0 => l.go(l.to()),
+                        _ => l.go(-l.to()),
+                    },
                 ),
                 step(
                     "Turn round",
@@ -419,32 +429,20 @@ fn every() -> Vec<Lesson> {
             foe: Foe::Smashes,
             gap: 3.0,
             ..lesson(
-                "Sidestep",
-                "Up and down go round them: a tap is a quick step, holding walks on. What goes straight misses you.",
+                "Spacing",
+                "Stand where it just misses you. While it recovers, it is open.",
                 vec![
                     step(
-                        "Step round",
-                        "Up",
-                        |l, _| l.cue(|c| *c == Cue::Sidestep),
-                        |l, m| if l.free() && m.t % 40 > 20 { aside(l) } else { NONE },
-                    ),
-                    step(
-                        "Walk round",
-                        "Up_",
-                        |l, m| lasts(m, matches!(l.me().action, Action::Circle { .. }), 35),
-                        |_, m| if m.t % 200 < 100 { keys(&[Act::Up]) } else { keys(&[Act::Down]) },
-                    ),
-                    step(
-                        "Past a smash",
-                        "HIT Up",
+                        "Out of reach",
+                        "HIT away",
                         |l, m| {
-                            m.flag |= l.cue(|c| *c == Cue::Sidestep) && winding(l).is_some();
+                            m.flag |= back(l);
                             m.flag &= l.taken().is_none();
                             m.flag && winding(l).is_some_and(|f| f > 30)
                         },
                         |l, _| {
-                            if winding(l).is_some_and(|f| (12..18).contains(&f)) {
-                                aside(l)
+                            if winding(l).is_some_and(|f| (4..20).contains(&f)) {
+                                l.go(-l.to())
                             } else {
                                 NONE
                             }
@@ -452,21 +450,22 @@ fn every() -> Vec<Lesson> {
                     ),
                     step(
                         "And hit back",
-                        "HIT Up > to_ + Attack",
+                        "HIT away > to_ + Attack",
                         |l, m| {
-                            m.n = if l.cue(|c| *c == Cue::Sidestep) && winding(l).is_some() {
-                                70
-                            } else {
-                                m.n.saturating_sub(1)
-                            };
+                            m.n = if back(l) { 80 } else { m.n.saturating_sub(1) };
                             m.n *= u32::from(l.taken().is_none());
                             m.n > 0 && l.w.events.iter().any(|e| matches!(e, Event::Hit { by: 0, .. }))
                         },
                         |l, _| match winding(l) {
-                            Some(f) if (12..18).contains(&f) => aside(l),
+                            Some(f) if (4..20).contains(&f) => l.go(-l.to()),
                             // In with a dash, and hit out of it.
-                            _ if l.me().action == Action::Dash && l.to().length() < 2.2 => l.go(l.to()).and(l.tap(Act::Attack)),
-                            Some(f) if f > 18 && !matches!(l.me().action, Action::Attack { .. }) => l.go(l.to()),
+                            _ if matches!(l.me().action, Action::Dash | Action::Run)
+                                && l.me().facing.dot(l.to()) > 0.0
+                                && l.to().length() < 2.4 =>
+                            {
+                                l.go(l.to()).and(l.tap(Act::Attack))
+                            }
+                            Some(f) if f > 30 && !matches!(l.me().action, Action::Attack { .. }) => l.go(l.to()),
                             _ => NONE,
                         },
                     ),
@@ -484,11 +483,7 @@ fn every() -> Vec<Lesson> {
                         "any_ + atup + Attack",
                         |l, _| l.swing(Move::UpTilt),
                         |l, _| {
-                            if l.free() {
-                                l.go(l.to()).with(Act::Walk).and(l.tap(Act::Attack))
-                            } else {
-                                NONE
-                            }
+                            if l.free() { l.go(l.to()).and(l.tap(Act::Attack)) } else { NONE }
                         },
                     ),
                     step(
@@ -496,11 +491,7 @@ fn every() -> Vec<Lesson> {
                         "any_ + atdown + Attack",
                         |l, _| l.swing(Move::DownTilt),
                         |l, _| {
-                            if l.free() {
-                                l.go(l.to()).with(Act::Walk).and(l.tap(Act::Attack))
-                            } else {
-                                NONE
-                            }
+                            if l.free() { l.go(l.to()).and(l.tap(Act::Attack)) } else { NONE }
                         },
                     ),
                     step(
@@ -508,11 +499,7 @@ fn every() -> Vec<Lesson> {
                         "any_ + ataway + Special",
                         |l, _| l.swing(Move::Rush) && l.me().facing.dot(l.to()) < 0.0,
                         |l, _| {
-                            if l.free() {
-                                l.go(l.to()).with(Act::Walk).and(l.tap(Act::Special))
-                            } else {
-                                NONE
-                            }
+                            if l.free() { l.go(l.to()).and(l.tap(Act::Special)) } else { NONE }
                         },
                     ),
                     Step {
@@ -579,20 +566,20 @@ fn every() -> Vec<Lesson> {
                 ),
                 step(
                     "Fast fall",
-                    "Jump_ > PEAK Drop",
+                    "Jump_ > PEAK Down",
                     |l, _| l.cue(|c| *c == Cue::FastFall),
                     |l, _| match l.me().action {
-                        Action::Air if l.me().vel.y < 0.0 => l.tap(Act::Drop),
+                        Action::Air if l.me().vel.y < 0.0 => l.tap(Act::Down),
                         _ if l.free() => l.tap(Act::Jump),
                         _ => NONE,
                     },
                 ),
                 step(
                     "Short hop, fast fall",
-                    "Jump > PEAK Drop",
+                    "Jump > PEAK Down",
                     |l, m| landed(l, m).is_some_and(|h| h < 1.8) && m.flag,
                     |l, _| match l.me().action {
-                        Action::Air if l.me().vel.y < 0.0 => l.tap(Act::Drop),
+                        Action::Air if l.me().vel.y < 0.0 => l.tap(Act::Down),
                         _ if l.free() => l.tap(Act::Jump),
                         _ => NONE,
                     },
@@ -611,21 +598,21 @@ fn every() -> Vec<Lesson> {
                 ),
                 step(
                     "Drop through",
-                    "Drop",
+                    "Down",
                     |l, m| {
                         m.flag |= l.me().grounded && l.me().pos.y > 2.5;
                         m.flag && !l.me().grounded && l.me().input.held(b::DOWN)
                     },
                     |l, m| match l.me().grounded {
                         true if l.me().pos.y < 2.5 => climb(l),
-                        true if m.t > 25 => l.tap(Act::Drop),
+                        true if m.t > 25 => l.tap(Act::Down),
                         true => NONE,
                         false => climb(l),
                     },
                 ),
                 step(
                     "Catch the edge",
-                    "any_ > EDGE any_",
+                    "any_ > Jump > EDGE any_",
                     |l, _| l.me().action == Action::Ledge,
                     |l, _| overboard(l),
                 ),
@@ -662,21 +649,21 @@ fn every() -> Vec<Lesson> {
                     ),
                     step(
                         "Forward tilt",
-                        "Walk_ + to_ + Attack",
+                        "Tilt_ + to_ + Attack",
                         |l, _| l.hit(Move::ForwardTilt),
-                        |l, _| l.up_to(1.4, l.go(l.to()).with(Act::Walk).and(l.tap(Act::Attack))),
+                        |l, _| l.up_to(1.4, l.go(l.to()).with(Act::Tilt).and(l.tap(Act::Attack))),
                     ),
                     step(
                         "Up tilt",
-                        "Upward",
+                        "Tilt_ + Up_ + Attack",
                         |l, _| l.hit(Move::UpTilt),
-                        |l, _| l.up_to(1.1, l.tap(Act::Upward)),
+                        |l, _| l.up_to(1.1, l.light(Act::Up)),
                     ),
                     step(
                         "Down tilt",
-                        "Drop_ + Attack",
+                        "Tilt_ + Down_ + Attack",
                         |l, _| l.hit(Move::DownTilt),
-                        |l, _| l.up_to(1.2, keys(&[Act::Drop]).and(l.tap(Act::Attack))),
+                        |l, _| l.up_to(1.2, l.light(Act::Down)),
                     ),
                     step("Dash attack", "to_ > Attack", |l, _| l.hit(Move::DashAttack), dash_attack),
                 ],
@@ -747,15 +734,15 @@ fn every() -> Vec<Lesson> {
                     ),
                     step(
                         "Up air",
-                        "AIR Upward",
+                        "AIR Up_ + Attack",
                         |l, _| l.swing(Move::Uair),
-                        |l, _| l.leap(l.tap(Act::Upward)),
+                        |l, _| l.leap(keys(&[Act::Up]).and(l.tap(Act::Attack))),
                     ),
                     step(
                         "Down air",
-                        "AIR Drop_ + Attack",
+                        "AIR Down_ + Attack",
                         |l, _| l.swing(Move::Dair),
-                        |l, _| l.leap(keys(&[Act::Drop]).and(l.tap(Act::Attack))),
+                        |l, _| l.leap(keys(&[Act::Down]).and(l.tap(Act::Attack))),
                     ),
                 ],
             )
@@ -774,9 +761,12 @@ fn every() -> Vec<Lesson> {
                         |l, _| if winding(l).is_some() { keys(&[Act::Shield]) } else { NONE },
                     ),
                     step(
-                        "Out of the shield",
+                        "Shield grab",
                         "Shield_ > HIT Attack",
-                        |l, _| l.hit(Move::SpinKick),
+                        |l, m| {
+                            m.flag |= blocked(l, false);
+                            m.flag && matches!(l.me().action, Action::Holding { .. })
+                        },
                         |l, _| match l.me().action {
                             Action::ShieldStun { .. } => keys(&[Act::Shield]).and(l.tap(Act::Attack)),
                             _ if winding(l).is_some_and(|f| f < 40) => keys(&[Act::Shield]),
@@ -784,11 +774,24 @@ fn every() -> Vec<Lesson> {
                         },
                     ),
                     step(
-                        "Perfect block",
-                        "HIT Shield_",
+                        "Up smash out of it",
+                        "Shield_ > HIT Up_ + Attack",
+                        |l, m| {
+                            m.flag |= blocked(l, false);
+                            m.flag && l.swing(Move::UpSmash)
+                        },
+                        |l, _| match l.me().action {
+                            Action::ShieldStun { .. } => keys(&[Act::Shield, Act::Up]).and(l.tap(Act::Attack)),
+                            _ if winding(l).is_some_and(|f| f < 40) => keys(&[Act::Shield]),
+                            _ => NONE,
+                        },
+                    ),
+                    step(
+                        "Parry: let go as it hits",
+                        "Shield_ > HIT FREE",
                         |l, _| blocked(l, true),
                         |l, _| {
-                            if winding(l).is_some_and(|f| f >= 22) {
+                            if winding(l).is_some_and(|f| (10..21).contains(&f)) {
                                 keys(&[Act::Shield])
                             } else {
                                 NONE
@@ -797,10 +800,10 @@ fn every() -> Vec<Lesson> {
                     ),
                     step(
                         "Spot dodge",
-                        "Shield_ + Drop",
+                        "Shield_ + Down",
                         |l, _| l.me().action == Action::SpotDodge,
                         |l, _| match l.me().action {
-                            Action::Shield if l.me().frame > 4 => keys(&[Act::Shield, Act::Drop]),
+                            Action::Shield if l.me().frame > 4 => keys(&[Act::Shield, Act::Down]),
                             _ if l.free() || l.me().action == Action::Shield => keys(&[Act::Shield]),
                             _ => NONE,
                         },
@@ -850,9 +853,9 @@ fn every() -> Vec<Lesson> {
                     ),
                     step(
                         "Down throw",
-                        "Grab > Drop",
+                        "Grab > Down",
                         |l, _| l.threw(Throw::Down),
-                        |l, _| l.hold(l.tap(Act::Drop)),
+                        |l, _| l.hold(l.tap(Act::Down)),
                     ),
                     step(
                         "Up throw",
@@ -902,13 +905,13 @@ fn every() -> Vec<Lesson> {
                     ),
                     step(
                         "Slam",
-                        "AIR Grab > Drop",
+                        "AIR Grab > Down",
                         |l, _| l.threw(Throw::AirDown),
-                        |l, _| air_grab(l, l.tap(Act::Drop)),
+                        |l, _| air_grab(l, l.tap(Act::Down)),
                     ),
                     step(
                         "Chase it",
-                        "AIR Grab > Drop > LAND Drop_ + Attack",
+                        "AIR Grab > Down > LAND Tilt_ + Down_ + Attack",
                         |l, m| {
                             m.flag |= l.threw(Throw::AirDown);
                             m.flag
@@ -919,11 +922,9 @@ fn every() -> Vec<Lesson> {
                                     | l.hit(Move::DownSmash)
                         },
                         |l, _| match l.foe().action {
-                            Action::Down | Action::GetUp { .. } if l.me().grounded => {
-                                l.up_to(1.1, keys(&[Act::Drop]).and(l.tap(Act::Attack)))
-                            }
+                            Action::Down | Action::GetUp { .. } if l.me().grounded => l.up_to(1.1, l.light(Act::Down)),
                             Action::Hurt { .. } | Action::Down | Action::GetUp { .. } => NONE,
-                            _ => air_grab(l, l.tap(Act::Drop)),
+                            _ => air_grab(l, l.tap(Act::Down)),
                         },
                     ),
                 ],
@@ -944,30 +945,28 @@ fn every() -> Vec<Lesson> {
                     "to_ + Special",
                     |l, _| l.swing(Move::Rush),
                     |l, _| {
+                        if l.free() { l.go(l.to()).and(l.tap(Act::Special)) } else { NONE }
+                    },
+                ),
+                step(
+                    "Lightning rise",
+                    "Up_ + Special",
+                    |l, _| l.swing(Move::Rise),
+                    |l, _| {
                         if l.free() {
-                            l.go(l.to()).with(Act::Walk).and(l.tap(Act::Special))
+                            keys(&[Act::Up]).and(l.tap(Act::Special))
                         } else {
                             NONE
                         }
                     },
                 ),
                 step(
-                    "Lightning rise",
-                    "Jump_ + Special",
-                    |l, _| l.swing(Move::Rise),
-                    |l, _| match l.me().action {
-                        Action::Air | Action::JumpSquat { .. } => keys(&[Act::Jump]).and(l.tap(Act::Special)),
-                        _ if l.free() => keys(&[Act::Jump]),
-                        _ => NONE,
-                    },
-                ),
-                step(
                     "Discharge",
-                    "Drop_ + Special",
+                    "Down_ + Special",
                     |l, _| l.cue(|c| matches!(c, Cue::Discharge(_))),
                     |l, _| {
                         if l.free() {
-                            keys(&[Act::Drop]).and(l.tap(Act::Special))
+                            keys(&[Act::Down]).and(l.tap(Act::Special))
                         } else {
                             NONE
                         }
@@ -1004,23 +1003,16 @@ fn every() -> Vec<Lesson> {
                     |l, _| l.fly(l.go(round(l)).and(l.tap(Act::Attack))),
                 ),
                 step(
-                    "Round them",
-                    "FLY Up_",
-                    |l, m| {
-                        let f = l.me();
-                        lasts(m, f.action == Action::Fly && flat(f.vel).dot(f.ahead.perp()).abs() > 0.1, 30)
-                    },
-                    |l, _| match l.me().action {
-                        Action::Fly => keys(&[Act::Up, Act::Jump]),
-                        _ => l.fly(NONE),
-                    },
+                    "Arc",
+                    "FLY Up_ + Attack",
+                    |l, _| l.swing(Move::SkyArc),
+                    |l, _| l.fly(keys(&[Act::Up]).and(l.tap(Act::Attack))),
                 ),
-                step("Arc", "FLY Upward", |l, _| l.swing(Move::SkyArc), |l, _| l.fly(l.tap(Act::Upward))),
                 step(
-                    "Drop",
-                    "FLY Drop_ + Attack",
+                    "Down",
+                    "FLY Down_ + Attack",
                     |l, _| l.swing(Move::SkyDrop),
-                    |l, _| l.fly(keys(&[Act::Drop]).and(l.tap(Act::Attack))),
+                    |l, _| l.fly(keys(&[Act::Down]).and(l.tap(Act::Attack))),
                 ),
             ],
         ),
@@ -1034,21 +1026,25 @@ fn every() -> Vec<Lesson> {
                 vec![
                     step(
                         "Down throw",
-                        "Grab > Drop",
+                        "Grab > Down",
                         |l, _| l.threw(Throw::Down),
-                        |l, _| follow(l, l.hold(l.tap(Act::Drop))),
+                        |l, _| follow(l, l.hold(l.tap(Act::Down))),
                     ),
                     step(
                         "Up tilt",
-                        "Upward",
+                        "Tilt_ + Up_ + Attack",
                         |l, _| l.hit(Move::UpTilt),
-                        |l, _| follow(l, l.tap(Act::Upward)),
+                        |l, _| follow(l, l.light(Act::Up)),
                     ),
                     step(
                         "Down tilt",
-                        "Drop_ + Attack",
+                        "Tilt_ + Down_ + Attack",
                         |l, _| l.hit(Move::DownTilt),
-                        |l, _| follow(l, keys(&[Act::Drop]).and(l.tap(Act::Attack))),
+                        |l, _| {
+                            // Once they are low enough.
+                            let low = l.foe().pos.y - l.me().pos.y < 1.2;
+                            follow(l, if low { l.light(Act::Down) } else { NONE })
+                        },
                     ),
                 ],
             )
@@ -1064,25 +1060,33 @@ fn every() -> Vec<Lesson> {
                     step("Dash attack", "to_ > Attack", |l, _| l.hit(Move::DashAttack), dash_attack),
                     step(
                         "Down throw",
-                        "Grab > Drop",
+                        "Grab > Down",
                         |l, _| l.threw(Throw::Down),
                         |l, _| match l.me().action {
-                            Action::Holding { .. } if l.me().frame > 6 => l.tap(Act::Drop),
+                            Action::Holding { .. } if l.me().frame > 6 => l.tap(Act::Down),
                             Action::Holding { .. } | Action::Throwing { .. } => NONE,
                             _ => follow(l, l.tap(Act::Grab)),
                         },
                     ),
                     step(
                         "Up tilt",
-                        "Upward",
+                        "Tilt_ + Up_ + Attack",
                         |l, _| l.hit(Move::UpTilt),
-                        |l, _| follow(l, l.tap(Act::Upward)),
+                        |l, _| follow(l, l.light(Act::Up)),
                     ),
                     step(
                         "Up smash",
                         "SmashUp",
                         |l, _| l.hit(Move::UpSmash),
-                        |l, m| follow(l, if m.t % 6 < 3 { keys(&[Act::SmashUp]) } else { NONE }),
+                        |l, m| {
+                            // It takes a moment to come up, so it starts while they are still high.
+                            let up = l.foe().pos.y - l.me().pos.y;
+                            if m.t % 6 < 3 && l.to().length() < 1.0 && (1.9..3.0).contains(&up) && l.foe().vel.y + l.foe().knock.y < 0.0 {
+                                keys(&[Act::SmashUp])
+                            } else {
+                                follow(l, NONE)
+                            }
+                        },
                     ),
                 ],
             )
@@ -1090,24 +1094,24 @@ fn every() -> Vec<Lesson> {
         Lesson {
             foe: Foe::Smashes,
             gap: 3.0,
-            percent: [5.0, 0.0],
+            percent: [20.0, 0.0],
             ..lesson(
                 "Taking a hit",
                 "Everything stops for a moment when a hit lands. What the stick does in that moment decides where you go.",
                 vec![
                     step(
                         "Crouch it",
-                        "Drop_ > HIT",
+                        "Down_ > HIT",
                         |l, m| {
                             let took = l.taken().is_some() && m.flag;
                             m.flag = l.me().action == Action::Crouch;
                             took
                         },
-                        |_, _| keys(&[Act::Drop]),
+                        |_, _| keys(&[Act::Down]),
                     ),
                     step(
                         "Bend the launch",
-                        "HIT any_",
+                        "HIT Up_",
                         |l, m| {
                             if let Some(way) = l.taken() {
                                 m.way = way;
@@ -1116,8 +1120,8 @@ fn every() -> Vec<Lesson> {
                             m.way != Vec3::ZERO && f.hitlag == 0 && f.knock.length() > 0.05 && f.knock.normalize().dot(m.way) < 0.985
                         },
                         |l, _| {
-                            let k = flat(l.me().knock);
-                            if l.me().hitlag > 0 { l.go(Vec2::new(-k.y, k.x)) } else { NONE }
+                            // Any way but the one it goes.
+                            if l.me().hitlag > 0 { keys(&[Act::Up]) } else { NONE }
                         },
                     ),
                     step(
@@ -1170,7 +1174,7 @@ fn every() -> Vec<Lesson> {
                 "A move of many hits drags you along. See it coming and you get out. Mashing does not help.",
                 vec![step(
                     "Slip out",
-                    "any > HIT any",
+                    "any > HIT Up",
                     |l, _| l.cue(|c| *c == Cue::Slip),
                     |l, _| {
                         let f = l.me();
@@ -1179,7 +1183,7 @@ fn every() -> Vec<Lesson> {
                             // Let go, and push again before it ends.
                             _ if matches!(f.action, Action::Hurt { .. }) && f.hitlag > 0 => {
                                 if f.hitlag < 4 {
-                                    l.go(Vec2::new(-away.y, away.x))
+                                    keys(&[Act::Up])
                                 } else {
                                     NONE
                                 }
@@ -1244,7 +1248,8 @@ fn air_grab(l: &Look, then: Held) -> Held {
     let gap = l.to().length();
     match f.action {
         Action::Holding { .. } if f.frame > 8 => then,
-        _ if l.free() && gap > 0.9 => l.go(l.to()).with(Act::Walk),
+        Action::Dash | Action::Run => NONE,
+        _ if l.free() && gap > 0.9 => l.go(l.to()),
         _ if l.free() && matches!(o.action, Action::JumpSquat { .. }) => keys(&[Act::Jump]),
         Action::JumpSquat { .. } => keys(&[Act::Jump]),
         Action::Air if !o.grounded && f.frame > 2 && (o.pos.y - f.pos.y).abs() < 0.6 => l.tap(Act::Grab),
@@ -1286,14 +1291,18 @@ pub enum Went {
     Over,
 }
 
+/// How far from the middle an opponent goes.
+const WAITS: f32 = 6.6;
+
 impl Lesson {
     /// A fresh fight to learn it in.
     pub fn world(&self) -> World {
         let mut w = World::at(Arena::floating(), [Kind::Third, self.kind]);
-        // The way they face is clear of platforms.
+        // A string ends in the middle, where nothing is in the way of somebody going up.
+        let back = if self.string { self.gap * 0.5 - 0.3 } else { 0.0 };
         for (i, side) in [-1.0, 1.0].into_iter().enumerate() {
             let f = &mut w.fighters[i];
-            f.pos = Vec3::new(0.0, 0.0, side * self.gap * 0.5);
+            f.pos = Vec3::new(0.0, 0.0, side * self.gap * 0.5 - back);
             f.prev = f.pos;
             f.facing = Vec2::new(0.0, -side);
             f.percent = self.percent[i];
@@ -1318,20 +1327,33 @@ impl Lesson {
         if self.foe == Foe::Rises && matches!(f.action, Action::JumpSquat { .. }) {
             return Input::new(Vec2::ZERO, Vec2::ZERO, b::JUMP | b::SPECIAL);
         }
-        if !matches!(f.action, Action::Idle | Action::Walk) || !you.grounded || flat(you.pos).length() > 9.5 {
+        // It never walks: a run while there is far to go, and single steps after that.
+        let go = |way: Vec2| Input::new(way.normalize_or_zero(), Vec2::ZERO, 0);
+        let gap = to.length();
+        let moving = matches!(f.action, Action::Dash | Action::Run);
+        if !moving && f.action != Action::Idle || !you.grounded {
             return Input::default();
         }
-        if to.length() > reach {
-            return Input::new(to.normalize() * 0.6, Vec2::ZERO, 0);
+        // Its big blow carries it some way, so it stays clear of the edge and waits for you there.
+        let (out, yours) = (flat(f.pos).length(), flat(you.pos).length());
+        if out > WAITS && flat(f.pos).dot(to) < 0.0 {
+            return go(-flat(f.pos));
+        }
+        if yours > WAITS + 0.9 || out > WAITS {
+            return Input::default();
+        }
+        if gap > if moving { reach + 1.1 } else { reach } {
+            return go(to);
         }
         // A moment to get ready, from when it stands still.
-        if f.action != Action::Idle || f.frame < 45 {
+        if moving || f.frame < 45 {
             return Input::default();
         }
         match self.foe {
             Foe::Hops => Input::new(Vec2::ZERO, Vec2::ZERO, b::JUMP),
             Foe::Rises => Input::new(Vec2::ZERO, Vec2::ZERO, b::JUMP | b::SPECIAL),
-            _ => Input::new(Vec2::ZERO, Vec2::X, 0),
+            // The smash goes to a side of the picture: the one you are on.
+            _ => Input::new(Vec2::ZERO, w.side(to), 0),
         }
     }
 
@@ -1356,7 +1378,7 @@ impl Lesson {
     pub fn show(&self, c: &Course, l: &Look) -> Held {
         // Back to the middle first, when a hit has sent it far.
         let mut held = if self.foe != Foe::Still && l.free() && flat(l.me().pos).length() > 6.0 {
-            l.go(-flat(l.me().pos)).with(Act::Walk)
+            l.go(-flat(l.me().pos))
         } else {
             self.steps.get(c.at).map_or(NONE, |s| (s.show)(l, &c.memo))
         };
@@ -1397,8 +1419,10 @@ impl Lesson {
         for (i, f) in w.fighters.iter_mut().enumerate() {
             // Nobody should black out from doing too well, except where that is the point.
             f.energy = f.energy.min(85.0);
-            if matches!(f.action, Action::Idle | Action::Walk | Action::Run) && f.grounded && f.frame > 20 {
+            if matches!(f.action, Action::Idle | Action::Run) && f.grounded && f.frame > 20 {
                 f.percent = self.percent[i];
+                // The same blow again and again would wear out, until it no longer knocks anybody down.
+                f.refresh();
                 f.energy = f.energy.clamp(60.0, 80.0);
                 f.shield = f.shield.max(40.0);
             }
@@ -1428,21 +1452,14 @@ mod tests {
         for lesson in both() {
             let mut w = lesson.world();
             let (mut c, mut t, mut past) = (Course::default(), 0, Past::default());
-            let mut stick = Vec2::ZERO;
             let mut spent = 0;
             while c.at < lesson.steps.len() && spent < 2400 && t < 9000 {
                 let forward = camera(&w);
-                let held = lesson.show(&c, &Look { w: &w, stick, forward });
-                let (input, screen) = held.input(
-                    forward,
-                    &mut past,
-                    lesson.aim(&c, &Look { w: &w, stick, forward }),
-                    steers(&w.fighters[0]),
-                );
-                stick = screen;
+                let held = lesson.show(&c, &Look { w: &w, forward });
+                let (input, _) = held.input(forward, &mut past, lesson.aim(&c, &Look { w: &w, forward }), steers(&w.fighters[0]));
                 let foe = lesson.puppet(&w);
                 w.step([input, foe]);
-                match lesson.follow(&mut c, &Look { w: &w, stick, forward }) {
+                match lesson.follow(&mut c, &Look { w: &w, forward }) {
                     Went::Done => spent = 0,
                     Went::Over => w = lesson.world(),
                     Went::On => {}
@@ -1466,21 +1483,15 @@ mod tests {
     fn every_step_can_be_shown_alone() {
         for lesson in both().filter(|l| !l.string) {
             for (at, s) in lesson.steps.iter().enumerate() {
-                let (mut w, mut past, mut stick) = (lesson.world(), Past::default(), Vec2::ZERO);
+                let (mut w, mut past) = (lesson.world(), Past::default());
                 let mut c = Course { at, ..Default::default() };
                 let done = (0..1500).any(|_| {
                     let forward = camera(&w);
-                    let held = lesson.show(&c, &Look { w: &w, stick, forward });
-                    let (input, screen) = held.input(
-                        forward,
-                        &mut past,
-                        lesson.aim(&c, &Look { w: &w, stick, forward }),
-                        steers(&w.fighters[0]),
-                    );
-                    stick = screen;
+                    let held = lesson.show(&c, &Look { w: &w, forward });
+                    let (input, _) = held.input(forward, &mut past, lesson.aim(&c, &Look { w: &w, forward }), steers(&w.fighters[0]));
                     let foe = lesson.puppet(&w);
                     w.step([input, foe]);
-                    let went = lesson.follow(&mut c, &Look { w: &w, stick, forward });
+                    let went = lesson.follow(&mut c, &Look { w: &w, forward });
                     let fell = w.events.iter().any(|e| matches!(e, Event::Ko { who: 0, .. }));
                     assert!(!fell, "{}: {} is shown by falling off", lesson.name, s.name);
                     if w.events.iter().any(|e| matches!(e, Event::Ko { .. })) {
@@ -1494,6 +1505,53 @@ mod tests {
         }
     }
 
+    /// However the timing falls, the opponent in a lesson stays on the stage while it is shown, and hits toward you.
+    #[test]
+    fn nobody_walks_off_while_it_is_shown() {
+        let (mut falls, mut astray) = (vec![], vec![]);
+        for lesson in both().filter(|l| l.foe != Foe::Still) {
+            for late in 0..40 {
+                let (mut w, mut past) = (lesson.world(), Past::default());
+                let mut c = Course::default();
+                // As in the game: a breath before each step, which is not the same length every time.
+                let mut gap: u32 = 30 + late;
+                for t in 0..6000 {
+                    if c.at == lesson.steps.len() {
+                        break;
+                    }
+                    let forward = camera(&w);
+                    let look = Look { w: &w, forward };
+                    let held = if gap > 0 { NONE } else { lesson.show(&c, &look) };
+                    gap = gap.saturating_sub(1);
+                    let (input, _) = held.input(forward, &mut past, lesson.aim(&c, &look), steers(&w.fighters[0]));
+                    let foe = lesson.puppet(&w);
+                    w.step([input, foe]);
+                    if lesson.follow(&mut c, &Look { w: &w, forward }) == Went::Done {
+                        gap = 22 + late;
+                    }
+                    let [you, foe] = &w.fighters;
+                    if matches!(foe.action, Action::Attack { .. }) && foe.frame == 3 && foe.facing.dot(flat(you.pos - foe.pos)) < 0.0 {
+                        astray.push((lesson.name, late, t));
+                    }
+                    if foe.pos.y < -0.5 {
+                        falls.push((lesson.name, lesson.steps.get(c.at).map(|s| s.name), late, t));
+                        w = lesson.world();
+                    }
+                    if w.events.iter().any(|e| matches!(e, Event::Ko { .. })) {
+                        w = lesson.world();
+                    }
+                    lesson.tend(&mut w);
+                }
+            }
+        }
+        assert!(
+            falls.is_empty() && astray.is_empty(),
+            "{} fell: {falls:?}\n{} the wrong way: {astray:?}",
+            falls.len(),
+            astray.len()
+        );
+    }
+
     /// Out of the first one, with the hit taken: not by running away, and not at the tenth try.
     #[test]
     fn slipping_out_is_shown_at_once() {
@@ -1502,21 +1560,13 @@ mod tests {
             let mut hit = false;
             for t in 0.. {
                 let forward = camera(&w);
-                let look = Look {
-                    w: &w,
-                    stick: Vec2::ZERO,
-                    forward,
-                };
+                let look = Look { w: &w, forward };
                 let held = lesson.show(&c, &look);
                 let (input, _) = held.input(forward, &mut past, lesson.aim(&c, &look), steers(&w.fighters[0]));
                 let foe = lesson.puppet(&w);
                 w.step([input, foe]);
                 hit |= w.events.iter().any(|e| matches!(e, Event::Hit { who: 0, .. }));
-                let look = Look {
-                    w: &w,
-                    stick: Vec2::ZERO,
-                    forward,
-                };
+                let look = Look { w: &w, forward };
                 if lesson.follow(&mut c, &look) == Went::Done {
                     break;
                 }

@@ -84,12 +84,6 @@
                 (frames: (6, 10), a: On(upperarm_r), b: On(hand_r), radius: 0.32, damage: 7, angle: 80, base: 38, growth: 84),
             ],
         ),
-        SpinKick: (
-            total: 34, iasa: 31,
-            hits: [
-                (frames: (6, 12), a: On(hand_l), b: On(hand_r), radius: 0.36, damage: 11, angle: 48, base: 42, growth: 82),
-            ],
-        ),
         // Belly first. The slowest, and the hardest.
         ForwardSmash: (
             total: 52, iasa: 48, charge_at: 11, push: (17, 1.6, 0), plant: (22, 3),

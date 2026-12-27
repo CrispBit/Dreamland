@@ -184,7 +184,6 @@ fn drive(mut t: ResMut<Training>, mut m: ResMut<Match>, eye: Res<Eye>, c: Res<Co
     if let Some(d) = &t.demo {
         let look = Look {
             w: &m.fight,
-            stick: t.stick,
             forward: eye.forward,
         };
         t.acts = if d.wait + d.gap > 0 {
@@ -221,7 +220,6 @@ fn follow(
     let l = &t.all[t.at];
     let look = Look {
         w: &m.fight,
-        stick: t.stick,
         forward: eye.forward,
     };
     let mut afresh = false;
@@ -417,7 +415,7 @@ fn sided(a: Act, to: Act) -> Act {
 fn wanted(keys: &'static str, to: Act) -> Held {
     symbols(keys).fold(Held::default(), |h, s| match s {
         Symbol::Press(a, _) => h.with(sided(a, to)),
-        Symbol::Stick(Way::Any, _) => h.and(Held::of(&[Act::Up, Act::Down, Act::Left, Act::Right])),
+        Symbol::Stick(Way::Any, _) => h.and(Held::of(&[Act::Left, Act::Right])),
         Symbol::Stick(Way::To, _) => h.with(to),
         Symbol::Stick(Way::Away, _) => h.with(opposite(to)),
         _ => h,
@@ -451,7 +449,7 @@ fn draw(
     *was = now;
     shown.iter().for_each(|e| commands.entity(e).despawn());
     let k = (room.x / 1600.0).min(room.y / 900.0);
-    let pen = Pen { k, lit: None };
+    let pen = Pen { k, lit: None, pick: None };
     let whole = |p: PositionType| Node {
         position_type: p,
         width: percent(100),
@@ -670,12 +668,7 @@ fn symbol(p: &mut ChildSpawnerCommands, pen: Pen, binds: &Binds, pad: bool, x: S
                 match way {
                     // All four at once: whichever you like.
                     Way::Any => {
-                        for (a, x, y) in [
-                            (Act::Up, 10.5, -2.0),
-                            (Act::Down, 10.5, 14.0),
-                            (Act::Left, 1.5, 6.0),
-                            (Act::Right, 17.5, 6.0),
-                        ] {
+                        for (a, x, y) in [(Act::Left, 1.5, 6.0), (Act::Right, 17.5, 6.0)] {
                             let mut node = pen.at(x, y, 12.0, 14.0);
                             (node.width, node.height) = (auto(), auto());
                             p.spawn(node).with_child(pen.text(arrow(a), 12.0, white));

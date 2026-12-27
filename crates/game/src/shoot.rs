@@ -215,7 +215,7 @@ fn nearest(stick: Vec2) -> Held {
             h = h.with(a);
         }
     }
-    if stick.length() < 0.8 { h.with(Act::Walk) } else { h }
+    h
 }
 
 /// The same hands with a mouse: a direction is held, and the mouse says where the attack goes.
@@ -263,7 +263,7 @@ fn clicks(i: Input, stick: Vec2, to: Vec2, f: &dreamland_fight::Fighter) -> (Hel
     let hits = held != Held::default();
     press(Act::Jump, i.held(b::JUMP) && !(hits && i.held(b::SPECIAL)), &mut held);
     press(Act::Shield, i.held(b::SHIELD), &mut held);
-    press(Act::Drop, i.held(b::DOWN) && !hits, &mut held);
+    press(Act::Down, i.held(b::DOWN) && !hits, &mut held);
     // Which way to throw is only asked with a direction.
     if matches!(f.action, Action::Holding { .. }) && !hits && stick.length() > 0.25 {
         aim = Some(side(stick));
@@ -311,17 +311,18 @@ fn typing(
         }
     } else {
         for (act, on) in [
-            (Act::Upward, c.y > 0.2 && c.y <= 0.6),
+            (Act::Up, c.y > 0.2 && c.y <= 0.6),
+            (Act::Tilt, i.held(b::ATTACK) && (i.held(b::DOWN) || c.y > 0.2 && c.y <= 0.6)),
             (Act::SmashUp, c.y > 0.6),
             (Act::SmashDown, c.y < -0.6),
             (Act::SmashLeft, c.x < -0.6),
             (Act::SmashRight, c.x > 0.6),
-            (Act::Attack, i.held(b::ATTACK) && !(c.y > 0.2 && c.y <= 0.6)),
+            (Act::Attack, i.held(b::ATTACK)),
             (Act::Special, i.held(b::SPECIAL)),
             (Act::Jump, i.held(b::JUMP)),
             (Act::Shield, i.held(b::SHIELD)),
             (Act::Grab, i.held(b::GRAB)),
-            (Act::Drop, i.held(b::DOWN)),
+            (Act::Down, i.held(b::DOWN)),
         ] {
             if on {
                 held = held.with(act);
@@ -406,7 +407,6 @@ fn actions(kind: Kind) -> Vec<(String, Action, u16)> {
         ForwardTilt,
         UpTilt,
         DownTilt,
-        SpinKick,
         ForwardSmash,
         UpSmash,
         DownSmash,
@@ -435,6 +435,7 @@ fn actions(kind: Kind) -> Vec<(String, Action, u16)> {
         ("Air", Action::Air, 9),
         ("Fly", Action::Fly, 30),
         ("Shield", Action::Shield, 20),
+        ("Parry", Action::Parry, 6),
         ("Grab", Action::Grab, 8),
         ("Throw", Action::Throwing { t: Throw::Forward }, 13),
         ("Hurt", Action::Hurt { frames: 40, tumble: false }, 6),
@@ -457,16 +458,14 @@ fn actions(kind: Kind) -> Vec<(String, Action, u16)> {
 const EACH: u32 = 40;
 const STEPS: u32 = 160;
 /// Name, action, metres a second, ticks between pictures.
-const GAITS: [(&str, Action, f32, u32); 9] = [
+const GAITS: [(&str, Action, f32, u32); 7] = [
     ("a-walk", Action::Run, 1.5, 7),
     ("b-jog", Action::Run, 3.2, 5),
     ("c-story", Action::Run, 5.6, 4),
     ("d-fastwalk", Action::Run, 6.84, 3),
-    ("e-run", Action::Run, 13.3, 3),
-    ("f-dash", Action::Dash, 13.7, 2),
+    ("e-run", Action::Run, 11.1, 3),
+    ("f-dash", Action::Dash, 10.4, 2),
     ("g-skid", Action::Skid, 5.0, 2),
-    ("h-round", Action::Circle { way: 1.0 }, 4.3, 4),
-    ("i-step", Action::Sidestep { way: -1.0 }, 8.6, 2),
 ];
 
 /// Everything there is to moving, one after another.
@@ -513,7 +512,14 @@ fn tour(w: &World) -> Input {
         }
         _ if !o.grounded && o.pos.y > 0.9 => go((to * 1.5).clamp_length_max(1.0), if w.time % 6 < 4 { b::JUMP } else { 0 }),
         _ if to.length() > 2.6 => go(to.normalize(), 0),
-        _ if to.length() > 1.15 || to.normalize_or_zero().dot(f.facing) < 0.8 => go(to.normalize_or_zero() * 0.6, 0),
+        _ if to.length() > 1.15 || to.normalize_or_zero().dot(f.facing) < 0.8 => go(
+            if f.action == Action::Idle {
+                to.normalize_or_zero()
+            } else {
+                Vec2::ZERO
+            },
+            0,
+        ),
         _ => Input::new(Vec2::ZERO, Vec2::Y * 0.5, if w.time.is_multiple_of(2) { b::ATTACK } else { 0 }),
     }
 }
@@ -531,12 +537,15 @@ fn sky(w: &World) -> Input {
     if n == 0 {
         // The rise, from right beside them.
         return match t {
-            _ if to.length() > 1.2
-                && f.grounded
-                && matches!(f.action, Action::Idle | Action::Walk | Action::Dash | Action::Run | Action::Skid) =>
-            {
-                go(if to.length() > 3.0 { to.normalize() } else { to.normalize() * 0.6 }, Vec2::ZERO, 0)
-            }
+            _ if to.length() > 1.2 && f.grounded && matches!(f.action, Action::Idle | Action::Dash | Action::Run | Action::Skid) => go(
+                if to.length() > 2.4 || f.action == Action::Idle {
+                    to.normalize()
+                } else {
+                    Vec2::ZERO
+                },
+                Vec2::ZERO,
+                0,
+            ),
             _ if f.grounded && t < 80 => go(
                 to.normalize_or_zero() * 0.4,
                 Vec2::ZERO,
@@ -659,11 +668,7 @@ fn hold(plan: Res<Plan>, mut m: ResMut<Match>) {
         f.vel = if f.action == Action::Idle {
             Vec3::ZERO
         } else {
-            let way = match action {
-                Action::Circle { way } | Action::Sidestep { way } => Vec3::Z * *way,
-                _ => Vec3::X,
-            };
-            way * *speed / 60.0
+            Vec3::X * *speed / 60.0
         };
         f.prev = f.pos;
         f.pose(Manner::Ready);
@@ -760,13 +765,17 @@ fn run(
                 retro.0 = !retro.0;
             }
             if frame == WARMUP + 610 {
-                commands.insert_resource(crate::pads::pose(7, false));
+                commands.insert_resource(crate::pads::pose(7, false, None));
             }
             if frame == WARMUP + 660 {
-                commands.insert_resource(crate::pads::pose(4, true));
+                commands.insert_resource(crate::pads::pose(
+                    4,
+                    false,
+                    Some((crate::binds::Press::Key(KeyCode::KeyG), Vec2::new(858.0, 218.0))),
+                ));
             }
             if frame == WARMUP + 700 {
-                commands.insert_resource(crate::pads::pose(9, false));
+                commands.insert_resource(crate::pads::pose(9, true, None));
                 commands.queue(|w: &mut bevy::prelude::World| {
                     let mut b = w.resource_mut::<crate::binds::Binds>();
                     (b.alone, b.cube) = (true, true);

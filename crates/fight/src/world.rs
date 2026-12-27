@@ -110,7 +110,43 @@ struct Blow {
     /// Which move it belongs to, and whether that move has hit already.
     id: u8,
     again: bool,
+    touch: Touch,
 }
+
+/// How a blow reaches its target, which decides what a parry is worth and how long a shield is held.
+#[derive(Clone, Copy, PartialEq)]
+enum Touch {
+    Body(Move),
+    /// Something that goes off around whoever did it.
+    Burst,
+    Bolt,
+}
+
+impl Touch {
+    /// Frames a shield is stuck, as in Ultimate: smashes and moves from the air hold it less.
+    fn stun(self, damage: f32) -> u16 {
+        use Move::*;
+        let k = match self {
+            Self::Bolt => 0.29,
+            Self::Body(ForwardSmash | UpSmash | DownSmash) => 0.725,
+            Self::Body(Nair | Fair | Bair | Uair | Dair | SkySpin | SkyLance | SkyArc | SkyDrop) => 0.33,
+            _ => 1.0,
+        };
+        ((0.8 * damage * k + 2.0) as u16).min(60)
+    }
+
+    /// Frames of freeze a parry adds, for whoever swung and for whoever caught it.
+    fn parried(self) -> [i16; 2] {
+        match self {
+            Self::Body(_) => [14, 11],
+            Self::Burst => [14, 2],
+            Self::Bolt => [0, -1],
+        }
+    }
+}
+
+/// A shield loses this much more than the hit would have hurt.
+const SHIELD_WEAR: f32 = 1.19;
 
 /// How hard a move of many hits pulls its target back to where it caught it, each frame. Between two
 /// hits it undoes a held stick, or one push. Two pushes, made as the hit lands, are out: see
@@ -147,12 +183,19 @@ struct Landed {
     face: Vec2,
 }
 
+/// Less than this to one side of straight is straight.
+const ASTRAY: f32 = 0.3;
+/// How far down the stick crouches and drops.
+const LOW: f32 = 0.7;
+
 impl World {
     pub fn new(kinds: [Kind; 2]) -> Self {
         Self::at(Arena::floating(), kinds)
     }
 
     pub fn at(arena: Arena, kinds: [Kind; 2]) -> Self {
+        let line = Vec2::NEG_Y;
+        let arena = arena.along(line);
         let mut w = Self {
             time: 0,
             fighters: [
@@ -161,7 +204,7 @@ impl World {
             ],
             bolts: vec![],
             winner: None,
-            line: Vec2::NEG_Y,
+            line,
             events: vec![],
         };
         for f in &mut w.fighters {
@@ -198,12 +241,10 @@ impl World {
         self.time += 1;
         for i in 0..2 {
             let (ahead, gap) = self.ahead(i);
-            let right = if ahead.dot(self.line) < 0.0 { -ahead } else { ahead };
+            let (input, up) = self.steer(inputs[i]);
             let f = &mut self.fighters[i];
-            (f.ahead, f.gap, f.right) = (ahead, gap, right);
-        }
-        let inputs = [0, 1].map(|i| self.steer(i, inputs[i]));
-        for (f, input) in self.fighters.iter_mut().zip(inputs) {
+            (f.ahead, f.gap, f.right) = (ahead, gap, self.line);
+            f.lean(up);
             f.read(input);
         }
         // Neither may see where the other has got to in this tick, or one side would be ahead.
@@ -230,7 +271,7 @@ impl World {
         }
         self.holds();
         self.push_apart();
-        self.come_round();
+        self.straighten();
         for f in &mut self.fighters {
             f.pose(Manner::Ready);
         }
@@ -241,17 +282,10 @@ impl World {
         self.knockouts();
     }
 
-    /// The way from `i` to the other, and how far that is. Right on top of each other it is the line.
+    /// The way from `i` to the other, and how far that is. Right on top of each other it is to the right.
     fn ahead(&self, i: usize) -> (Vec2, f32) {
-        let (f, o) = (&self.fighters[i], &self.fighters[1 - i]);
-        let d = flat(o.pos - f.pos);
-        let gap = d.length();
-        let near = if d.dot(self.line) < 0.0 { -self.line } else { self.line };
-        if o.action == Action::Out || gap < 0.05 {
-            return (near, gap);
-        }
-        let k = ((gap - 0.6) / 0.8).clamp(0.0, 1.0);
-        (near.lerp(d / gap, k).normalize_or(near), gap)
+        let d = flat(self.fighters[1 - i].pos - self.fighters[i].pos).dot(self.line);
+        (if d < 0.0 { -self.line } else { self.line }, d.abs())
     }
 
     /// The right stick pushed to the side that `way` is on.
@@ -259,46 +293,42 @@ impl World {
         if way.dot(self.line) < 0.0 { Vec2::NEG_X } else { Vec2::X }
     }
 
-    /// As in Tekken, left and right go along the line between the two, and up and down go round the other.
-    /// On the ground it is one or the other. In the air both together are fine, but nearly straight is
-    /// straight. Hanging on an edge, what counts is where the stage is.
-    fn steer(&self, i: usize, input: Input) -> Input {
-        let (f, s) = (&self.fighters[i], input.stick());
-        if s == Vec2::ZERO || matches!(f.action, Action::Ledge) {
-            return input;
-        }
-        let (mut x, mut y) = (s.dot(self.line), s.dot(up(self.line)));
-        // Both keys of a corner are the same: that is along.
-        let k = if f.grounded { 1.1 } else { 2.8 };
-        if y.abs() < x.abs() / k || f.grounded && y.abs() <= x.abs() * k {
-            (x, y) = (s.length() * x.signum(), 0.0);
-        } else if x.abs() < y.abs() / k {
-            (x, y) = (0.0, s.length() * y.signum());
-        }
-        // The line as it runs right now, not as the picture has it.
-        Input {
-            stick: Input::new(f.right * x + up(f.right) * y, Vec2::ZERO, 0).stick,
+    /// A fight is flat: left and right go along the line, and up and down are up and down. Returns the stick
+    /// as what is left of it on the line, with the button for down, and how far up it is pushed.
+    fn steer(&self, input: Input) -> (Input, f32) {
+        let s = input.stick();
+        let way = Vec2::new(s.dot(self.line), s.dot(up(self.line)));
+        // All the way into a corner is all the way both ways, on a stick as on keys.
+        let way = way * (s.length() / way.abs().max_element().max(1e-4)).min(2.0);
+        let way = Vec2::select(way.abs().cmpgt(Vec2::splat(ASTRAY)), way, Vec2::ZERO);
+        let down = if way.y < -LOW { b::DOWN } else { 0 };
+        let along = Input::new(self.line * way.x, Vec2::ZERO, 0).stick;
+        let input = Input {
+            stick: along,
+            buttons: input.buttons | down,
             ..input
-        }
+        };
+        (input, way.y.clamp(-1.0, 1.0))
     }
 
-    /// Turn the line after the two of them.
-    fn come_round(&mut self) {
-        let [a, c] = &self.fighters;
-        let d = flat(c.pos - a.pos);
-        // Whoever comes back hangs over the middle, and that is no reason to spin round.
-        let back = a.action == Action::Respawn || c.action == Action::Respawn;
-        let gone = |f: &Fighter| f.action == Action::Out;
-        if d.length() < if back { 1.5 } else { 0.6 } || gone(a) || gone(c) {
-            return;
+    /// Nobody leaves the line, whatever pushed them.
+    fn straighten(&mut self) {
+        let (line, off) = (self.line, up(self.line));
+        let onto = |v: &mut Vec3| {
+            let k = flat(*v).dot(off);
+            (v.x, v.z) = (v.x - off.x * k, v.z - off.y * k);
+        };
+        for f in &mut self.fighters {
+            [&mut f.pos, &mut f.vel, &mut f.knock].into_iter().for_each(onto);
+            // Turning round takes it off the line for a moment, but that is for show.
+            let k = f.facing.dot(line);
+            if k.abs() > 0.995 {
+                f.facing = line * k.signum();
+            }
         }
-        let to = if d.dot(self.line) < 0.0 { -d } else { d };
-        // Slower when close, where a small step is a wide turn.
-        let off = self.line.angle_to(to);
-        let turn = off * 0.16 * (d.length() / 1.6).min(1.0);
-        // Faster to catch up, as when somebody lunges past or flies round.
-        let most = if back { 0.02 } else { 0.05 + (off.abs() - 0.35).max(0.0) * 0.07 };
-        self.line = Vec2::from_angle(turn.clamp(-most, most)).rotate(self.line).normalize();
+        for p in &mut self.bolts {
+            onto(&mut p.vel);
+        }
     }
 
     /// How `i` is carried along if it is caught in the middle of a move.
@@ -429,8 +459,9 @@ impl World {
                 freeze: h.freeze,
                 id: m.id(),
                 again,
+                touch: Touch::Body(m),
             };
-            let clean = !self.fighters[1 - i].shielding();
+            let clean = !self.fighters[1 - i].shielding() && !self.fighters[1 - i].parries();
             self.strike(i, 1 - i, blow, away, point);
             if h.drag > 0 && clean {
                 let [f, o] = [&self.fighters[i], &self.fighters[1 - i]];
@@ -466,12 +497,20 @@ impl World {
         let damage = blow.damage * f.fresh;
         let lag = hitlag(damage, electric);
         let o = &mut self.fighters[who];
+        if o.parries() {
+            let more = blow.touch.parried().map(|n| lag.saturating_add_signed(n));
+            o.parry();
+            o.hitlag = more[1].max(1);
+            let f = &mut self.fighters[by];
+            f.hitlag = f.hitlag.max(more[0]);
+            self.events.push(Event::Block { who, at, perfect: true });
+            return;
+        }
         if o.shielding() {
-            let perfect = o.perfect_shield();
-            if !perfect {
-                o.shield -= damage;
+            {
+                o.shield -= damage * SHIELD_WEAR;
                 o.set(Action::ShieldStun {
-                    frames: ((damage + 4.45) / 2.235) as u16,
+                    frames: blow.touch.stun(damage),
                 });
                 let push = away * (damage * 0.055 + 0.25) * U;
                 o.vel = Vec3::new(push.x, 0.0, push.y);
@@ -484,7 +523,7 @@ impl World {
             let f = &mut self.fighters[by];
             f.hitlag = f.hitlag.max(lag);
             f.add_energy(if electric { 0.0 } else { damage * 0.3 });
-            self.events.push(Event::Block { who, at, perfect });
+            self.events.push(Event::Block { who, at, perfect: false });
             if broke {
                 self.events.push(Event::ShieldBreak { who });
             }
@@ -589,7 +628,7 @@ impl World {
                     let along = if s.length() > 0.5 { s.normalize().dot(f.facing) } else { 0.0 };
                     let jump = f.input.held(b::JUMP) && !f.last.held(b::JUMP);
                     let down = f.input.held(b::DOWN) && !f.last.held(b::DOWN);
-                    let throw = if c.y > 0.6 || jump {
+                    let throw = if c.y > 0.6 || jump || f.up > crate::fighter::UP {
                         Some(Throw::Up)
                     } else if c.y < -0.6 || down {
                         Some(Throw::Down)
@@ -644,6 +683,7 @@ impl World {
                             freeze: 0,
                             id: t.id(),
                             again: false,
+                            touch: Touch::Burst,
                         };
                         self.strike(i, j, blow, away, at);
                     }
@@ -708,6 +748,7 @@ impl World {
                                 freeze: 0,
                                 id: Move::Discharge.id(),
                                 again: false,
+                                touch: Touch::Burst,
                             };
                             self.strike(i, 1 - i, blow, away, point);
                         }
@@ -749,6 +790,7 @@ impl World {
                 freeze: 0,
                 id: Move::Bolt.id(),
                 again: false,
+                touch: Touch::Bolt,
             };
             self.strike(by, 1 - by, blow, away, at);
             self.fighters[by].hitlag = lag; // the shooter is far away, no freeze
@@ -781,7 +823,8 @@ impl World {
             f.grounded = false;
             f.air_jumps = f.stats().air_jumps;
             f.fast_fall = false;
-            f.pos = Vec3::new(0.0, f.arena.entry(), if i == 0 { 2.5 } else { -2.5 });
+            let side = self.line * if i == 0 { -2.5 } else { 2.5 };
+            f.pos = Vec3::new(side.x, f.arena.entry(), side.y);
             f.prev = f.pos;
             f.facing = Vec2::new(0.0, if i == 0 { -1.0 } else { 1.0 });
             let out = f.stocks == 0;

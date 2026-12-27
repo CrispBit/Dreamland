@@ -6,7 +6,8 @@
 
 use dreamland_fight::data::{Throw, move_data};
 use dreamland_fight::fighter::flat;
-use dreamland_fight::{Action, Event, Input, Kind, Move, World, button as b};
+use dreamland_fight::stage::Stage;
+use dreamland_fight::{Action, Arena, Event, Input, Kind, Move, World, button as b};
 use glam::{Vec2, Vec3};
 
 const DAMAGE: [f32; 7] = [0.0, 15.0, 30.0, 45.0, 60.0, 80.0, 110.0];
@@ -258,7 +259,13 @@ fn aerial(m: Move) -> bool {
 }
 
 fn start(me: Kind, foe: Kind, m: First, percent: f32, di: Di, height: f32) -> Option<World> {
-    let mut w = World::new([me, foe]);
+    // Nothing overhead to catch anybody.
+    let open = Stage {
+        platforms: vec![],
+        ..(*Arena::floating()).clone()
+    };
+    let mut w = World::at(open.into(), [me, foe]);
+    w.line = Vec2::X;
     let close = m == First::Hit(Move::Dair);
     w.fighters[0].pos = Vec3::new(0.0, height, 0.0);
     w.fighters[1].pos = Vec3::new(if close { 0.45 } else { 0.95 }, 0.0, 0.0);

@@ -93,7 +93,7 @@ fn stand(m: Res<Match>, mut h: ResMut<Handlers>) {
                 .lerp(to.normalize_or(-out), if new { 1.0 } else { 0.12 })
                 .normalize_or(Vec2::Y);
         // What is pressed is what the hands do.
-        s.f.input = ball.input;
+        (s.f.input, s.f.up, s.f.right) = (ball.input, ball.up, w.line);
         s.startled = gone || matches!(ball.action, Action::Hurt { .. } | Action::Dizzy | Action::Blackout { .. });
     }
 }

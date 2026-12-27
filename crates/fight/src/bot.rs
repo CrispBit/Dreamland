@@ -41,15 +41,16 @@ pub struct Bot {
 enum Plan {
     Wait,
     Approach,
-    Circle(f32),
+    /// In and out of reach, to be hard to read.
+    Sway,
     Retreat,
     Stab,
     Heavy,
     Grab,
     Block,
     Dodge,
-    /// Round an attack, to hit whoever made it.
-    Step(f32),
+    /// Out of the way of an attack, to hit whoever missed.
+    Step,
     Leap,
     Shoot,
     /// The round one's: at them along the ground, wound up first or not.
@@ -106,7 +107,7 @@ impl Bot {
             _ => 1.9,
         };
         let flier = f.kind == Kind::Third;
-        // The robots are too slow to make much of it, and the flying one has no line to leave.
+        // The robots are too slow to make much of it, and the flying one is hardly ever on the ground.
         let steps = flier && o.kind != Kind::Flyer;
         let above = o.pos.y - f.pos.y > 0.9 && !o.grounded;
         let eager = match self.level {
@@ -115,7 +116,6 @@ impl Bot {
             Level::Normal => 0.6,
             _ => 0.8,
         };
-        let side = if self.roll() < 0.5 { 1.0 } else { -1.0 };
         (self.plan, self.left) = if flier && above && gap < 8.0 && f.energy > 45.0 && r < eager {
             (Plan::Fly, 100)
         } else if above && gap < 5.0 && r < eager {
@@ -144,7 +144,7 @@ impl Bot {
             )
         } else if above && gap < 5.0 {
             // Keep moving under it, or wait behind a shield.
-            (if self.roll() < 0.3 { Plan::Block } else { Plan::Circle(side) }, 20)
+            (if self.roll() < 0.3 { Plan::Block } else { Plan::Sway }, 20)
         } else if gap > 6.0 {
             match r {
                 r if flier && r < 0.3 && f.energy > 40.0 => (Plan::Shoot, 30),
@@ -155,9 +155,9 @@ impl Bot {
         } else if gap > 2.1 {
             match r {
                 r if r < 0.48 => (Plan::Approach, 14),
-                r if r < 0.58 => (Plan::Circle(side), 26),
-                // Off the line, and in from there.
-                r if r < 0.66 => (if steps { Plan::Step(side) } else { Plan::Approach }, 12),
+                r if r < 0.58 => (Plan::Sway, 26),
+                // Out of reach, and in from there.
+                r if r < 0.66 => (if steps { Plan::Step } else { Plan::Approach }, 14),
                 r if r < 0.82 => (Plan::Leap, 34),
                 r if r < 0.93 => (Plan::Heavy, 20),
                 _ => (Plan::Wait, 10),
@@ -173,7 +173,7 @@ impl Bot {
                 r if r < 0.80 => (Plan::Block, 26),
                 r if r < 0.88 => (
                     if steps {
-                        Plan::Step(side)
+                        Plan::Step
                     } else if robot {
                         Plan::Stab
                     } else {
@@ -184,7 +184,7 @@ impl Bot {
                 _ => (Plan::Retreat, 18),
             }
         };
-        if matches!(self.plan, Plan::Wait | Plan::Circle(_) | Plan::Retreat) {
+        if matches!(self.plan, Plan::Wait | Plan::Sway | Plan::Retreat) {
             self.left = (self.left as f32 * pace) as u16 + 2;
         } else if self.level == Level::Easy && self.plan != Plan::Hunt && self.roll() < 0.2 {
             (self.plan, self.left) = (Plan::Wait, 34);
@@ -303,8 +303,7 @@ impl Bot {
             }
             plan => {
                 let s = if let Plan::Hover(s) = plan { s } else { 1.0 };
-                let around = Vec2::new(-dir.y, dir.x) * s;
-                stick = (around * 0.7 + dir * ((gap - 4.5) * 0.5).clamp(-1.0, 1.0)).clamp_length_max(0.85);
+                stick = (dir * (((gap - 4.5) * 0.5).clamp(-1.0, 1.0) + s * 0.5)).clamp_length_max(0.85);
                 // Over the ground they stand on. It does not run from a jump.
                 let height = o.arena.floor(o.pos) + 2.9;
                 if f.pos.y < height - 0.25 {
@@ -636,10 +635,9 @@ impl Policy for Bot {
                 if dive && self.roll() < sharp * 0.5 + 0.1 {
                     (self.plan, self.left) = (Plan::Block, 24);
                 } else if threat && self.roll() < sharp {
-                    let side = if self.roll() < 0.5 { 1.0 } else { -1.0 };
                     // He steps out of nowhere as well, and the robots do not.
                     (self.plan, self.left) = if self.roll() < if f.kind == Kind::Third { 0.3 } else { 0.4 } {
-                        (Plan::Step(side), 12)
+                        (Plan::Step, 14)
                     } else {
                         (Plan::Block, 22)
                     };
@@ -657,12 +655,10 @@ impl Policy for Bot {
                     match self.plan {
                         Plan::Wait | Plan::Hover(_) | Plan::Swoop | Plan::Rest => {}
                         Plan::Approach => stick = if to.length() > 1.5 { dir } else { Vec2::ZERO },
-                        Plan::Circle(s) => stick = Vec2::new(-dir.y, dir.x) * s * 0.7,
-                        Plan::Step(s) => {
-                            // Pushed afresh, or it would only be a walk.
-                            if self.left < 11 {
-                                stick = Vec2::new(-dir.y, dir.x) * s;
-                            }
+                        Plan::Sway => stick = if (self.left / 9).is_multiple_of(2) { dir } else { -dir },
+                        Plan::Step => {
+                            // Back, and in again behind whatever missed.
+                            stick = if self.left > 5 { -dir } else { dir };
                             if self.left == 0 {
                                 (self.plan, self.left) = (Plan::Stab, 14);
                             }
@@ -702,7 +698,21 @@ impl Policy for Bot {
                                 buttons |= b::GRAB;
                             }
                         }
-                        Plan::Block => buttons |= b::SHIELD,
+                        Plan::Block => {
+                            // The best let go just as it lands, now and then.
+                            let lands = o
+                                .move_data()
+                                .and_then(|(_, d)| d.hits.first().map(|h| h.frames.0.saturating_sub(o.frame)));
+                            let parry = self.level == Level::Hard && self.seed.is_multiple_of(4) && f.frame > 3;
+                            if !(parry && f.action == Action::Shield && lands.is_some_and(|n| (1..=3).contains(&n))) {
+                                buttons |= b::SHIELD;
+                            }
+                            // And hold on to whoever hit the shield.
+                            let near = to.length() < 1.5 && self.level != Level::Easy;
+                            if near && f.stats().can_grab && matches!(f.action, Action::ShieldStun { .. }) {
+                                buttons |= self.tap(b::GRAB);
+                            }
+                        }
                         Plan::Dodge => {
                             buttons |= b::SHIELD;
                             if self.left < 5 {
@@ -795,8 +805,8 @@ impl Policy for Bot {
                     && stick.length() > 0.1
                     && stick.normalize().dot(home) < 0.35
                 {
-                    // Along the rim counts too: a dash would slide off it.
-                    stick = home * 0.6;
+                    // A dash would slide off it.
+                    stick = if edge > f.arena.radius - 1.6 { home } else { Vec2::ZERO };
                 }
             }
         }

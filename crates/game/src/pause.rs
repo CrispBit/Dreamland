@@ -33,7 +33,6 @@ enum Line {
     Resume,
     Restart,
     Back,
-    Camera,
     Look,
     Music,
     Frames,
@@ -47,7 +46,6 @@ impl Line {
             Self::Resume => "Resume",
             Self::Restart => "Restart",
             Self::Back => "Back to last save",
-            Self::Camera => "Camera",
             Self::Look => "Look",
             Self::Music => "Music",
             Self::Frames => "Frame limit",
@@ -104,7 +102,6 @@ fn stop(
         return;
     }
     let mut lines = vec![Line::Resume];
-    let human = m.as_ref().is_some_and(|m| m.human().is_some() && m.seats.is_none());
     match (screen.get(), m, s) {
         // Once it is over there are other things to press.
         (Screen::Fight, Some(mut m), _) if m.over == 0 && m.net.as_ref().is_none_or(|n| !n.ended) => {
@@ -123,9 +120,6 @@ fn stop(
             }
         }
         _ => return,
-    }
-    if human {
-        lines.push(Line::Camera);
     }
     lines.extend([Line::Look, Line::Music]);
     if cfg!(not(target_arch = "wasm32")) {
@@ -187,7 +181,7 @@ fn work(
     let line = page.lines[page.row];
     let out = back || start || pads.iter().any(|p| p.just_pressed(GamepadButton::East));
     let step = if x != 0 { x } else { go as i32 };
-    let set = matches!(line, Line::Camera | Line::Look | Line::Music | Line::Frames);
+    let set = matches!(line, Line::Look | Line::Music | Line::Frames);
     if out {
         sounds.write(Play::new("menu_back"));
     } else if go || set && step != 0 {
@@ -195,7 +189,7 @@ fn work(
     }
     match line {
         _ if out => {}
-        Line::Camera | Line::Look | Line::Music | Line::Frames if step != 0 => return turn(line.name(), step, &mut setup, &mut retro),
+        Line::Look | Line::Music | Line::Frames if step != 0 => return turn(line.name(), step, &mut setup, &mut retro),
         Line::Controls if go => return commands.insert_resource(Pads::default()),
         Line::Resume if go => {}
         Line::Restart if go => {

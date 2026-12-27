@@ -625,7 +625,6 @@ fn cued(fx: &mut Effects, f: &Fighter, cue: Cue) {
         }
         Cue::Dash => fx.dust(f.pos, -ahead, 5, 1.0),
         Cue::Brake => fx.dust(f.pos, f.vel * 20.0, 5, 0.9),
-        Cue::Sidestep => fx.dust(f.pos, Vec3::ZERO, 3, 0.7),
         Cue::Jump => fx.dust(f.pos, Vec3::ZERO, 7, 0.8),
         Cue::Land => fx.dust(f.pos, Vec3::ZERO, 8, if matches!(f.action, Action::Down) { 1.6 } else { 0.85 }),
         Cue::Tech => {
@@ -816,7 +815,7 @@ fn limbs(kind: Kind, m: Move) -> [bool; 4] {
         return match m {
             Jab1 => [L, O, O, O],
             Jab2 | DownTilt => [O, L, O, O],
-            Jab3 | SpinKick | DownSmash => [L, L, O, O],
+            Jab3 | DownSmash => [L, L, O, O],
             ForwardTilt => [O, O, O, L],
             Bair => [O, O, L, L],
             _ => [O; 4],
@@ -834,7 +833,7 @@ fn limbs(kind: Kind, m: Move) -> [bool; 4] {
         Jab1 => [L, O, O, O],
         Jab2 | UpSmash | ForwardSmash | Rise | DashAttack => [O, L, O, O],
         Jab3 | Fair => [L, L, O, O],
-        ForwardTilt | UpTilt | SpinKick | DownTilt | DownSmash => [O, O, O, L],
+        ForwardTilt | UpTilt | DownTilt | DownSmash => [O, O, O, L],
         Nair | Bair => [O, O, L, O],
         Uair | Dair | SkyArc => [O, O, L, L],
         SkySpin => [L, L, O, O],

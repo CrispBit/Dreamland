@@ -38,7 +38,7 @@ Blender and its settings are not touched.
 | Item | mesh, or an empty with a mesh in it | Turns in the air until taken, then sends its event |
 | Ring | empty | A flat round place where a fight breaks out. *Foe* on the same object says against whom |
 | Stage | empty at the origin | Makes the level a battle stage: a round floor, and how far out a fighter is lost. *Ledge*: its edge can be grabbed |
-| Platform | empty, at the middle of the top | A round platform over a stage, to jump up through. *Ledge*: its edge can be grabbed by pushing toward it |
+| Platform | empty, at the middle of the top | A round platform over a stage, to jump up through. A fight goes along Blender's Y through the middle, so put platforms there: beside that line they are only scenery. *Ledge*: its edge can be grabbed by pushing toward it |
 | Air | the scene | Sky, fog, surrounding light and music |
 
 Events are just names. A key is an Item with the event `key`, and its door is a Door that opens on `key`.

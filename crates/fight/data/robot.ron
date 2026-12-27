@@ -114,7 +114,6 @@
         Jab3: (Robot, Jab2),
         UpSmash: (Robot, UpTilt),
         DownSmash: (Robot, DownTilt),
-        SpinKick: (Robot, DownTilt),
         Fair: (Robot, Nair),
     },
 )

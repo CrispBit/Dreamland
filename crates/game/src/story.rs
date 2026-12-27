@@ -442,40 +442,32 @@ fn yard(foe: Kind, bot: Option<Skill>, seed: u32) -> Match {
 fn drill(m: &Match) -> Input {
     let (robot, you) = (&m.fight.fighters[1], &m.fight.fighters[0]);
     let to = flat(you.pos - robot.pos);
-    if robot.action != Action::Idle && robot.action != Action::Walk {
-        return Input::default();
-    }
-    if to.length() > 1.9 {
-        return Input::new(to.normalize() * 0.6, Vec2::ZERO, 0);
+    let gap = to.length();
+    match robot.action {
+        // Up to you at a run, and stops in time.
+        Action::Dash | Action::Run if gap > 3.0 => return Input::new(to.normalize(), Vec2::ZERO, 0),
+        Action::Idle if gap > 1.9 => return Input::new(to.normalize(), Vec2::ZERO, 0),
+        Action::Idle => {}
+        _ => return Input::default(),
     }
     // A moment to get ready, then the big one. Counted from when it stands still, so being hit only
     // puts it off.
-    if robot.action == Action::Idle && robot.frame > 32 {
-        return Input::new(Vec2::ZERO, Vec2::X, 0);
+    if robot.frame > 32 {
+        return Input::new(Vec2::ZERO, m.fight.side(to), 0);
     }
     Input::default()
 }
 
-/// Where the robot waits while the second talks: out of the way, on the far side of him.
+/// While the second talks, the robot waits some way off, turned to you.
 fn aside(m: &Match) -> Input {
     let (robot, you) = (&m.fight.fighters[1], &m.fight.fighters[0]);
-    let toward = flat(SECOND_AT - you.pos).normalize_or(Vec2::NEG_Y);
-    let spot = flat(you.pos) + toward * 1.9 + Vec2::new(toward.y, -toward.x) * 2.7;
-    let (go, look) = (spot - flat(robot.pos), flat(you.pos - robot.pos));
-    if !matches!(robot.action, Action::Idle | Action::Walk) {
-        Input::default()
-    } else if go.length() > 0.5 {
-        // Round him, not over him.
-        let past = if look.length() < 1.3 && go.dot(look) > 0.0 {
-            -look.normalize_or_zero() * 1.5
-        } else {
-            Vec2::ZERO
-        };
-        Input::new((go.normalize() + past).normalize_or_zero() * 0.6, Vec2::ZERO, 0)
-    } else if robot.facing.dot(look.normalize_or_zero()) < 0.8 {
-        Input::new(look.normalize_or_zero() * 0.3, Vec2::ZERO, 0)
-    } else {
-        Input::default()
+    let look = flat(you.pos - robot.pos);
+    let edge = flat(robot.pos).length() > YARD - 1.5 && flat(robot.pos).dot(look) < 0.0;
+    match robot.action {
+        Action::Idle | Action::Dash | Action::Run if look.length() < 3.6 && !edge => Input::new(-look.normalize_or(Vec2::Y), Vec2::ZERO, 0),
+        // Not far enough for a step: only round.
+        Action::Idle if robot.facing.dot(look.normalize_or_zero()) < 0.9 => Input::new(look.normalize_or_zero() * 0.5, Vec2::ZERO, 0),
+        _ => Input::default(),
     }
 }
 
@@ -850,6 +842,9 @@ fn direct(
                 f.frame = f.frame.min(30);
             }
             eye.hold = true;
+            if s.t == 1 {
+                eye.swing();
+            }
             let at = f.pos;
             let toward = flat(SECOND_AT - at).normalize_or(Vec2::NEG_Y);
             let side = Vec2::new(-toward.y, toward.x);
@@ -878,6 +873,9 @@ fn direct(
             // He turns as he gets up, so pick a side once he stands and stay there.
             let from = front(f, m.fight.fighters[1].pos, s.side);
             s.side = (!matches!(f.action, Action::GetUp { .. })).then_some(from);
+            if s.t == 1 {
+                eye.swing();
+            }
             eye.aim(f.pos + Vec3::new(from.x, 1.55, from.y), f.pos + Vec3::Y * 1.2, 0.08);
             if s.t == 40 {
                 s.say(&[

@@ -1,13 +1,13 @@
-//! Behind the player and always turned to the opponent. With nobody playing it watches from the side.
+//! From the side in a fight, and behind the player on foot.
 
-use crate::{Happened, Match, Screen, Setup, Tick, Undone, View};
+use crate::{Happened, Match, Screen, Tick, Undone};
 use bevy::camera::Hdr;
 use bevy::prelude::*;
 use dreamland_engine::level::Level;
 use dreamland_engine::level::walk::Walker;
 use dreamland_engine::place::Places;
 use dreamland_engine::view::{Target, finish};
-use dreamland_fight::{Action, Arena, Event, Input};
+use dreamland_fight::{Action, Arena, Event, Input, World};
 use std::f32::consts::{PI, TAU};
 
 pub fn plugin(app: &mut App) {
@@ -26,22 +26,26 @@ pub struct Eye {
     last: (Vec3, Vec3),
     /// How hard, and along what.
     shake: (f32, Vec3),
-    /// Leaning in on a hit: where, ticks left, how much.
-    punch: (Vec3, f32, f32),
     fresh: bool,
     pub wide: bool,
     /// How much wider the lens is where there is no room to back away.
     zoom: f32,
-    /// From the side: the middle of the picture, how far off, and how much from above.
-    view: (Vec3, f32, f32),
+    /// From the side: the middle of the picture, how far off, and how fast both are changing.
+    view: (Vec3, f32),
+    /// Where it is content to be. It only moves on when the fighters leave the middle of the picture.
+    rest: (Vec3, f32),
+    drift: (Vec3, f32),
+    /// How much of the way out there is before something is in the way.
+    clear: f32,
     /// The story is moving the camera.
     pub hold: bool,
     /// On foot, where the mouse turns the view.
     pub walk: bool,
     /// Ticks left of coming over from another view without a cut.
     swing: u32,
-    /// Where that began.
+    /// Where that began, and through what lens.
     from: (Vec3, Vec3),
+    from_lens: f32,
     lens: f32,
 }
 
@@ -54,15 +58,18 @@ impl Default for Eye {
             at,
             last: (pos, at),
             shake: (0.0, Vec3::Y),
-            punch: default(),
+            rest: (at, 12.0),
             fresh: true,
             wide: false,
             zoom: 1.0,
-            view: (at, 12.0, 0.17),
+            view: (at, 12.0),
+            drift: (Vec3::ZERO, 0.0),
+            clear: 1.0,
             hold: false,
             walk: false,
             swing: 0,
             from: (pos, at),
+            from_lens: LENS,
             lens: LENS,
         }
     }
@@ -111,6 +118,7 @@ impl Eye {
     pub fn swing(&mut self) {
         self.swing = SWING;
         self.from = (self.pos, self.at);
+        self.from_lens = self.lens;
     }
 
     /// While it comes over: the place on the way to that view. It goes round what it looks at, as straight
@@ -129,7 +137,12 @@ impl Eye {
 
     fn zoom_to(&mut self, cut: bool) {
         let to = self.wanted();
-        self.lens += (to - self.lens) * if cut || self.swing == 0 { 1.0 } else { 0.08 };
+        self.lens = match self.swing {
+            _ if cut => to,
+            0 => self.lens + (to - self.lens) * 0.07,
+            // Together with the rest of the move.
+            n => self.from_lens + (to - self.from_lens) * smooth(1.0 - (n - 1) as f32 / SWING as f32),
+        };
     }
 
     /// The world was moved under it.
@@ -190,19 +203,34 @@ fn spawn(mut commands: Commands, target: Option<Res<Target>>) {
 /// How the screen is filled: narrow, like a long lens, so depth does not distort the fighters.
 const LENS: f32 = 0.62;
 /// Ticks from one kind of view to the other.
-const SWING: u32 = 60;
+const SWING: u32 = 96;
 
 fn smooth(k: f32) -> f32 {
-    k * k * (3.0 - 2.0 * k)
+    k * k * k * (k * (k * 6.0 - 15.0) + 10.0)
+}
+
+/// Pull `x` toward `to` like a spring that never swings past it: it starts gently and arrives gently.
+/// `speed` is how stiff it is, and `v` what it is doing already.
+fn spring<T>(x: &mut T, v: &mut T, to: T, speed: f32)
+where
+    T: Copy + std::ops::Add<Output = T> + std::ops::Sub<Output = T> + std::ops::Mul<f32, Output = T>,
+{
+    let dt = 1.0 / 60.0;
+    let (off, fade) = (*x - to, (-speed * dt).exp());
+    let push = (*v + off * speed) * dt;
+    *v = (*v - push * speed) * fade;
+    *x = to + (off + push) * fade;
 }
 const WIDE: f32 = 16.0 / 9.0;
+/// How much from above.
+const TILT: f32 = 0.17;
+/// Metres beside each of them.
+const ROOM: f32 = 2.6;
 /// Share of the picture, from the bottom, that the fighters stay out of.
 const PANELS: f32 = 0.2;
 
 fn follow(
     m: Res<Match>,
-    lesson: Option<Res<crate::training::Training>>,
-    setup: Res<Setup>,
     places: Res<Places>,
     mut eye: ResMut<Eye>,
     mut happened: MessageReader<Happened>,
@@ -216,32 +244,12 @@ fn follow(
         .read()
         .any(|Undone(e)| matches!(e, Event::Hit { .. } | Event::ShieldBreak { .. }))
     {
-        (eye.shake.0, eye.punch.1) = (0.0, 0.0);
+        eye.shake.0 = 0.0;
     }
     (eye.wide, eye.walk) = (false, false);
-    let f = &m.fight.fighters;
     let me = m.human().unwrap_or(0);
-    let (a, c) = (&f[me], &f[1 - me]);
-    // Do not chase anyone into the blast zone.
-    let seen = |p: Vec3| {
-        let flat = Vec2::new(p.x, p.z).clamp_length_max(a.arena.radius * 1.55);
-        Vec3::new(flat.x, p.y.clamp(-5.5, 13.0), flat.y)
-    };
-    // The view trails its target by several frames, so aim where a fast mover is about to be.
-    let soon = |f: &dreamland_fight::Fighter| {
-        let v = if f.hitlag > 0 { Vec3::ZERO } else { f.vel + f.knock };
-        seen(f.pos + (v * Vec3::new(3.0, 7.0, 3.0)).clamp_length_max(2.6))
-    };
-    // Whoever is out for good is nowhere: stay with the other.
-    let pa = if matches!(a.action, Action::Out) { soon(c) } else { soon(a) };
-    let behind = m.human().is_some() && m.seats.is_none() && setup.view == View::Behind && lesson.is_none();
-    let pc = if matches!(c.action, Action::Out) { pa } else { soon(c) };
-    let to = Vec2::new(pc.x - pa.x, pc.z - pa.z);
-    let (pos, at) = if behind {
-        over_shoulder(&mut eye, pa, pc, to)
-    } else {
-        across(&mut eye, &a.arena, [pa, pc], m.fight.line)
-    };
+    let a = &m.fight.fighters[me];
+    let (pos, at) = watch(&mut eye, &m.fight, me);
     let mut pos = pos;
     let wanted = (pos - at).length();
     if a.arena.walled {
@@ -249,47 +257,36 @@ fn follow(
         let flat = pos.xz().clamp_length_max(a.arena.radius + 3.5);
         pos = Vec3::new(flat.x, pos.y, flat.y);
         let from = Vec3::new(at.x, at.y.max(1.2), at.z);
-        pos = from + (pos - from) * places.level().sight(from, pos, 0.35);
+        let clear = places.level().sight(from, pos, 0.35);
+        // Out of the way of a tree in good time, and back without a hurry.
+        let k = if eye.fresh {
+            1.0
+        } else if clear < eye.clear {
+            0.2
+        } else {
+            0.04
+        };
+        eye.clear += (clear - eye.clear) * k;
+        pos = from + (pos - from) * eye.clear;
     }
     let zoom = (wanted / (pos - at).length().max(1.0)).clamp(1.0, 1.5);
-    eye.zoom += (zoom - eye.zoom) * 0.12;
+    eye.zoom += (zoom - eye.zoom) * 0.06;
     for Happened(e) in happened.read() {
         match e {
-            Event::Hit { knock, away, lag, at, .. } if *knock > 45.0 => {
+            Event::Hit { knock, away, .. } if *knock > 45.0 => {
                 let power = ((knock - 45.0) / 130.0).clamp(0.0, 1.0);
-                eye.jolt(0.05 + power * 0.3, *away);
-                if power > 0.35 {
-                    // Lean in on a heavy blow for as long as it freezes.
-                    eye.punch = (*at, *lag as f32 + 5.0, power);
-                }
+                // Only up and across: toward the viewer it would be a zoom.
+                let deep = Vec3::new(eye.forward.x, 0.0, eye.forward.y);
+                eye.jolt(0.02 + power * 0.12, *away - deep * away.dot(deep));
             }
-            Event::Ko { .. } => eye.jolt(0.55, Vec3::Y),
-            Event::ShieldBreak { .. } => eye.jolt(0.3, Vec3::Y),
+            Event::Ko { .. } => eye.jolt(0.2, Vec3::Y),
+            Event::ShieldBreak { .. } => eye.jolt(0.12, Vec3::Y),
             _ => {}
         }
     }
-    eye.shake.0 *= 0.87;
-    let (mut pos, mut at) = (pos, at);
+    eye.shake.0 *= 0.84;
     let cut = std::mem::take(&mut eye.fresh);
     eye.zoom_to(cut);
-    let mut k = match cut {
-        true => 1.0,
-        // The view from the side is smooth by itself.
-        _ if !behind => 0.5,
-        _ => 0.11,
-    };
-    if eye.punch.1 > 0.0 {
-        eye.punch.1 -= 1.0;
-        let (spot, _, power) = eye.punch;
-        at = at.lerp(spot, 0.45 * power);
-        pos = pos.lerp(at, 0.24 * power);
-        k = 0.3;
-    }
-    // Quick to back away, slow to close in, so nobody leaves the picture.
-    let near = |p: Vec3, q: Vec3| (p - q).length();
-    if k < 0.2 && near(pos, at) > near(eye.pos, eye.at) + 0.5 {
-        k = 0.2;
-    }
     if cut {
         eye.swing = 0;
     } else if let Some(v) = eye.between(pos, at) {
@@ -297,55 +294,71 @@ fn follow(
         (eye.pos, eye.at) = v;
         return;
     }
-    eye.last = if k == 1.0 { (pos, at) } else { (eye.pos, eye.at) };
-    eye.pos = eye.pos.lerp(pos, k);
-    eye.at = eye.at.lerp(at, k);
+    // The view is smooth already.
+    eye.last = if cut { (pos, at) } else { (eye.pos, eye.at) };
+    (eye.pos, eye.at) = (pos, at);
 }
 
-/// From the side, wide enough for both, and always square to the line they fight on. So what goes along it
-/// goes straight across the picture, and one step round the other turns the view with it.
+/// Where the view of a fight is, from the side.
+fn watch(eye: &mut Eye, w: &World, me: usize) -> (Vec3, Vec3) {
+    let (a, c) = (&w.fighters[me], &w.fighters[1 - me]);
+    // Do not chase anyone into the blast zone.
+    let seen = |p: Vec3| {
+        let flat = Vec2::new(p.x, p.z).clamp_length_max(a.arena.radius * 1.55);
+        Vec3::new(flat.x, p.y.clamp(-5.5, 13.0), flat.y)
+    };
+    // Somebody sent flying is met where they will be. Nobody else is: a dash back would turn the view too.
+    let soon = |f: &dreamland_fight::Fighter| {
+        let flung = matches!(f.action, Action::Hurt { tumble: true, .. });
+        seen(f.pos + if flung { f.knock * 9.0 } else { Vec3::ZERO })
+    };
+    // Whoever is out for good is nowhere: stay with the other.
+    let pa = if matches!(a.action, Action::Out) { soon(c) } else { soon(a) };
+    let pc = if matches!(c.action, Action::Out) { pa } else { soon(c) };
+    across(eye, &a.arena, [pa, pc], w.line)
+}
+
+/// From the side, wide enough for both, and always square to the line they fight on, so what goes along it
+/// goes straight across the picture.
 fn across(eye: &mut Eye, arena: &Arena, p: [Vec3; 2], line: Vec2) -> (Vec3, Vec3) {
     eye.forward = dreamland_fight::world::up(line);
     let fwd = Vec3::new(eye.forward.x, 0.0, eye.forward.y);
     let right = Vec3::new(-fwd.z, 0.0, fwd.x);
-    let mid = (p[0] + p[1]) * 0.5 + Vec3::Y * 1.0;
+    let mid = (p[0] + p[1]) * 0.5 + Vec3::Y;
     let d = p[1] - p[0];
     let tan = (LENS * 0.5).tan();
-    let (wide, high, deep) = (d.dot(right).abs() * 0.5 + 2.0, d.y.abs() * 0.5 + 1.75, d.dot(fwd).abs() * 0.5);
+    let (wide, high) = (d.dot(right).abs() * 0.5 + ROOM, d.y.abs() * 0.5 + 1.75);
     // The bottom of the picture belongs to the damage panels.
-    let fit = (wide / (tan * WIDE)).max(high / (tan * (1.0 - PANELS))) + deep;
-    let (least, most) = if arena.walled { (8.2, 18.0) } else { (8.0, 36.0) };
+    let fit = (wide / (tan * WIDE)).max(high / (tan * (1.0 - PANELS)));
+    let (least, most) = if arena.walled { (9.0, 18.0) } else { (10.0, 36.0) };
     let far = fit.clamp(least, most);
-    // Look down a little more when one stands behind the other, to tell them apart.
-    let tilt = 0.17 + (deep / 9.0).min(0.16);
     // Drift with the action but keep some of the stage in view.
-    let at = if !arena.walled { mid * Vec3::new(0.94, 1.0, 0.94) } else { mid };
-    let at = at - Vec3::Y * (far * tan * PANELS * 0.75);
-    // Each eases by itself. Easing the camera's place instead would cut the corner whenever it comes round.
-    let v = &mut eye.view;
-    let k = if eye.fresh || eye.swing > 0 { 1.0 } else { 0.13 };
-    // Quick to back away, slow to close in, so nobody leaves the picture.
-    let back = if eye.fresh || eye.swing > 0 || far <= v.1 { k } else { 0.22 };
-    *v = (v.0.lerp(at, k), v.1 + (far - v.1) * back, v.2 + (tilt - v.2) * k);
-    let (at, far, tilt) = *v;
-    (at - fwd * far * tilt.cos() + Vec3::Y * far * tilt.sin(), at)
-}
-
-fn over_shoulder(eye: &mut Eye, pa: Vec3, pc: Vec3, to: Vec2) -> (Vec3, Vec3) {
-    let gap = (pc - pa).length();
-    // Turn slower when close, or jumping over someone would whip the view around.
-    if to.length() > 0.3 {
-        let rate = (to.length() * 0.035).clamp(0.015, 0.11);
-        let angle = eye.forward.angle_to(to.normalize());
-        eye.forward = Vec2::from_angle(angle * rate).rotate(eye.forward).normalize();
+    let mid = if !arena.walled { mid * Vec3::new(0.85, 1.0, 0.85) } else { mid };
+    if eye.fresh || eye.swing > 0 {
+        eye.rest = (mid, far * 1.05);
+        eye.view = eye.rest;
+        eye.drift = (Vec3::ZERO, 0.0);
+    } else {
+        let rest = &mut eye.rest;
+        // What happens inside this much of the picture does not move it. It is what makes people sick:
+        // a view that sways with every step.
+        let loose = rest.1 * tan * Vec2::new(WIDE * 0.16, 0.26);
+        let off = mid - rest.0;
+        let past = |x: f32, by: f32| x - x.clamp(-by, by);
+        rest.0 += right * past(off.dot(right), loose.x) + Vec3::Y * past(off.y, loose.y);
+        rest.0 += fwd * off.dot(fwd);
+        // Being off the middle costs room at one side.
+        let aside = (mid - rest.0).dot(right).abs() / (tan * WIDE);
+        let far = (fit + aside).clamp(least, most);
+        rest.1 = rest.1.clamp(far, (far * 1.3).min(most));
+        spring(&mut eye.view.0, &mut eye.drift.0, eye.rest.0, 4.5);
+        // Quicker to back away than to close in, so nobody leaves the picture.
+        let speed = if eye.rest.1 > eye.view.1 { 6.0 } else { 1.6 };
+        spring(&mut eye.view.1, &mut eye.drift.1, eye.rest.1, speed);
     }
-    let fwd = Vec3::new(eye.forward.x, 0.0, eye.forward.y);
-    let right = Vec3::new(-fwd.z, 0.0, fwd.x);
-    let above = pc.y - pa.y;
-    let back = 5.6 + gap * 0.3 + above.abs() * 0.7;
-    let at = pa.lerp(pc, if above < 0.0 { 0.38 } else { 0.45 }) + right * 0.35 + Vec3::Y * 0.85;
-    let pos = pa - fwd * back + right * (2.8 - gap * 0.2).max(1.3) + Vec3::Y * (2.2 + gap * 0.09 + (-above).max(0.0) * 0.3);
-    (pos, at)
+    let (at, far) = eye.view;
+    let at = at - Vec3::Y * (far * tan * PANELS * 0.75);
+    (at - fwd * far * TILT.cos() + Vec3::Y * far * TILT.sin(), at)
 }
 
 fn idle(time: Res<Time>, mut eye: ResMut<Eye>) {
@@ -372,8 +385,8 @@ fn place(
     let t = time.elapsed_secs() * 60.0;
     // Mostly along the blow, with a little of everything.
     let (size, along) = eye.shake;
-    let jolt = (along * (t * 1.9).sin() + Vec3::new((t * 1.7).sin(), (t * 2.3).cos(), (t * 1.1).sin()) * 0.35) * size;
-    *cam.0 = Transform::from_translation(pos + jolt).looking_at(at + jolt * 0.8, Vec3::Y);
+    let jolt = (along * (t * 1.9).sin() + Vec3::new((t * 1.7).sin(), (t * 2.3).cos(), 0.0) * 0.15) * size;
+    *cam.0 = Transform::from_translation(pos + jolt).looking_at(at + jolt, Vec3::Y);
     if let Projection::Perspective(p) = &mut *cam.1
         && p.fov != eye.lens
     {
@@ -392,6 +405,10 @@ pub struct Orbit {
     pub round: f32,
     /// Ticks left in which it stays the way the player turned it.
     pub kept: u32,
+    /// How fast it is turning by itself. A view that starts to turn at once, or turns fast, makes people sick.
+    pub rate: f32,
+    /// How high it takes him to be, which leaves out small jumps.
+    pub high: Option<f32>,
 }
 
 impl Orbit {
@@ -422,6 +439,7 @@ impl Orbit {
         } else {
             self.kept.saturating_sub(1)
         };
+        let mut turning = 0.0;
         let v = w.vel.xz();
         let ahead = Vec2::new(self.yaw.sin(), -self.yaw.cos());
         if self.kept > 0 {
@@ -429,15 +447,21 @@ impl Orbit {
         } else if self.show.1 > 0 {
             self.show.1 -= 1;
             let turn = (self.show.0 - self.yaw + PI).rem_euclid(TAU) - PI;
-            self.yaw += (turn * 0.08).clamp(-0.045, 0.045);
+            turning = (turn * 0.08).clamp(-0.04, 0.04);
         } else if v.length() > 1.0 {
             // Drift round behind you while you run, but not when you run at the camera.
             let turn = ahead.angle_to(v);
             if turn.abs() < 2.3 {
-                self.yaw += turn * 0.012;
+                turning = turn * 0.012;
             }
         }
-        let head = w.pos + Vec3::Y * 1.45;
+        // Up with the ground he stands on, down with him, and up in the air only if he goes far.
+        let y = w.pos.y;
+        let high = self.high.filter(|h| (h - y).abs() < 4.0).unwrap_or(y);
+        let k = if w.grounded || y < high || w.grip.is_some() { 0.12 } else { 0.0 };
+        let high = (high + (y - high) * k).clamp(y - 1.1, y + 0.8);
+        self.high = Some(high);
+        let head = w.pos.with_y(high + 1.45);
         let back = |yaw: f32, pitch: f32| {
             let (sin, cos) = pitch.min(1.35).sin_cos();
             let want = head + Vec3::new(-yaw.sin() * cos, sin, yaw.cos() * cos) * 4.2;
@@ -471,11 +495,17 @@ impl Orbit {
             let way = ways.into_iter().max_by(|a, b| worth(*a).total_cmp(&worth(*b))).unwrap_or(0.0);
             if worth(way) > room + 0.1 {
                 self.round = way.signum();
-                self.yaw += self.round * (0.02 + 0.07 * (1.0 - room / ROOM));
+                turning = self.round * (0.012 + 0.03 * (1.0 - room / ROOM));
             }
         } else {
             self.round = 0.0;
         }
+        self.rate = if self.kept > 0 {
+            0.0
+        } else {
+            self.rate + (turning - self.rate) * 0.1
+        };
+        self.yaw += self.rate;
         let best = look(self.yaw);
         let ahead = Vec2::new(self.yaw.sin(), -self.yaw.cos());
         let (k, want) = best;
@@ -497,6 +527,23 @@ fn heading(way: Vec2) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dreamland_fight::Kind;
+
+    /// Wherever it has to go, it sets off and arrives without a jerk, and does not swing past.
+    #[test]
+    fn the_view_moves_without_a_jerk() {
+        for speed in [2.6, 6.5, 7.5] {
+            let (mut x, mut v, mut steps) = (0.0f32, 0.0f32, vec![]);
+            for _ in 0..240 {
+                let was = x;
+                spring(&mut x, &mut v, 10.0, speed);
+                steps.push(x - was);
+            }
+            assert!((x - 10.0).abs() < 0.05 && steps.iter().all(|s| *s > -1e-4), "{x}");
+            let most = steps.iter().copied().fold(0.0, f32::max);
+            assert!(steps[0] < most * 0.35, "{speed}: starts with {} of {most}", steps[0]);
+        }
+    }
 
     /// From behind him to the side of the fight: both of them are in the picture all the way.
     #[test]
@@ -516,5 +563,93 @@ mod tests {
             assert!(shown(foe), "{side}");
         }
         assert_eq!(eye.between(Vec3::ONE, Vec3::ZERO), None);
+    }
+
+    /// How restless the view is, in a minute of play: the share of the picture it slides by in a second, how
+    /// often it turns back, both sideways and up, and the same for its distance.
+    fn unrest(mut play: impl FnMut(usize, &World) -> [Input; 2], kinds: [Kind; 2]) -> ([[f32; 2]; 3], f32) {
+        let mut lost = 0.0;
+        let (mut w, mut eye) = (World::new(kinds), Eye::default());
+        let mut last: Option<[f32; 3]> = None;
+        let (mut way, mut turn) = ([0.0f32; 3], [0.0f32; 3]);
+        let (mut sum, mut turns, mut n) = ([0.0f32; 3], [0.0f32; 3], 0.0);
+        for i in 0..3600 {
+            let input = play(i, &w);
+            w.step(input);
+            if w.fighters.iter().any(|f| f.stocks == 0) {
+                break;
+            }
+            let (pos, at) = watch(&mut eye, &w, 0);
+            let look = Transform::from_translation(pos).looking_at(at, Vec3::Y).to_matrix().inverse();
+            for f in &w.fighters {
+                // Whoever flies off to be out is not chased all the way.
+                let near = f.pos.xz().length() < f.arena.radius * 1.4 && (-4.0..11.0).contains(&f.pos.y);
+                let p = look.transform_point3(f.pos + Vec3::Y);
+                let shown = (p.x / p.z).abs() < (LENS * 0.5).tan() * WIDE && (p.y / p.z).abs() < (LENS * 0.5).tan();
+                if near && !shown && !matches!(f.action, Action::Out | Action::Respawn) {
+                    lost += 1.0;
+                }
+            }
+            eye.fresh = false;
+            let wide = eye.view.1 * (LENS * 0.5).tan() * 2.0 * WIDE;
+            let right = Vec2::new(-eye.forward.y, eye.forward.x);
+            let now = [eye.view.0.xz().dot(right) / wide, eye.view.0.y / wide, eye.view.1.ln()];
+            if let Some(last) = last {
+                n += 1.0;
+                for k in 0..3 {
+                    let by = now[k] - last[k];
+                    sum[k] += (by * 60.0).powi(2);
+                    // A turn back counts once it has gone half a hundredth of the picture that way.
+                    if by * way[k] < 0.0 {
+                        turn[k] += by.abs()
+                    } else {
+                        turn[k] = 0.0
+                    }
+                    if way[k] == 0.0 {
+                        way[k] = by.signum()
+                    }
+                    if turn[k] > 0.005 {
+                        (way[k], turn[k]) = (by.signum(), 0.0);
+                        turns[k] += 1.0;
+                    }
+                }
+            }
+            last = Some(now);
+        }
+        (std::array::from_fn(|k| [(sum[k] / n).sqrt(), turns[k] / n * 60.0]), lost / n)
+    }
+
+    /// A view that sways or pumps with every step makes people sick. Before it had a middle in which nothing
+    /// moves it, it slid by a third of the picture each second and turned back seven times in a dash dance.
+    #[test]
+    fn the_view_is_calm() {
+        use dreamland_fight::bot::{Bot, Level, Policy};
+        for kinds in [[Kind::Third, Kind::Third], [Kind::Third, Kind::Robot], [Kind::Third, Kind::Flyer]] {
+            for seed in [3, 8] {
+                let mut bots = [Bot::new(Level::Hard, seed), Bot::new(Level::Hard, seed + 50)];
+                let (u, lost) = unrest(|_, w| std::array::from_fn(|i| bots[i].act(w, i)), kinds);
+                println!(
+                    "{kinds:?} {seed}: across {:.3?} up {:.3?} zoom {:.3?} lost {lost:.3}",
+                    u[0], u[1], u[2]
+                );
+                assert!(u[0][0] < 0.2 && u[1][0] < 0.12 && u[2][0] < 0.33 && u.iter().all(|u| u[1] < 0.9));
+                assert!(lost < 0.03, "{lost}");
+            }
+        }
+        for beat in [4, 8, 12, 18] {
+            let (u, lost) = unrest(
+                |i, w| {
+                    [
+                        Input::new(w.line * if i / beat % 2 == 0 { 1.0 } else { -1.0 }, Vec2::ZERO, 0),
+                        Input::default(),
+                    ]
+                },
+                [Kind::Third; 2],
+            );
+            println!("dash dance {beat}: across {:.3?} zoom {:.3?} lost {lost:.3}", u[0], u[2]);
+            // Longer than a dash can turn back is a run, and that is followed.
+            let most = if beat < 10 { 0.001 } else { 0.2 };
+            assert!(u.iter().all(|u| u[0] <= most && u[1] <= most) && lost == 0.0);
+        }
     }
 }

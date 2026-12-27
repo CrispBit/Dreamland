@@ -63,7 +63,7 @@
             ],
         ),
         DashAttack: (
-            total: 34, iasa: 28, after_hit: 23, push: (3, 2.1, 0), plant: (6, 3.2),
+            total: 34, iasa: 28, after_hit: 20, push: (3, 2.1, 0), plant: (6, 3.2),
             hits: [
                 (frames: (6, 9), a: On(spine_02), b: On(hand_r), radius: 0.42, damage: 9, angle: 76, base: 60, growth: 50, freeze: 5),
                 (frames: (10, 16), a: On(spine_02), b: On(hand_r), radius: 0.34, damage: 6, angle: 80, base: 46, growth: 46, freeze: 2),
@@ -85,12 +85,6 @@
             total: 25, iasa: 19,
             hits: [
                 (frames: (6, 8), a: On(calf_r), b: On(foot_r), radius: 0.33, damage: 8, angle: 78, base: 36, growth: 90),
-            ],
-        ),
-        SpinKick: (
-            total: 34, iasa: 31, push: (4, 0.8, 0),
-            hits: [
-                (frames: (6, 11), a: On(calf_r), b: On(foot_r), radius: 0.44, damage: 11, angle: 48, base: 42, growth: 82),
             ],
         ),
         ForwardSmash: (

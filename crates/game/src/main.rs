@@ -151,18 +151,8 @@ impl Match {
 pub const COUNT: u32 = 150;
 
 /// What the menu picked, kept for rematches.
-/// Where the camera stands while you play.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum View {
-    /// Both fighters across the screen.
-    Side,
-    /// Over your shoulder.
-    Behind,
-}
-
 #[derive(Resource, Clone, Copy)]
 pub struct Setup {
-    pub view: View,
     pub kinds: [Kind; 2],
     /// How good the computer is.
     pub level: Level,
@@ -181,7 +171,6 @@ pub struct Setup {
 impl Default for Setup {
     fn default() -> Self {
         Self {
-            view: View::Side,
             kinds: [Kind::Third, Kind::Robot],
             level: Level::Normal,
             host: Device::Desk,

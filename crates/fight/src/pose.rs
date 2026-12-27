@@ -151,7 +151,7 @@ fn relaxed(t: f32) -> Pose {
 
 fn steering(f: &Fighter, startled: bool, t: f32) -> Pose {
     let mut p = relaxed(t);
-    let s = f.input.stick();
+    let s = crate::Vec2::new(f.input.stick().dot(f.right), f.up);
     let press = if f.input.buttons != 0 { 0.02 } else { 0.0 };
     p.hands = [v(-0.12, 1.16 + s.y * 0.015, 0.36), v(0.12, 1.16 - press, 0.36)];
     p.feet = [v(-0.17, 0.08, 0.10), v(0.17, 0.08, -0.10)];
@@ -772,7 +772,7 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, t: f32) -> Goal {
                 hit.toes = [1.0; 2];
             }
             // Round on one foot, twice. The foot passes the front and the back as each hit lands.
-            DownTilt | DownSmash | SpinKick => {
+            DownTilt | DownSmash => {
                 wind.hips.y = -0.2;
                 hit.hips.y = -0.12;
                 hit.feet = [v(-0.05, 0.13, 0.0), v(0.05, 0.4, 0.62)];
@@ -821,17 +821,14 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, t: f32) -> Goal {
                     hit.feet = [v(-0.12, 0.3, -0.35), v(0.14, 0.45, -0.2)];
                 }
             }
-            ForwardTilt | SpinKick => {
+            ForwardTilt => {
                 wind.feet[1] = v(0.2, 0.7, 0.15);
                 wind.hips.y = -0.06;
-                hit.feet[1] = v(0.0, if m == SpinKick { 1.2 } else { 1.1 }, 1.0);
+                hit.feet[1] = v(0.0, 1.1, 1.0);
                 hit.lean = v(-0.3, 0.0, -0.18);
                 hit.chest = v(0.2, -0.3, 0.0);
                 hit.hands = [v(-0.35, 1.3, 0.28), v(0.45, 1.05, -0.1)];
                 hit.toes = [0.0, 0.3];
-                if m == SpinKick {
-                    spin.y = turn(first - 1.0, last + 1.0); // the foot goes all the way round while it is out
-                }
             }
             UpTilt => {
                 // Straight up with the back leg, body thrown the other way.
@@ -1103,28 +1100,6 @@ fn figure(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
             let own = if f.kind == Kind::Ball { ball::STEP } else { 1.0 };
             (travel(flat(f.vel).length() * 60.0 / own, phase, burst), 1.0)
         }
-        // Round the opponent: legs and hips go the way he goes, chest and eyes stay on them.
-        Action::Sidestep { .. } | Action::Circle { .. } => {
-            let (step, speed) = (matches!(f.action, Action::Sidestep { .. }), flat(f.vel).length() * 60.0);
-            let side = (flat(f.vel).dot(f.right()) * 20.0).clamp(-1.0, 1.0);
-            let mut p = if robot {
-                stride(kind, speed, phase)
-            } else {
-                travel(if f.kind == Kind::Ball { speed / ball::STEP } else { speed }, phase, 0.0)
-            };
-            spin = v(0.0, side * if robot { 0.7 } else { 1.05 }, 0.0);
-            if !robot {
-                p.chest.y -= side * 0.75;
-                p.head.y -= side * 0.3;
-                // The hands stay up.
-                let guard = stance(kind, t).hands;
-                p.hands = [p.hands[0].lerp(guard[0], 0.8), p.hands[1].lerp(guard[1], 0.8)];
-            }
-            if step {
-                p.hips.y -= 0.1;
-            }
-            (p, 0.7)
-        }
         Action::Walk | Action::Dash | Action::Run | Action::RunTurn { .. } => (stride(kind, flat(f.vel).length() * 60.0, phase), 1.0),
         Action::Skid if !robot => {
             // Heels in, weight back, arms thrown out to stop.
@@ -1260,6 +1235,19 @@ fn figure(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
                 p.hips.z = -0.12;
             }
             (p, 0.5)
+        }
+        // The arms open again.
+        Action::Lower => (rest, 0.28),
+        // One arm thrown out, straight into the blow.
+        Action::Parry => {
+            let mut p = rest;
+            p.hips = v(0.0, -0.16, 0.1);
+            p.chest = v(0.12, 0.65, 0.0);
+            p.hands = [v(-0.12, 1.5, if robot { 0.8 } else { 0.72 }), v(0.4, 1.0, -0.25)];
+            p.feet = [v(-0.16, 0.08, 0.34), v(0.18, 0.08, -0.3)];
+            p.head = v(-0.05, -0.4, 0.0);
+            p.fist = 0.15;
+            (p, 0.8)
         }
         Action::Dizzy => {
             let mut p = rest;
