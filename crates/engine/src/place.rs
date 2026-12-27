@@ -3,13 +3,13 @@
 
 use crate::level::live::Live;
 use crate::level::part::{Door, Hidden, Item, Sky};
-use crate::level::{Level, Light, LightKind, load, part::Air};
+use crate::level::{Level, LightKind, load, part::Air};
 use crate::mips::Work;
-use crate::toon::{LAMPS, Lamps, Soil, SoilExt, Toon, ToonExt, ToonParams};
-use crate::view::Retro;
+use crate::quality::{Casts, Turf};
+use crate::toon::{Soil, SoilExt, Toon, ToonExt, ToonParams};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::gltf::{GltfExtras, GltfLoaderSettings, GltfMaterialName, GltfMeshName};
-use bevy::light::{CascadeShadowConfigBuilder, EnvironmentMapLight, NotShadowCaster};
+use bevy::light::{EnvironmentMapLight, NotShadowCaster};
 use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
@@ -41,7 +41,7 @@ pub fn plugin(app: &mut App) {
         .init_resource::<Made>()
         .add_message::<Reloaded>()
         .add_observer(ready)
-        .add_systems(Update, ((watch, raise, show, relight, settle, seen).chain(), swing, rustle));
+        .add_systems(Update, ((watch, raise, show, settle, seen).chain(), swing, rustle));
 }
 
 /// One of the open levels. Goes on everything that belongs to it, so it is only seen there.
@@ -64,9 +64,8 @@ pub struct Feet(pub Vec<Vec3>);
 struct Entry {
     name: String,
     live: Live,
-    lamps: Lamps,
-    /// What holds it on screen, and in which look.
-    root: Option<(Entity, bool)>,
+    /// What holds it on screen.
+    root: Option<Entity>,
     scene: Handle<WorldAsset>,
     /// Everything in it is there.
     built: bool,
@@ -79,8 +78,6 @@ pub struct Places {
     here: Place,
     loaded: bool,
     drawn: bool,
-    /// The lamps have moved since the materials were made.
-    relight: bool,
 }
 
 impl Default for Places {
@@ -88,7 +85,6 @@ impl Default for Places {
         let home = Entry {
             name: String::new(),
             live: Live::default(),
-            lamps: Lamps::default(),
             root: None,
             scene: default(),
             built: true,
@@ -99,16 +95,14 @@ impl Default for Places {
             here: Place::HOME,
             loaded: false,
             drawn: false,
-            relight: false,
         }
     }
 }
 
 impl Places {
     /// The light and air of the place the game builds by itself.
-    pub fn furnish(&mut self, air: Air, lamps: Lamps) {
+    pub fn furnish(&mut self, air: Air) {
         self.all[0].live.level.air = air;
-        self.all[0].lamps = lamps;
     }
 
     /// Read a level and start loading it. Nothing shows until you [`go`](Self::go) there.
@@ -122,7 +116,6 @@ impl Places {
         }
         let entry = Entry {
             name: name.into(),
-            lamps: lamps(&level.air, &level.lights),
             live: Live::new(level),
             root: None,
             scene: default(),
@@ -157,11 +150,7 @@ impl Places {
     /// Move the level that is showing so that a point of it is in the middle of the world. Returns how
     /// far everything went.
     pub fn centre(&mut self, on: Vec3) -> Vec3 {
-        let e = &mut self.all[self.here.0];
-        let by = e.live.centre(on);
-        e.lamps = lamps(&e.live.level.air, &e.live.level.lights);
-        self.relight = true;
-        by
+        self.all[self.here.0].live.centre(on)
     }
 
     pub fn here(&self) -> Place {
@@ -193,11 +182,6 @@ impl Places {
         &self.level().air
     }
 
-    /// The lamps retro mode lights this place with.
-    pub fn lamps(&self) -> &Lamps {
-        &self.all[self.here.0].lamps
-    }
-
     /// Everything that is open has loaded.
     pub fn loaded(&self) -> bool {
         self.loaded
@@ -213,34 +197,6 @@ impl Places {
         let suns = self.level().lights.iter().filter(|l| l.kind == LightKind::Sun);
         suns.max_by(|a, b| a.power.total_cmp(&b.power)).map(|l| -l.dir)
     }
-}
-
-/// Retro mode works out light by corners, from a few lamps. These come close to the modern look.
-fn lamps(air: &Air, lights: &[Light]) -> Lamps {
-    let ambient = air.ambient * (0.3 + air.reflections / 1500.0 * 0.25);
-    let mut all: Vec<_> = lights.to_vec();
-    all.sort_by(|a, b| {
-        (a.kind == LightKind::Lamp, -a.power)
-            .partial_cmp(&(b.kind == LightKind::Lamp, -b.power))
-            .unwrap()
-    });
-    let mut out = Lamps {
-        ambient: ambient.extend(0.0),
-        fog: air.backdrop.powf(2.2).extend(air.fog),
-        ..default()
-    };
-    if let Some(sun) = all.first().filter(|l| l.kind == LightKind::Sun) {
-        // The sky opposite the sun is not black.
-        let far = (sun.dir * Vec3::new(1.0, -0.3, 1.0)).normalize_or(Vec3::Y);
-        out.add_sun(far, air.ambient * 0.2);
-    }
-    for l in all {
-        match l.kind {
-            LightKind::Sun => out.add_sun(-l.dir, l.color * (l.power / 19_000.0 * 0.72).min(1.2)),
-            LightKind::Lamp => out.add_lamp(l.pos, l.range * 0.64, l.color * ((l.power / 60_000.0).sqrt() * 0.68).min(1.2)),
-        }
-    }
-    out
 }
 
 /// Read levels again that were exported while they are open.
@@ -264,11 +220,10 @@ fn watch(
         match Level::read(&e.name) {
             Ok(level) => {
                 info!("{} has changed", e.name);
-                e.lamps = lamps(&level.air, &level.lights);
                 let offset = e.live.offset;
                 e.live = Live::new(level);
                 e.live.centre(-offset);
-                if let Some((root, _)) = e.root.take() {
+                if let Some(root) = e.root.take() {
                     commands.entity(root).despawn();
                 }
                 e.built = false;
@@ -281,15 +236,15 @@ fn watch(
 
 /// Which file is on its way in under this.
 #[derive(Component)]
-struct Arriving(Place, bool);
+struct Arriving(Place);
 
-/// Put open levels out, in the look that is on, and take closed ones away.
-fn raise(mut places: ResMut<Places>, retro: Res<Retro>, assets: Res<AssetServer>, mut made: ResMut<Made>, mut commands: Commands) {
+/// Put open levels out, and take closed ones away.
+fn raise(mut places: ResMut<Places>, assets: Res<AssetServer>, mut made: ResMut<Made>, mut commands: Commands) {
     let places = places.bypass_change_detection();
     let mut left = false;
     for (i, e) in places.all.iter_mut().enumerate().skip(1) {
-        if e.root.is_some_and(|(_, look)| !e.open || look != retro.0)
-            && let Some((root, _)) = e.root.take()
+        if !e.open
+            && let Some(root) = e.root.take()
         {
             commands.entity(root).despawn();
             e.built = false;
@@ -299,8 +254,7 @@ fn raise(mut places: ResMut<Places>, retro: Res<Retro>, assets: Res<AssetServer>
             continue;
         }
         let place = Place(i);
-        let old = retro.0 && load::plain(&e.name);
-        let path = GltfAssetLabel::Scene(0).from_asset(load::file(&e.name, old));
+        let path = GltfAssetLabel::Scene(0).from_asset(load::file(&e.name));
         // The lights are made below, with ranges and shadows.
         e.scene = assets
             .load_builder()
@@ -312,7 +266,7 @@ fn raise(mut places: ResMut<Places>, retro: Res<Retro>, assets: Res<AssetServer>
         let root = commands
             .spawn((place, Transform::from_translation(e.live.offset), Visibility::Hidden))
             .with_child((
-                Arriving(place, retro.0),
+                Arriving(place),
                 WorldAssetRoot(e.scene.clone()),
                 Transform::default(),
                 Visibility::Inherited,
@@ -322,7 +276,7 @@ fn raise(mut places: ResMut<Places>, retro: Res<Retro>, assets: Res<AssetServer>
             // They are inside the root, which has already been moved.
             let at = Transform::from_translation(l.pos - e.live.offset);
             let color = Color::linear_rgb(l.color.x, l.color.y, l.color.z);
-            match l.kind {
+            let mut e = match l.kind {
                 LightKind::Sun => commands.spawn((
                     ChildOf(root),
                     DirectionalLight {
@@ -331,14 +285,6 @@ fn raise(mut places: ResMut<Places>, retro: Res<Retro>, assets: Res<AssetServer>
                         shadow_maps_enabled: l.shadow,
                         ..default()
                     },
-                    CascadeShadowConfigBuilder {
-                        // WebGL has one, so there it covers what is near.
-                        num_cascades: if crate::WEBGL { 1 } else { 4 },
-                        first_cascade_far_bound: 8.0,
-                        maximum_distance: if crate::WEBGL { 40.0 } else { 80.0 },
-                        ..default()
-                    }
-                    .build(),
                     at.looking_to(l.dir, if l.dir.y.abs() > 0.99 { Vec3::X } else { Vec3::Y }),
                 )),
                 LightKind::Lamp => commands.spawn((
@@ -354,8 +300,14 @@ fn raise(mut places: ResMut<Places>, retro: Res<Retro>, assets: Res<AssetServer>
                     at,
                 )),
             };
+            if l.shadow {
+                e.insert(match l.kind {
+                    LightKind::Sun => Casts::sun(4, 8.0, 80.0),
+                    LightKind::Lamp => Casts::Lamp,
+                });
+            }
         }
-        e.root = Some((root, retro.0));
+        e.root = Some(root);
     }
     if left {
         // Let go of its materials, so its pictures can go too.
@@ -368,11 +320,10 @@ fn raise(mut places: ResMut<Places>, retro: Res<Retro>, assets: Res<AssetServer>
 struct Made(HashMap<(AssetId<StandardMaterial>, Place), Handle<Toon>>);
 
 /// Scenery is only a little stylised, and has no rim light.
-fn look(lamps: &Lamps) -> ToonParams {
+fn look() -> ToonParams {
     ToonParams {
         rim: Vec4::ZERO,
         style: Vec4::new(0.25, 4.0, 0.0, 0.0),
-        lamps: *lamps,
         ..default()
     }
 }
@@ -399,12 +350,12 @@ fn ready(
     mut made: ResMut<Made>,
     mut commands: Commands,
 ) {
-    let Ok(&Arriving(place, retro)) = arriving.get(on.entity) else {
+    let Ok(&Arriving(place)) = arriving.get(on.entity) else {
         return;
     };
     let e = &mut places.bypass_change_detection().all[place.0];
     e.built = true;
-    let params = look(&e.lamps);
+    let params = look();
     let mut soil: Option<Handle<Soil>> = None;
     for c in children.iter_descendants(on.entity) {
         if let Ok((x, at)) = extras.get(c) {
@@ -434,9 +385,9 @@ fn ready(
         commands.entity(c).insert((Unseen(place), NoFrustumCulling));
         if mesh.is_some_and(|n| n.0.starts_with("turf")) {
             // Too fine for the shadow map: it would only flicker.
-            commands.entity(c).insert(NotShadowCaster);
+            commands.entity(c).insert((NotShadowCaster, Turf));
         }
-        if material.is_some_and(|n| n.0 == "ground") && !retro {
+        if material.is_some_and(|n| n.0 == "ground") {
             let h = soil.get_or_insert_with(|| {
                 soils.add(Soil {
                     base: StandardMaterial {
@@ -462,17 +413,13 @@ fn ready(
             let mut base = base.clone();
             base.reflectance = 0.25;
             let leaf = material.is_some_and(|n| n.0.starts_with("leaf"));
-            if retro && material.is_some_and(|n| n.0.starts_with("ground_tile")) {
-                // The tint of the ground is stored at a third, to make room for brighter ones.
-                base.base_color = Color::linear_rgb(3.0, 3.0, 3.0);
-            }
-            if leaf && !retro {
+            if leaf {
                 // Sunlight comes through.
                 base.diffuse_transmission = 0.4;
             }
             toons.add(Toon {
                 base,
-                extension: ToonExt { params, retro, sway: leaf },
+                extension: ToonExt { params, sway: leaf },
             })
         });
         commands
@@ -562,18 +509,6 @@ fn show(
     *last = Some(air);
 }
 
-fn relight(mut places: ResMut<Places>, made: Res<Made>, mut toons: ResMut<Assets<Toon>>) {
-    let places = places.bypass_change_detection();
-    if !std::mem::take(&mut places.relight) {
-        return;
-    }
-    for (_, h) in made.0.iter().filter(|((_, p), _)| *p == places.here) {
-        if let Some(mut t) = toons.get_mut(h) {
-            t.extension.params.lamps = places.all[places.here.0].lamps;
-        }
-    }
-}
-
 /// A place counts as drawn once nothing new has been needed for a few frames. If something never
 /// comes, carry on without it.
 fn settle(busy: Res<Busy>, mut places: ResMut<Places>, mut quiet: Local<u32>, mut all: Local<u32>, mut last: Local<Option<Place>>) {
@@ -624,5 +559,3 @@ fn swing(places: Res<Places>, time: Res<Time>, mut parts: Query<(&Moves, &mut Tr
         }
     }
 }
-
-const _: () = assert!(LAMPS >= 8);

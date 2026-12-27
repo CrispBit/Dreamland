@@ -416,7 +416,7 @@ pub fn smooth(at: f32, long: f32) -> f32 {
 }
 
 /// Frames of a roll spent going head over heels.
-pub const TURN: f32 = 16.0;
+pub const TURN: f32 = 11.0;
 
 /// Over the shoulders along the floor: a crouch, once round as a ball that lies on the floor, and
 /// up out of a crouch. `way` is (forward, 0, right).
@@ -430,19 +430,21 @@ fn rolling(rest: &Pose, frame: f32, start: f32, way: Vec3) -> (Pose, Vec3) {
     p.pelvis = Vec3::ZERO;
     p.elbows = 0.5;
     if k >= 1.0 {
-        // One foot steps out, and he comes up over it.
-        let up = smooth(frame - start - TURN, 11.0);
+        // Out of it into the same low skid every time, one hand on the floor, and then up.
+        let out = frame - start - TURN;
+        let up = smooth(out - 7.0, 9.0);
         let low = 1.0 - up;
-        p.hips = v(0.0, rest.hips.y * up - 0.70 * low, rest.hips.z * up);
-        p.lean.x = rest.lean.x * up + 0.25 * low;
-        p.chest = rest.chest * up + v(0.75, 0.0, 0.0) * low;
-        p.head = rest.head * up + v(-0.45, 0.0, 0.0) * low;
-        let feet = [v(-0.12, 0.09, 0.30), v(0.12, 0.12, -0.02)];
-        let hands = [v(-0.24, 0.55, 0.55), v(0.26, 0.5, 0.45)];
+        p.hips = v(0.0, rest.hips.y * up - 0.40 * low, rest.hips.z * up + 0.02 * low);
+        p.lean = rest.lean * up + v(0.30, 0.0, 0.0) * low;
+        p.chest = rest.chest * up + v(0.55, -0.30, 0.0) * low;
+        p.head = rest.head * up + v(-0.60, 0.25, 0.0) * low;
+        // The front knee over its foot, and the other leg long behind.
+        let feet = [v(-0.17, 0.09, 0.36), v(0.20, 0.12, -0.62)];
+        let hands = [v(-0.30, 0.10, 0.62), v(0.62, 0.95, -0.42)];
         for i in 0..2 {
             p.feet[i] = feet[i].lerp(rest.feet[i], up);
             p.hands[i] = hands[i].lerp(rest.hands[i], up);
-            p.toes[i] = rest.toes[i] * up;
+            p.toes[i] = rest.toes[i] * up + if i == 1 { 0.7 * low } else { 0.0 };
         }
         if up < 1.0 {
             keep_feet(&mut p, HIP);
@@ -1209,17 +1211,31 @@ fn figure(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
             (p, 0.5)
         }
         Action::Roll { dir } | Action::Tech { dir } if robot => {
+            // Down on folded legs, once round like a top, and up again.
+            let k = ((frame - 3.0) / 13.0).clamp(0.0, 1.0);
+            let down = smooth(frame, 4.0) * (1.0 - smooth(frame - 17.0, 9.0));
             let mut p = rest;
-            p.lean = v(dir.dot(f.facing) * 0.4, 0.0, dir.dot(f.right()) * 0.4);
-            (p, 0.4)
+            p.hips.y -= 0.34 * down;
+            p.lean = v(dir.dot(f.facing) * 0.35, 0.0, dir.dot(f.right()) * 0.35) * down * (1.0 - k);
+            spin.y = smooth(k, 1.0) * TAU;
+            (p, 0.7)
         }
         Action::Roll { dir } | Action::Tech { dir } => {
             // Whoever lands into it has the crouch behind them already.
-            let start = if matches!(f.action, Action::Roll { .. }) { 5.0 } else { 3.0 };
+            let start = if matches!(f.action, Action::Roll { .. }) { 4.0 } else { 3.0 };
             let (p, turn) = rolling(&rest, frame, start, v(dir.dot(f.facing), 0.0, dir.dot(f.right())));
             spin = turn;
             // Once it turns, everything has to stay where the floor is.
-            (p, if frame < start { 0.45 } else { 1.0 })
+            (
+                p,
+                if frame < start {
+                    0.5
+                } else if frame < start + TURN {
+                    1.0
+                } else {
+                    0.75
+                },
+            )
         }
         Action::Shield | Action::ShieldStun { .. } => {
             let mut p = rest;

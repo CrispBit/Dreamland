@@ -6,6 +6,7 @@ mod boxes;
 mod camera;
 mod controls;
 mod fx;
+mod graphics;
 mod handler;
 mod hud;
 mod lessons;
@@ -31,7 +32,6 @@ mod walk;
 use bevy::prelude::*;
 use dreamland_engine::EnginePlugin;
 use dreamland_engine::place::{Place, Places};
-use dreamland_engine::view::Retro;
 use dreamland_fight::bot::{Bot, Level, Policy};
 use dreamland_fight::{Arena, Event, Input, Kind, Replay, World as Fight};
 use select::Device;
@@ -304,7 +304,6 @@ fn main() {
     }
     app.insert_resource(Time::<Fixed>::from_hz(60.0))
         .init_resource::<Setup>()
-        .insert_resource(Retro(args.iter().any(|a| a == "--retro")))
         .init_state::<Screen>()
         .add_message::<Happened>()
         .add_message::<Undone>()
@@ -320,7 +319,7 @@ fn main() {
                 binds::plugin,
                 controls::plugin,
                 pads::plugin,
-                pace::plugin,
+                (pace::plugin, graphics::plugin),
                 pause::plugin,
                 save::plugin,
                 select::plugin,

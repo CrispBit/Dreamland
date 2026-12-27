@@ -55,8 +55,6 @@ fn start(
         if !(path.extension().is_some_and(|x| x == "glb") || path.starts_with("ground")) {
             continue;
         }
-        // Retro mode's pictures are tiny, and every speck in them is meant.
-        let retro = path.components().any(|c| c.as_os_str() == "retro");
         let fits = images.get(*id).is_some_and(|i| {
             let d = &i.texture_descriptor;
             matches!(d.format, TextureFormat::Rgba8UnormSrgb | TextureFormat::Rgba8Unorm)
@@ -71,8 +69,7 @@ fn start(
         // Nobody needs to hear that it is empty for a moment.
         let Some(image) = images.get_mut_untracked(*id) else { continue };
         let Some(data) = image.data.take() else { continue };
-        // That console blurred floors at a slant.
-        image.sampler = sampler(if retro { 1 } else { 8 });
+        image.sampler = sampler(8);
         let size = image.texture_descriptor.size;
         let (w, h, layers) = (
             size.width as usize,
@@ -85,7 +82,7 @@ fn start(
             maps.map(|h| h.id()).collect()
         });
         let kind = match () {
-            _ if !packed || retro || w % 4 + h % 4 > 0 => Kind::Plain,
+            _ if !packed || w % 4 + h % 4 > 0 => Kind::Plain,
             _ if normals.contains(id) => Kind::Normal,
             _ => Kind::Color,
         };

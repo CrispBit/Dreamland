@@ -12,7 +12,6 @@ use dreamland_engine::level::live::News;
 use dreamland_engine::level::load;
 use dreamland_engine::level::walk::Walker;
 use dreamland_engine::place::{Feet, Place, Places};
-use dreamland_engine::view::Retro;
 use dreamland_fight::bot::{Bot, Level as Skill, Policy};
 use dreamland_fight::pose::Manner;
 use dreamland_fight::{Action, Arena, Event, Fighter, Input, Kind, Move, button as b};
@@ -214,9 +213,9 @@ fn by_itself() -> bool {
 }
 
 /// Everyone who comes later.
-fn others(assets: &AssetServer, retro: bool) -> Vec<Handle<bevy::world_serialization::WorldAsset>> {
+fn others(assets: &AssetServer) -> Vec<Handle<bevy::world_serialization::WorldAsset>> {
     ["second", "robot", "flyer"]
-        .map(|n| assets.load(GltfAssetLabel::Scene(0).from_asset(dreamland_engine::retro::model(n, retro))))
+        .map(|n| assets.load(GltfAssetLabel::Scene(0).from_asset(format!("models/{n}.glb"))))
         .into()
 }
 
@@ -227,7 +226,6 @@ fn begin(
     auto: Option<Res<crate::shoot::Plan>>,
     mut places: ResMut<Places>,
     assets: Res<AssetServer>,
-    retro: Res<Retro>,
     mut next: ResMut<NextState<Screen>>,
     saves: Res<Saves>,
     art: Res<hud::Art>,
@@ -268,7 +266,7 @@ fn begin(
     let walker = Walker::new(places.level().spot(spot), look);
     let mut story = Story::new(auto.is_some() || by_itself(), walker, outside);
     if !WEB || save.is_some() {
-        story.cast = others(&assets, retro.0);
+        story.cast = others(&assets);
     }
     if let Some(save) = save {
         story.before = save.played;
@@ -498,7 +496,7 @@ fn direct(
     mut places: ResMut<Places>,
     mut feet: ResMut<Feet>,
     mut m: Option<ResMut<Match>>,
-    (assets, retro): (Res<AssetServer>, Res<Retro>),
+    assets: Res<AssetServer>,
     mut commands: Commands,
     mut next: ResMut<NextState<Screen>>,
     mut happened: MessageReader<Happened>,
@@ -522,7 +520,7 @@ fn direct(
     // stops everything for a moment.
     if WEB && s.outside.is_none() && matches!(s.beat, Beat::Wake | Beat::Lab | Beat::Recording | Beat::LabOpen) {
         if s.clock == 1 && s.wait == 1 {
-            load::warm(&dreamland_engine::retro::model("second", retro.0), &assets);
+            load::warm("models/second.glb", &assets);
         }
         let dark = s.fade >= 1.0 && s.fade_to == 1.0;
         // Now and then, also to try again.
@@ -531,7 +529,7 @@ fn direct(
         if dark {
             if ready {
                 s.outside = places.open("outside").inspect_err(|e| error!("{e}")).ok();
-                s.cast = others(&assets, retro.0);
+                s.cast = others(&assets);
             }
             return;
         }

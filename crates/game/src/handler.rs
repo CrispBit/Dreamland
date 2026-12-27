@@ -6,8 +6,6 @@ use crate::arena::Slab;
 use crate::rig::{Actor, Body, Look, Rig};
 use crate::{Match, Tick};
 use bevy::prelude::*;
-use dreamland_engine::retro::model;
-use dreamland_engine::view::Retro;
 use dreamland_fight::fighter::flat;
 use dreamland_fight::pose::Manner;
 use dreamland_fight::world::up;
@@ -110,20 +108,17 @@ fn furnish(
     m: Option<Res<Match>>,
     mut h: ResMut<Handlers>,
     assets: Res<AssetServer>,
-    retro: Res<Retro>,
     between: Res<crate::pace::Between>,
-    mut look: Local<bool>,
     mut rocks: Query<(Entity, &Rock, &mut Transform)>,
     remotes: Query<(Entity, &Remote)>,
 ) {
     if m.is_none() && h.0.iter().any(Option::is_some) {
         *h = default();
     }
-    let turned = std::mem::replace(&mut *look, retro.0) != retro.0;
     let (mut rock, mut remote) = ([false; 2], [false; 2]);
     for (e, r, mut t) in &mut rocks {
         match &h.0[r.0] {
-            Some(s) if !turned => {
+            Some(s) => {
                 rock[r.0] = true;
                 t.translation = s.f.prev.lerp(s.f.pos, between.0);
             }
@@ -132,11 +127,11 @@ fn furnish(
     }
     for (e, r) in &remotes {
         match &h.0[r.0] {
-            Some(_) if !turned => remote[r.0] = true,
+            Some(_) => remote[r.0] = true,
             _ => commands.entity(e).despawn(),
         }
     }
-    let scene = |file| WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(model(file, retro.0))));
+    let scene = |file| WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(format!("models/{file}.glb"))));
     for i in 0..2 {
         let Some(s) = &h.0[i] else { continue };
         if !rock[i] {

@@ -810,6 +810,11 @@ impl Policy for Bot {
                 }
             }
         }
+        // Nobody turns by himself, so face them before doing anything, or in the same moment.
+        let free = buttons & (b::SHIELD | b::DOWN | b::JUMP) == 0;
+        if f.grounded && stick == Vec2::ZERO && f.facing.dot(dir) < 0.0 && free {
+            stick = dir * if buttons == 0 { 0.2 } else { 0.4 };
+        }
         self.last = buttons;
         Input::new(stick, Vec2::ZERO, buttons)
     }

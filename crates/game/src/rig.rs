@@ -5,9 +5,7 @@ use crate::{Match, Screen, Setup};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::prelude::*;
 use bevy::world_serialization::WorldInstanceReady;
-use dreamland_engine::place::Places;
 use dreamland_engine::toon::{Toon, ToonExt, ToonParams};
-use dreamland_engine::view::Retro;
 use dreamland_fight::body::{Body as Flesh, yaw_of};
 use dreamland_fight::fighter::flat;
 use dreamland_fight::pose::Manner;
@@ -144,7 +142,7 @@ pub fn fill(
 #[derive(Component)]
 pub struct Body {
     pub who: usize,
-    file: (&'static str, bool),
+    file: &'static str,
     kind: Kind,
 }
 
@@ -180,18 +178,18 @@ pub struct Rig {
 }
 
 /// Keep one model per actor.
-fn spawn(mut commands: Commands, cast: Res<Cast>, bodies: Query<(Entity, &Body)>, assets: Res<AssetServer>, retro: Res<Retro>) {
+fn spawn(mut commands: Commands, cast: Res<Cast>, bodies: Query<(Entity, &Body)>, assets: Res<AssetServer>) {
     let mut have = vec![false; cast.actors.len()];
     for (e, b) in &bodies {
-        if cast.actors.get(b.who).is_some_and(|a| (a.look.file(), retro.0) == b.file) && !have[b.who] {
+        if cast.actors.get(b.who).is_some_and(|a| a.look.file() == b.file) && !have[b.who] {
             have[b.who] = true;
         } else {
             commands.entity(e).despawn();
         }
     }
     for (who, a) in cast.actors.iter().enumerate().filter(|(i, _)| !have[*i]) {
-        let file = (a.look.file(), retro.0);
-        let scene = assets.load(GltfAssetLabel::Scene(0).from_asset(dreamland_engine::retro::model(file.0, file.1)));
+        let file = a.look.file();
+        let scene = assets.load(GltfAssetLabel::Scene(0).from_asset(format!("models/{file}.glb")));
         commands.spawn((
             Body { who, file, kind: a.f.kind },
             WorldAssetRoot(scene),
@@ -255,10 +253,7 @@ fn ready(
         }
         let h = toons.add(Toon {
             base,
-            extension: ToonExt {
-                retro: body.file.1,
-                ..default()
-            },
+            extension: ToonExt::default(),
         });
         materials.push(h.clone());
         commands
@@ -478,7 +473,7 @@ pub fn bend(
 }
 
 /// Flash on hit, glow with charge, go dark in a blackout.
-fn tint(cast: Res<Cast>, rigs: Query<(&Body, &Rig)>, mut toons: ResMut<Assets<Toon>>, places: Res<Places>) {
+fn tint(cast: Res<Cast>, rigs: Query<(&Body, &Rig)>, mut toons: ResMut<Assets<Toon>>) {
     for (b, r) in &rigs {
         let Some(f) = cast.actors.get(b.who).map(|a| &a.f) else { continue };
         let pulse = 0.5 + 0.5 * (cast.time as f32 * 0.9).sin();
@@ -494,14 +489,8 @@ fn tint(cast: Res<Cast>, rigs: Query<(&Body, &Rig)>, mut toons: ResMut<Assets<To
             _ => Vec4::ZERO,
         };
         for h in &r.materials {
-            let want = ToonParams {
-                flash,
-                lamps: *places.lamps(),
-                ..default()
-            };
-            let changed = toons
-                .get(h)
-                .is_some_and(|t| (t.extension.params.flash, t.extension.params.lamps) != (want.flash, want.lamps));
+            let want = ToonParams { flash, ..default() };
+            let changed = toons.get(h).is_some_and(|t| t.extension.params.flash != want.flash);
             if let Some(mut t) = changed.then(|| toons.get_mut(h)).flatten() {
                 t.extension.params = want;
             }

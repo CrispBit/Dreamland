@@ -55,13 +55,3 @@ if [[ " ${want[*]} " == *" third "* || " ${want[*]} " == *" second "* ]]; then
   for p in "${pids[@]}"; do wait "$p"; done
 fi
 printf '%s\n' "${want[@]}" | xargs -P 3 -I{} bash -c 'build {}'
-
-# The low-polygon copies for retro mode come from the finished models.
-retro=()
-for m in "${want[@]}"; do
-  case $m in
-    room|machine|props|tiles|outside|ground) ;;       # the level exporter does these
-    *) retro+=("$m") ;;
-  esac
-done
-[ ${#retro[@]} -eq 0 ] || printf '%s\n' "${retro[@]}" | xargs -P 3 -I{} bash -c 'run retro_{} art/retro.py -- {}'

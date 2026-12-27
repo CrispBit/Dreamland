@@ -1,4 +1,5 @@
 use crate::arena::enter;
+use crate::graphics::Graphics;
 use crate::hud::{self, Art, text};
 use crate::online::Online;
 use crate::pace::Frames;
@@ -10,7 +11,6 @@ use crate::training::Training;
 use crate::{Match, Screen, Setup};
 use bevy::prelude::*;
 use dreamland_engine::place::Places;
-use dreamland_engine::view::Retro;
 
 pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(Screen::Menu), build)
@@ -20,6 +20,7 @@ pub fn plugin(app: &mut App) {
                 navigate.run_if(
                     in_state(Screen::Menu)
                         .and_then(not(resource_exists::<Pads>))
+                        .and_then(not(resource_exists::<Graphics>))
                         .and_then(not(resource_exists::<Slots>))
                         .and_then(not(resource_exists::<Select>))
                         .and_then(not(resource_exists::<Online>)),
@@ -46,21 +47,12 @@ struct Value(usize);
 #[derive(Component)]
 struct Bar(usize);
 #[cfg(not(target_arch = "wasm32"))]
-const WORDS: [&str; 10] = [
-    "Story",
-    "Training",
-    "Fight",
-    "Watch",
-    "Online",
-    "Look",
-    "Music",
-    "Frame limit",
-    "Controls",
-    "Quit",
+const WORDS: [&str; 9] = [
+    "Story", "Training", "Fight", "Watch", "Online", "Music", "Graphics", "Controls", "Quit",
 ];
 /// Nothing to quit on the web page: it has a tab for that. And it goes with the screen.
 #[cfg(target_arch = "wasm32")]
-const WORDS: [&str; 8] = ["Story", "Training", "Fight", "Watch", "Online", "Look", "Music", "Controls"];
+const WORDS: [&str; 8] = ["Story", "Training", "Fight", "Watch", "Online", "Music", "Graphics", "Controls"];
 const LINES: usize = WORDS.len();
 
 fn build(mut commands: Commands, art: Res<Art>) {
@@ -160,9 +152,8 @@ pub fn pressed(keys: &ButtonInput<KeyCode>, pads: &Query<&Gamepad>) -> (i32, i32
 
 const LOUD: [(f32, &str); 3] = [(1.0, "Full"), (0.5, "Quiet"), (0.0, "Off")];
 /// The settings that can also be changed in the middle of something: one on, or one back.
-pub fn turn(what: &str, step: i32, setup: &mut Setup, retro: &mut Retro) {
+pub fn turn(what: &str, step: i32, setup: &mut Setup) {
     match what {
-        "Look" => retro.0 = !retro.0,
         "Music" => {
             let i = LOUD.iter().position(|(l, _)| *l == setup.music).unwrap_or(0) as i32;
             setup.music = LOUD[(i - step).rem_euclid(3) as usize].0;
@@ -176,10 +167,8 @@ pub fn turn(what: &str, step: i32, setup: &mut Setup, retro: &mut Retro) {
 }
 
 /// How one of them is set.
-pub fn setting(what: &str, setup: &Setup, retro: &Retro) -> Option<&'static str> {
+pub fn setting(what: &str, setup: &Setup) -> Option<&'static str> {
     Some(match what {
-        "Look" if retro.0 => "Retro",
-        "Look" => "Modern",
         "Frame limit" => setup.frames.name(),
         "Music" => LOUD.iter().find(|(l, _)| *l == setup.music).map_or("", |l| l.1),
         _ => return None,
@@ -191,7 +180,7 @@ fn navigate(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
     mut cursor: ResMut<Cursor>,
-    (mut setup, mut retro, mut places, binds): (ResMut<Setup>, ResMut<Retro>, ResMut<Places>, Res<crate::binds::Binds>),
+    (mut setup, mut places, binds): (ResMut<Setup>, ResMut<Places>, Res<crate::binds::Binds>),
     mut commands: Commands,
     mut next: ResMut<NextState<Screen>>,
     mut lines: Query<(&Line, &mut Text, &mut TextColor), Without<Value>>,
@@ -217,7 +206,7 @@ fn navigate(
     let step = if x != 0 { x } else { go as i32 };
     if y != 0 {
         sounds.write(Play::new("menu_move"));
-    } else if go || (x != 0 && matches!(WORDS[cursor.0], "Look" | "Music" | "Frame limit")) {
+    } else if go || (x != 0 && WORDS[cursor.0] == "Music") {
         sounds.write(Play::new(if go { "menu_ok" } else { "menu_move" }));
     }
     match WORDS[cursor.0] {
@@ -241,7 +230,8 @@ fn navigate(
             commands.insert_resource(Select::default());
         }
         "Online" if go => commands.insert_resource(Online::default()),
-        word @ ("Look" | "Music" | "Frame limit") if step != 0 => turn(word, step, &mut setup, &mut retro),
+        word @ "Music" if step != 0 => turn(word, step, &mut setup),
+        "Graphics" if go => commands.insert_resource(Graphics::default()),
         "Controls" if go => commands.insert_resource(Pads::default()),
         "Quit" if go => {
             exit.write(AppExit::Success);
@@ -262,7 +252,7 @@ fn navigate(
     for (v, mut t) in &mut values {
         let s = match WORDS[v.0] {
             "Story" => format!("{READY}% ready"),
-            word => setting(word, &setup, &retro).unwrap_or("").into(),
+            word => setting(word, &setup).unwrap_or("").into(),
         };
         let s = if s.is_empty() || v.0 != cursor.0 || WORDS[v.0] == "Story" {
             s

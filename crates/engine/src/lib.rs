@@ -1,17 +1,17 @@
 //! The engine under Dreamland, on top of Bevy: levels made in Blender, the look (slightly toon light,
-//! retro mode, skies, painted ground), and drawing effects in one go. It knows nothing of the fight
+//! skies, painted ground), and drawing effects in one go. It knows nothing of the fight
 //! or the story, so another game could stand on it.
 //!
 //! - [`level`]: what levels are made of, reading them, walking in them, and finding mistakes in them.
 //! - [`place`]: puts levels on screen and swaps between them.
-//! - [`toon`], [`retro`], [`sky`], [`mips`], [`view`]: how it all looks.
+//! - [`toon`], [`sky`], [`mips`], [`view`]: how it all looks, and [`quality`] how much of it there is.
 //! - [`fx`]: many small pictures in two meshes.
 
 pub mod fx;
 pub mod level;
 pub mod mips;
 pub mod place;
-pub mod retro;
+pub mod quality;
 pub mod sky;
 pub mod toon;
 pub mod view;
@@ -23,12 +23,12 @@ pub struct EnginePlugin;
 
 impl Plugin for EnginePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<view::Retro>().add_plugins((
+        app.add_plugins((
             bevy_skein::SkeinPlugin { handle_brp: false },
             level::part::plugin,
             toon::plugin,
             mips::plugin,
-            retro::plugin,
+            quality::plugin,
             sky::plugin,
             place::plugin,
             fx::batch::plugin,

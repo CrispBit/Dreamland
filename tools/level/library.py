@@ -122,7 +122,7 @@ piece("crate", "Things", of(m["crate"], "crate_mesh"), solid("crate", (-.6, -.6,
 PLANTS = "Plants"
 for n in ("grass", "fern", "broad", "fallen", "vine", "creeper"):
     piece(n, PLANTS, of(m[n], n + "_mesh"), about={"vine": "Hangs from its origin. The wall is behind it", "creeper": "Hangs from its origin. The wall is behind it"}.get(n, ""))
-piece("turf_patch", PLANTS, of(m["turf_patch"], "turf_patch_mesh"), about="3 m of short grass. Not drawn in retro mode")
+piece("turf_patch", PLANTS, of(m["turf_patch"], "turf_patch_mesh"), about="3 m of short grass. Left out when Grass is off")
 for n, r in (("tree", .2), ("tall", .24)):
     piece(n if n == "tree" else "tree_tall", PLANTS, of(m[n], n + "_mesh"), solid(n, (-r, -r, -.6), (r, r, 3), wall_jump=False, blocks_camera=False, ledge=False))
 
@@ -232,8 +232,8 @@ for n, o in tiles.items():
     mat.asset_data.catalog_id = catalog("Surfaces")
     mat.asset_data.description = "Repeats every 2 m"
 if part == "library_nature":
-    # The painted ground, and what retro mode has instead, for terrain.
-    for n in ("ground", "ground_tile"):
+    # The painted ground, for terrain.
+    for n in ("ground",):
         if n not in bpy.data.materials:
             with bpy.data.libraries.load(os.path.join(PIECES, "outside.blend")) as (src, to):
                 to.materials = [n]
@@ -247,7 +247,7 @@ for o in [*kit.values(), *tiles.values()]:
     bpy.data.objects.remove(o)
 for ids in (bpy.data.meshes, bpy.data.materials):
     for i in ids:
-        i.use_fake_user = i.asset_data is not None or i.name == "ground_tile"
+        i.use_fake_user = i.asset_data is not None
 bpy.ops.outliner.orphans_purge(do_local_ids=True, do_recursive=True)
 for me in bpy.data.meshes:
     me.use_fake_user = True          # the levels ask for some of them by name

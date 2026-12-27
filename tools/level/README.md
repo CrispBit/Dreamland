@@ -60,8 +60,6 @@ The story listens for some too.
 - `start`, and the spots Exits and Resets lead to, must be free to stand on.
 - On a battle stage, a mesh inside a Platform's circle and up to 2.5 m under it fades with it when it hides a fighter.
   Stages also show up in the menu, under Stage.
-- The retro look is made by itself. To give a mesh a simpler shape there, add a custom property `plain` to the
-  mesh data and point it at the other mesh. With 0 it is left out.
 
 ## Commands
 

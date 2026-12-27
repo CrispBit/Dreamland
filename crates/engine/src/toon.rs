@@ -6,7 +6,6 @@ use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, Mater
 use bevy::prelude::*;
 use bevy::render::render_resource::*;
 use bevy::shader::ShaderRef;
-use std::sync::OnceLock;
 
 pub type Toon = ExtendedMaterial<StandardMaterial, ToonExt>;
 
@@ -18,37 +17,6 @@ pub struct ToonParams {
     pub style: Vec4,
     /// Feet that push leaves aside, and how hard. Only for materials that sway.
     pub push: [Vec4; 6],
-    pub lamps: Lamps,
-}
-
-/// How many lamps retro mode has. More than that console could do.
-pub const LAMPS: usize = 12;
-
-/// The light of a place, for retro mode: colours as they are on screen.
-#[derive(ShaderType, Reflect, Debug, Clone, Copy, PartialEq, Default)]
-pub struct Lamps {
-    /// The light from everywhere, and how many lamps there are.
-    pub ambient: Vec4,
-    /// What the distance fades to, and how far away. 0 for no fog.
-    pub fog: Vec4,
-    /// Two for each: where it is and how far it reaches, or the way to it and 0 for a sun. Then its colour.
-    pub all: [Vec4; LAMPS * 2],
-}
-
-impl Lamps {
-    fn add(&mut self, at: Vec4, color: Vec3) {
-        let n = self.ambient.w as usize;
-        if n < LAMPS {
-            (self.all[n * 2], self.all[n * 2 + 1]) = (at, color.extend(0.0));
-            self.ambient.w += 1.0;
-        }
-    }
-    pub fn add_sun(&mut self, toward: Vec3, color: Vec3) {
-        self.add(toward.normalize().extend(0.0), color);
-    }
-    pub fn add_lamp(&mut self, at: Vec3, reach: f32, color: Vec3) {
-        self.add(at.extend(reach.max(0.01)), color);
-    }
 }
 
 impl Default for ToonParams {
@@ -58,33 +26,25 @@ impl Default for ToonParams {
             flash: Vec4::ZERO,
             style: Vec4::new(0.55, 3.0, 0.0, 0.0),
             push: [Vec4::ZERO; 6],
-            lamps: Lamps::default(),
         }
     }
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
-#[bind_group_data(Era)]
+#[bind_group_data(Sways)]
 pub struct ToonExt {
     #[uniform(100, visibility(vertex, fragment))]
     pub params: ToonParams,
-    pub retro: bool,
     /// Moves with the wind.
     pub sway: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Era {
-    retro: bool,
-    sway: bool,
-}
+pub struct Sways(bool);
 
-impl From<&ToonExt> for Era {
+impl From<&ToonExt> for Sways {
     fn from(e: &ToonExt) -> Self {
-        Self {
-            retro: e.retro,
-            sway: e.sway,
-        }
+        Self(e.sway)
     }
 }
 
@@ -93,7 +53,7 @@ impl MaterialExtension for ToonExt {
         "shaders/toon.wesl".into()
     }
     fn vertex_shader() -> ShaderRef {
-        "shaders/retro_vertex.wesl".into()
+        "shaders/sway.wesl".into()
     }
     fn specialize(
         _: &MaterialExtensionPipeline,
@@ -101,25 +61,12 @@ impl MaterialExtension for ToonExt {
         _: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        if key.bind_group_data.sway {
+        if key.bind_group_data.0 {
             d.vertex.shader_defs.push("SWAY".into());
-        }
-        if key.bind_group_data.retro {
-            d.vertex.shader_defs.push("RETRO".into());
-            // Shadows are drawn the usual way.
-            if let Some(f) = &mut d.fragment
-                && !f.shader_defs.contains(&"PREPASS_PIPELINE".into())
-                && let Some(shader) = RETRO.get()
-            {
-                f.shader = shader.clone();
-            }
         }
         Ok(())
     }
 }
-
-/// Pipelines are made where there is no asset server to ask.
-static RETRO: OnceLock<Handle<Shader>> = OnceLock::new();
 
 /// The ground outdoors: the same light, over four pictures blended by what is painted on the mesh.
 /// See `assets/shaders/ground.wesl`.
@@ -173,6 +120,5 @@ impl MaterialExtension for SoilExt {
 }
 
 pub fn plugin(app: &mut App) {
-    let _ = RETRO.set(app.world().resource::<AssetServer>().load("shaders/retro_fragment.wesl"));
     app.add_plugins((MaterialPlugin::<Toon>::default(), MaterialPlugin::<Soil>::default()));
 }

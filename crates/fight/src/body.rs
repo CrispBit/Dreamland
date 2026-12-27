@@ -100,7 +100,12 @@ impl Body {
         self.yaw.0 = self.yaw.1;
         self.stretch.0 = self.stretch.1;
         // Turn the short way round, fast but not in a single frame.
-        let off = (yaw_of(f.facing) - self.yaw.1 + PI).rem_euclid(TAU) - PI;
+        let mut off = (yaw_of(f.facing) - self.yaw.1 + PI).rem_euclid(TAU) - PI;
+        if off.abs() > 2.6 {
+            // Right round, and always past whoever is watching.
+            let viewer = (yaw_of(-crate::world::up(f.right)) - self.yaw.1 + PI).rem_euclid(TAU) - PI;
+            off = if viewer < 0.0 { -off.abs() } else { off.abs() };
+        }
         self.yaw.1 += off
             * if matches!(f.action, Action::Attack { .. } | Action::Hurt { .. }) {
                 0.85

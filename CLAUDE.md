@@ -18,12 +18,11 @@
 - `art/ground.py` paints the ground layers (`assets/ground/`), `art/kit.py` the wall and rock pieces for levels, `nature.Timber` cuts boards from one sheet of wood. `art/lab.py` has the wall bays.
 - A plant's tint alpha says how loose a point is, and the vertex shader bends it by that in the wind and around feet.
 - `skirt_*` and `hair_*` bones are cloth and hair. `characters.py` adds them, `soft.rs` swings them. They are only for show.
-- Retro mode has its own plain plants. A mesh's simpler shape for it hangs on the mesh as `plain`, and the level exporter uses that. 0 leaves the mesh out.
 - Metres. Characters stand at the origin facing Blender +Y, which is Bevy's forward (-Z).
 
 ## Levels
 
-- Levels are Blender files in `levels/`, made with `./level` (`new`, `edit`, `build`, `check`, `play`). The guide is `tools/level/README.md`. `assets/levels/*.glb` and `retro/` are exports: never edit them.
+- Levels are Blender files in `levels/`, made with `./level` (`new`, `edit`, `build`, `check`, `play`). The guide is `tools/level/README.md`. `assets/levels/*.glb` are exports: never edit them.
 - What a level is made of are Rust components, put on objects with Skein: `crates/engine/src/level/part.rs`, and the game's own in `crates/game/src/part.rs`. After changing them run `./dev cargo run -- --registry tools/level`, so Blender knows them.
 - `--level NAME` plays any level by itself, or fights on it if it has a `Stage`. It is read again when it is exported. `--check-levels` finds mistakes, and the tests check every level too. `--shoot DIR level NAME 60,240` takes pictures of one.
 - When a part gets a new field, levels made before get its default when they are opened or exported (`parts.complete` in the add-on), so choose one that suits them.
@@ -37,7 +36,7 @@ Realistic proportions and a serious tone, with slight toon shading like modern s
 
 ## Code
 
-- `crates/engine` is what any game could use, on Bevy: levels (`level/`), showing them (`place.rs`), the look (`toon`, `retro`, `sky`, `mips`) and effects in one mesh (`fx/`). It must not know the fight or the story.
+- `crates/engine` is what any game could use, on Bevy: levels (`level/`), showing them (`place.rs`), the look (`toon`, `sky`, `mips`, and `quality` for how much of it) and effects in one mesh (`fx/`). It must not know the fight or the story.
 - `crates/fight` is the whole fight: 60 Hz, deterministic, no Bevy. What it is fought on is data too (`stage.rs`): a radius, platforms, and how far away you are out. Character numbers are in `data.rs`. Frame data, skeletons, hitboxes and hurtboxes are in `crates/fight/data/*.ron`, one file for each fighter, built into the program. Raise `replay::RULES` when a change would make old replays play out differently.
 - As in Melee, hitboxes and hurtboxes are spherocylinders that ride on bones. Hitboxes are swept from the last frame and never stretch. Hurtboxes stretch with their bone. So the pose is part of the fight: `pose.rs` says where hands and feet go, `skeleton.rs` bends the bones, `body.rs` keeps them from frame to frame, all in the fight crate. Changing a pose changes what hits. If a model's skeleton changes, change `bones` in its `.ron`.
 - A fighter meets the stage with a diamond (`ecb.rs`), as in Melee: its bottom follows the feet. Unlike Melee's it has no memory: it depends only on the action and its frame, so a ledgedash works the same however the ledge was grabbed. Keep it that way; tests compare whole ledgedashes after different grabs. The main floor is grabbed by itself, platforms only by pushing toward them.
@@ -85,7 +84,7 @@ Realistic proportions and a serious tone, with slight toon shading like modern s
 - Textures get their mips and are packed for the GPU (BC5, BC7) in the background when a level loads (`mips.rs`), and a new place is drawn once whole before it is shown (`Unseen` in `place.rs`), so nothing pops in.
 - The binary needs `./dev` too, or it finds no GPU. Blender must run without it.
 - The game's `fx/` is every effect, in the engine's two batched meshes, drawn from one sheet made in code. The engine's `sky.rs` is the sky and the light it throws, and picks the colour grade for the place (`view::grade`). `art/stage.py` makes the stage and the rocks that float around it.
-- Retro mode (`retro.rs`, `retro_*.wesl`, `video.wesl`) draws the game as a GameCube might have: `--retro`, or Look in the menu. It works with `--shoot` too. Its models in `assets/models/retro/` are made from the finished ones by `art/retro.py`, so rebuild them after changing a model. Its lamps are worked out from the level's lights (`lamps` in `place.rs`), except for the floating stage, where they are placed by eye (`arena.rs`).
+- The Graphics page (`graphics.rs`, from the main menu and from pause) changes the engine's `Quality`: how many points the world is drawn with, shadows, smooth edges, glow and the short grass. None of it may touch words or menus. With fewer points the world goes into a picture of its own (`Canvas` in `quality.rs`), which counts in the units of the screen, so `world_to_viewport` still says where something is on it, and the interface is drawn over that by a second camera at full sharpness. So never ask for the `Camera2d` or the only camera: ask for `With<Camera3d>`. A light with shadows gets `Casts`, not shadows set by hand. The page also has the screen shake (`Eye::steady`) and the frame limit. `--low` starts with the least of everything.
 - `assets/sounds/` is output of `art/sound/make.py`: `./dev nix develop .#sound -c python art/sound/make.py [names]`.
 - `music.rs` picks the music and the air of each place. The fight theme, lab and jungle loops are output of `art/sound/music.py`. A level names its own music in its Air. The menu song is Luis Kim's: don't touch the file, and keep the credit. Its lossless original is `art/sound/main-menu.flac`.
 - Every `--shoot` run writes `sounds.txt`. `art/sound/mixdown.py DIR OUT.wav` turns it into what you would have heard and reports loudness and distortion. Use it to give videos sound.

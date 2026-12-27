@@ -34,17 +34,11 @@ STEEL = material("steel", "#a3a8ad", 0.3, 0.95)
 BRASS = material("brass", "#b98a3a", 0.3, 0.9)
 LAMP = material("lamp_warm", "#ffc98a", 0.3, emit=9)
 GLASS = material("window_glass", "#0d1114", 0.10)
-LEAF1 = material("leaf_dark", "#2f5a2c", 0.6)
-LEAF2 = material("leaf_light", "#5c8436", 0.6)
-PLAIN = material("bark", "#5a4a38", 0.95)
-# In the game the ground is painted by ground.wesl. The picture is for retro mode.
+# In the game the ground is painted by ground.wesl. The picture is for previews.
 GROUND = material("ground", "#4c4a30", 0.95)
 TILED, BARK, LEAF = nature.ground_material(), nature.bark_material(), nature.leaf_material()
 for m in (WOOD, SIDE, TRIM, GLASS):
     m["wear"] = 0.0
-for m in (LEAF1, LEAF2):
-    m.use_backface_culling = False
-
 LOW = -6.0          # the lab's ground, the yard is at 0
 X = 6.5             # half width of the lower path
 LAB_Y, CLIFF_Y = -56.0, -20.0
@@ -484,64 +478,9 @@ key.location = (-3.6, -42.0, LOW + 5.4 + .55)
 done.append(key)
 
 # --- plants -------------------------------------------------------------------
-def leaf_mesh(bm, base, heading, tilt, length, width, droop, mat):
-    n = 7
-    d = Vector((math.cos(heading), math.sin(heading), 0))
-    side = Vector((-d.y, d.x, 0))
-    prev = None
-    for i in range(n + 1):
-        t = i / n
-        c = base + d * length * t * math.cos(tilt) + Vector((0, 0, length * (t * math.sin(tilt) - droop * t * t)))
-        w = width * math.sin(math.pi * min(t + .06, 1)) ** .8
-        row = [bm.verts.new(c - side * w + Vector((0, 0, w * .35))), bm.verts.new(c), bm.verts.new(c + side * w + Vector((0, 0, w * .35)))]
-        if prev:
-            for j in range(2):
-                bm.faces.new((prev[j], prev[j + 1], row[j + 1], row[j])).material_index = mat
-        prev = row
-
-
-def plant(name, leaves, length, width, tilt, droop, stem=0.0, trunk=None):
-    bm = bmesh.new()
-    for i in range(leaves):
-        a = i * 2.39996 + rnd.random() * .5
-        f = .65 + .5 * rnd.random()
-        z = stem * (.75 + .25 * rnd.random())
-        leaf_mesh(bm, Vector((0, 0, z)), a, tilt * (.6 + .7 * rnd.random()), length * f, width * f, droop, i % 2)
-    me = bpy.data.meshes.new(name)
-    bm.to_mesh(me)
-    bm.free()
-    ob = bpy.data.objects.new(name, me)
-    bpy.context.collection.objects.link(ob)
-    me.materials.append(LEAF1)
-    me.materials.append(LEAF2)
-    for p in me.polygons:
-        p.use_smooth = True
-    if trunk:
-        t = cable("trunk", [(0, 0, -.6), (trunk * .6, 0, stem * .35), (-trunk * .4, trunk * .5, stem * .7), (0, 0, stem)], trunk, PLAIN)
-        ob = join([ob, t], name)
-    return ob
-
-
-# These few big leaves are for retro mode. nature.py has the ones for the modern look.
-plain = {
-    "fern": plant("fern", 14, .95, .10, .9, .55),
-    "broad": plant("broad", 9, 1.6, .26, 1.1, .6),
-    "tree": plant("tree", 46, 3.0, .42, .55, .5, 6.5, .20),
-    "tall": plant("tall", 40, 3.6, .40, .7, .65, 10.0, .26),
-}
-bm = bmesh.new()
-for i in range(34):
-    p = Vector((rnd.gauss(0, .22), rnd.gauss(0, .22), 0))
-    leaf_mesh(bm, p, rnd.random() * 6.28, 1.2 + rnd.random() * .3, .22 + rnd.random() * .32, .012, .25, i % 2)
-me = bpy.data.meshes.new("grass")
-bm.to_mesh(me)
-bm.free()
-plain["grass"] = bpy.data.objects.new("grass", me)
-bpy.context.collection.objects.link(plain["grass"])
-me.materials.append(LEAF1)
-me.materials.append(LEAF2)
-for k, ob in plain.items():
-    ob.name = ob.data.name = "plain_" + k
+# Simpler plants used to be made here with the same numbers. Without these the garden would grow differently.
+for i in range(606):
+    rnd.random()
 kinds = nature.plants(rnd, LEAF, BARK)
 
 def grow(kind, x, y, z, lo=.8, hi=1.25, turn=None, lean=0):
@@ -649,23 +588,10 @@ def paint(me, layer, mat):
     me.color_attributes.render_color_index = me.color_attributes.find(layer)
     me.materials[0] = mat
 
-# What retro mode has instead of each mesh. 0: nothing at all.
-for k, ob in plain.items():
-    kinds[k].data["plain"] = ob.data
-for k, ob in fars.items():       # kit pieces as they are used far off
-    kits[k].data["plain"] = ob.data
 for ob in grounds:
-    me = ob.data.copy()
-    me.name = ob.data.name + "_plain"
-    paint(me, "tint", TILED)
     paint(ob.data, "mix", GROUND)
-    ob.data["plain"] = me
 patch = nature.turf("patch", -1.5, 1.5, -1.5, 1.5, lambda x, y: 0, lambda x, y: .9, random.Random(8), LEAF, 3)[0]
-for ob in grown:
-    if ob.data.name.startswith("turf"):
-        ob.data["plain"] = 0
 patch.name = patch.data.name = "turf_patch"
-patch.data["plain"] = 0
 keep("outside", grown, solids=solids, spots=spots, fields=fields)
 
 # One crate by itself, for other places.
@@ -676,10 +602,10 @@ one.data.color_attributes.active_color = one.data.color_attributes["tint"]
 keep("kit", [*kits.values(), *kinds.values(), patch, one])
 
 if os.environ.get("PREVIEW") != "0":
-    for ob in [*kits.values(), *fars.values(), *kinds.values(), *plain.values(), patch, one]:
+    for ob in [*kits.values(), *fars.values(), *kinds.values(), patch, one]:
         ob.hide_render = True
     for ob in grounds:          # the painted ground only shows in the game
-        ob.data = ob.data["plain"]
+        paint(ob.data, "tint", TILED)
     studio(floor=False, bg="#9fb6c4", strength=.9)
     sun = bpy.data.objects.new("sun", bpy.data.lights.new("sun", "SUN"))
     bpy.context.collection.objects.link(sun)

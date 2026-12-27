@@ -320,11 +320,8 @@ impl World {
         };
         for f in &mut self.fighters {
             [&mut f.pos, &mut f.vel, &mut f.knock].into_iter().for_each(onto);
-            // Turning round takes it off the line for a moment, but that is for show.
             let k = f.facing.dot(line);
-            if k.abs() > 0.995 {
-                f.facing = line * k.signum();
-            }
+            f.facing = if k < 0.0 { -line } else { line };
         }
         for p in &mut self.bolts {
             onto(&mut p.vel);

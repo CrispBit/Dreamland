@@ -15,7 +15,7 @@
 //!   dreamland --shoot DIR menu
 //!
 //! Each run also writes DIR/sounds.txt, everything it would have played, for `art/sound/mixdown.py`.
-//! Add `--retro` to any of them for that look, and `--boxes` to see what hits and what can be hit.
+//! Add `--low` to any of them for the least work, and `--boxes` to see what hits and what can be hit.
 
 use crate::binds::{Act, Binds, Press};
 use crate::controls::{self, Held};
@@ -27,8 +27,8 @@ use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::time::TimeUpdateStrategy;
 use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
-use dreamland_engine::retro::Television;
-use dreamland_engine::view::{Retro, Target};
+use dreamland_engine::quality::{Canvas, Quality};
+use dreamland_engine::view::Target;
 use dreamland_fight::bot::{Bot, Level, Policy};
 use dreamland_fight::data::{Throw, move_data};
 use dreamland_fight::fighter::flat;
@@ -89,7 +89,7 @@ impl Plan {
     pub fn from_args() -> Option<Self> {
         let args: Vec<String> = std::env::args()
             .skip(1)
-            .filter(|a| a != "--retro" && a != "--fps" && a != "--boxes")
+            .filter(|a| a != "--low" && a != "--fps" && a != "--boxes")
             .collect();
         if args.first()? != "--shoot" {
             return None;
@@ -708,9 +708,9 @@ fn run(
     story: Option<Res<crate::story::Story>>,
     roam: Option<Res<crate::roam::Roam>>,
     mut eye: ResMut<crate::camera::Eye>,
-    mut retro: ResMut<Retro>,
+    mut quality: ResMut<Quality>,
     mut next: ResMut<NextState<Screen>>,
-    mut hud: Query<&mut Visibility, (With<Node>, Without<ChildOf>, Without<Television>)>,
+    mut hud: Query<&mut Visibility, (With<Node>, Without<ChildOf>, Without<Canvas>)>,
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -760,9 +760,16 @@ fn run(
             if frame == WARMUP {
                 shot(&mut commands, "menu".into());
             }
-            // Change the look while it runs, and change it back.
-            if frame == WARMUP + 10 || frame == WARMUP + 310 {
-                retro.0 = !retro.0;
+            // Less of everything while it runs, and all of it again.
+            if frame == WARMUP + 10 {
+                *quality = Quality::LOW;
+                commands.insert_resource(crate::graphics::Graphics::default());
+            }
+            if frame == WARMUP + 310 {
+                *quality = Quality::HIGH;
+            }
+            if frame == WARMUP + 605 {
+                crate::graphics::close(&mut commands);
             }
             if frame == WARMUP + 610 {
                 commands.insert_resource(crate::pads::pose(7, false, None));

@@ -57,10 +57,9 @@ def bring(file, only=None):
             o.data = same
     for o in to.objects:
         if o.type == "MESH" and not o.data.library:
-            for me in (o.data, o.data.get("plain")):
-                for i, m in enumerate(me.materials if me else ()):
-                    if m and not m.library and bare(m.name) in shared["materials"]:
-                        me.materials[i] = shared["materials"][bare(m.name)]
+            for i, m in enumerate(o.data.materials):
+                if m and not m.library and bare(m.name) in shared["materials"]:
+                    o.data.materials[i] = shared["materials"][bare(m.name)]
     notes = json.loads(to.texts[0].as_string())
     bpy.data.texts.remove(to.texts[0])
     return to.objects, notes

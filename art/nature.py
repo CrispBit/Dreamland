@@ -268,7 +268,7 @@ class Plant:
     """Collects leaves with their picture coordinates and a tint that darkens toward the root.
 
     The tint's alpha says how loose a point is: 1 less the metres it can be pushed. The game bends
-    leaves by that, in `assets/shaders/retro_vertex.wesl`."""
+    leaves by that, in `assets/shaders/sway.wesl`."""
 
     def __init__(self):
         self.bm = bmesh.new()

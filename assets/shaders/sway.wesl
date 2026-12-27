@@ -1,12 +1,10 @@
-// The vertex half of the toon material. Normally the same as Bevy's own. In retro mode it also does
-// all of the lighting, once per corner, the way the GameCube's fixed hardware did: a few lamps
-// for each place, colours multiplied as they are on screen and cut off at full white.
+// The vertex half of the toon material: Bevy's own, and what makes leaves and grass sway.
 
 import bevy_pbr::render::{
     mesh_functions,
     skinning,
     forward_io::{Vertex, decompress_vertex},
-    mesh_view_bindings::{view, globals},
+    mesh_view_bindings::globals,
     view_transformations::position_world_to_clip,
 };
 
@@ -17,11 +15,6 @@ struct Toon {
     style: vec4<f32>,
     // Whoever is standing in the leaves: where their feet are, and how hard they push.
     push: array<vec4<f32>, 6>,
-    // The light from everywhere and how many lamps, then what the distance fades to and how far.
-    ambient: vec4<f32>,
-    fog: vec4<f32>,
-    // Two for each lamp: where it is and how far it reaches (0: a sun, that way), then its colour.
-    lamps: array<vec4<f32>, 24>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -43,35 +36,6 @@ struct Corner {
     @location(6) @interpolate(flat) instance_index: u32,
     @if(VISIBILITY_RANGE_DITHER)
     @location(7) @interpolate(flat) visibility_range_dither: i32,
-    @if(RETRO)
-    @location(8) lit: vec3<f32>,
-    // The normal as the camera sees it, for the painted reflections.
-    @if(RETRO)
-    @location(9) seen: vec3<f32>,
-}
-
-fn sun(n: vec3<f32>, toward: vec3<f32>, color: vec3<f32>) -> vec3<f32> {
-    return color * max(dot(n, normalize(toward)), 0.0);
-}
-
-fn lamp(n: vec3<f32>, p: vec3<f32>, at: vec3<f32>, reach: f32, color: vec3<f32>) -> vec3<f32> {
-    let d = at - p;
-    let far = clamp(1.0 - length(d) / reach, 0.0, 1.0);
-    return color * max(dot(n, normalize(d)), 0.0) * far;
-}
-
-fn lamps(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    var c = toon.ambient.rgb;
-    for (var i = 0u; i < u32(toon.ambient.w); i++) {
-        let at = toon.lamps[i * 2u];
-        let color = toon.lamps[i * 2u + 1u].rgb;
-        if at.w == 0.0 {
-            c += sun(n, at.xyz, color);
-        } else {
-            c += lamp(n, p, at.xyz, at.w, color);
-        }
-    }
-    return min(c, vec3(1.0));
 }
 
 // Leaves and grass give way to the wind and to people. `loose` is how far a point can move, in metres.
@@ -125,10 +89,5 @@ fn vertex(raw: Vertex) -> Corner {
 @if(VISIBILITY_RANGE_DITHER)
     out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(
         raw.instance_index, mesh_functions::get_world_from_local(raw.instance_index)[3]);
-@if(RETRO) {
-    let n = normalize(out.world_normal);
-    out.lit = lamps(out.world_position.xyz, n);
-    out.seen = (view.view_from_world * vec4<f32>(n, 0.0)).xyz;
-}
     return out;
 }

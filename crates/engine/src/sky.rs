@@ -2,7 +2,7 @@
 
 use crate::level::part::Sky as Kind;
 use crate::place::{Place, Places};
-use crate::view::{Retro, grade};
+use crate::view::grade;
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::{EnvironmentMapLight, NotShadowCaster, NotShadowReceiver};
@@ -72,12 +72,12 @@ fn follow(cam: Single<&Transform, (With<Camera3d>, Without<Dome>)>, mut domes: Q
     }
 }
 
-/// The grade that suits the place. Retro mode has none.
-fn tint(places: Res<Places>, retro: Res<Retro>, mut cam: Single<&mut ColorGrading, With<Camera3d>>, mut done: Local<Option<(Kind, bool)>>) {
-    let now = (places.air().sky, retro.0);
+/// The grade that suits the place.
+fn tint(places: Res<Places>, mut cam: Single<&mut ColorGrading, With<Camera3d>>, mut done: Local<Option<Kind>>) {
+    let now = places.air().sky;
     if *done != Some(now) {
         *done = Some(now);
-        **cam = if retro.0 { ColorGrading::default() } else { grade(now.0) };
+        **cam = grade(now);
     }
 }
 

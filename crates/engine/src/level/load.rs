@@ -18,14 +18,8 @@ pub fn assets() -> PathBuf {
 }
 
 /// Where a level's file is, from the assets folder.
-pub fn file(name: &str, retro: bool) -> String {
-    format!("levels/{}{name}.glb", if retro { "retro/" } else { "" })
-}
-
-/// Whether a level has its plain look for retro mode. One that somebody still works on may not.
-pub fn plain(name: &str) -> bool {
-    // On the page they all do, and it cannot look.
-    cfg!(target_arch = "wasm32") || assets().join(file(name, true)).exists()
+pub fn file(name: &str) -> String {
+    format!("levels/{name}.glb")
 }
 
 /// Makes sure that a level can be read: at once from a disk, while a page has to fetch it first. Ask again
@@ -83,7 +77,7 @@ mod page {
                 let (name, assets) = (name.to_string(), assets.clone());
                 bevy::tasks::IoTaskPool::get()
                     .spawn(async move {
-                        let level = get(&file(&name, false), &assets).await.and_then(|d| Level::from_glb(&name, &d));
+                        let level = get(&file(&name), &assets).await.and_then(|d| Level::from_glb(&name, &d));
                         HERE.with_borrow_mut(|h| h.insert(name, Some(level)));
                     })
                     .detach();
@@ -120,7 +114,7 @@ pub fn all() -> Vec<String> {
 pub fn mentions(name: &str, words: &str) -> bool {
     use std::io::Read;
     let read = || {
-        let mut f = std::fs::File::open(assets().join(file(name, false))).ok()?;
+        let mut f = std::fs::File::open(assets().join(file(name))).ok()?;
         let mut head = [0; 20];
         f.read_exact(&mut head).ok()?;
         let long = u32::from_le_bytes(head[12..16].try_into().ok()?);
@@ -253,7 +247,7 @@ impl Level {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read(name: &str) -> Result<Self, String> {
-        let path = assets().join(file(name, false));
+        let path = assets().join(file(name));
         let data = std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         Self::from_glb(name, &data)
     }

@@ -43,11 +43,7 @@ blender() { .cache/level-tools/bin/blender "$@"; }
 name_ok() { [[ $1 =~ ^[a-z0-9_]+$ ]] || die "a name is lower case letters, numbers and _: '$1'"; }
 levels() { for f in levels/*.blend; do f=${f##*/}; [[ "$f" = library_* ]] || [ "$f" = '*.blend' ] || echo "${f%.blend}"; done; }
 stale() { # not exported since it was saved
-  local n=$1 g
-  for g in "assets/levels/$n.glb" "assets/levels/retro/$n.glb"; do
-    [ "$g" -nt "levels/$n.blend" ] || return 0
-  done
-  return 1
+  [ ! "assets/levels/$1.glb" -nt "levels/$1.blend" ]
 }
 build_one() {
   local n=$1 log=.cache/logs/level-$1.log

@@ -1,4 +1,4 @@
-"""From an open level to the two files the game reads: the finished look and the retro one.
+"""From an open level to the file the game reads.
 
 This changes what is open as it goes (copies are made real, volumes get their size, meshes are thinned),
 so it only runs in a Blender of its own, which never saves. See build.py."""
@@ -6,11 +6,9 @@ import json
 import os
 import shutil
 import struct
-import sys
 
 import bpy
-import numpy as np
-from mathutils import Matrix, Vector, noise
+from mathutils import Matrix, Vector
 
 from . import parts, shape
 
@@ -94,8 +92,7 @@ def write(path, images):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     # Made outside assets/ and moved in when finished. The running game reloads a file that arrives, but
     # not one that only changes its name in there, and it should never see half a file.
-    look = ".retro" if os.path.basename(os.path.dirname(path)) == "retro" else ""
-    tmp = os.path.join(parts.ROOT, ".cache", "levels", os.path.basename(path)[:-4] + look + ".part.glb")
+    tmp = os.path.join(parts.ROOT, ".cache", "levels", os.path.basename(path)[:-4] + ".part.glb")
     os.makedirs(os.path.dirname(tmp), exist_ok=True)
     bpy.context.scene.skein_extension_properties.extras = True
     bpy.ops.export_scene.gltf(
@@ -124,99 +121,3 @@ def number(path):
     with open(path, "wb") as f:
         f.write(struct.pack("<4sII", b"glTF", 2, 20 + len(text) + len(rest)) + struct.pack("<I4s", len(text), b"JSON") + text + rest)
     return n, len(g["nodes"]), os.path.getsize(path) / 1e6
-
-
-TILE = 3.2          # metres to one picture of the ground, as in art/nature.py
-
-
-def tile():
-    """The ground as one picture that repeats, out of the library, with most of its colour taken out:
-    grass and path are the same picture, and the paint says which is which."""
-    have = bpy.data.materials.get("ground_tile_even")
-    if have:
-        return have
-    old = bpy.data.materials.get("ground_tile")
-    folder = os.path.join(parts.ROOT, "levels")
-    for f in sorted(os.listdir(folder)):
-        if old is None and f.startswith("library_") and f.endswith(".blend"):
-            with bpy.data.libraries.load(os.path.join(folder, f)) as (src, to):
-                if "ground_tile" in src.materials:
-                    to.materials = ["ground_tile"]
-            old = to.materials[0] if to.materials else None
-    if old is None:
-        raise RuntimeError("the library has no ground_tile")
-    m = old.copy()
-    m.name = "ground_tile_even"
-    node = m.node_tree.nodes["Principled BSDF"].inputs["Base Color"].links[0].from_node
-    im = node.image
-    px = np.empty(len(im.pixels), np.float32)
-    im.pixels.foreach_get(px)
-    rgb = px.reshape(-1, 4)[:, :3]
-    grey = rgb.mean(1, keepdims=True)
-    rgb[:] = np.clip(.5 * (.7 * grey / grey.mean() + .3 * rgb / rgb.mean(0)), 0, 1)
-    new = bpy.data.images.new("ground_tile_even", *im.size)
-    new.pixels.foreach_set(px)
-    new.pack()
-    node.image = new
-    return m
-
-
-BRIGHT = 3.0   # a file cannot hold a tint above 1, so the game multiplies by this again (place.rs)
-
-
-def tinted(ob):
-    """Painted ground for retro mode: one picture, with the paint as a tint."""
-    me = ob.data.copy()
-    me.name = ob.data.name + "_plain"
-    me["painted"] = 1
-    mix = me.color_attributes.get("mix")
-    n = len(me.vertices)
-    paint = [(0, 0, 0)] * n
-    if mix is not None and mix.domain == "POINT":
-        paint = [tuple(c.color)[:3] for c in mix.data]
-    elif mix is not None:
-        for loop, c in zip(me.loops, mix.data):
-            paint[loop.vertex_index] = tuple(c.color)[:3]
-    old = me.color_attributes.get("tint")
-    if old is not None:
-        me.color_attributes.remove(old)
-    layer = me.color_attributes.new("tint", "FLOAT_COLOR", "POINT")
-    world = [ob.matrix_world @ v.co for v in me.vertices]
-    for i, (dirt, leaves, stone) in enumerate(paint):
-        # A path has an edge, as it has in the other look.
-        dirt = min(max((dirt - .28) / .34, 0), 1)
-        dirt *= dirt * (3 - 2 * dirt)
-        c = Vector((.85, 1.04, .24)).lerp(Vector((1.76, 1.14, .5)), dirt).lerp(Vector((1.04, .56, .24)), leaves).lerp(Vector((1.42, 1.38, 1.2)), stone)
-        p = world[i]
-        layer.data[i].color = (*(c * (.86 + .28 * noise.noise(Vector((p.x / 4.3, p.y / 4.3, 8.5)))) / BRIGHT), 1)
-    me.color_attributes.active_color = layer
-    me.color_attributes.render_color_index = me.color_attributes.find("tint")
-    uv = me.uv_layers.active or me.uv_layers.new(name="UVMap")
-    for loop, at in zip(me.loops, uv.data):
-        p = world[loop.vertex_index]
-        at.uv = (p.x / TILE, p.y / TILE)
-    me.materials.clear()
-    me.materials.append(tile())
-    return me
-
-
-def retro(scene):
-    """The same level as a GameCube would have had it. See art/retro.py."""
-    sys.path.insert(0, os.path.join(parts.ROOT, "art"))
-    import retro as r
-    fixed = set()
-    for ob in list(scene.objects):
-        if ob.type == "MESH":
-            if any(m and m.name.split(".")[0] == "ground" for m in ob.data.materials):
-                ob.data = tinted(ob)
-            elif "plain" in ob.data:       # thinning the finished one would ruin it
-                if not isinstance(ob.data["plain"], bpy.types.Mesh):
-                    bpy.data.objects.remove(ob)        # 0: too fine a thing for that time, like turf
-                    continue
-                ob.data = ob.data["plain"]
-            if "Solid" in parts.names(ob):
-                fixed.add(ob.data)         # what you bump into stays the same
-    r.shear()
-    r.thin("level", keep=fixed)
-    for mat in {s.material for o in scene.objects if o.type == "MESH" for s in o.material_slots if s.material}:
-        r.repaint(mat)

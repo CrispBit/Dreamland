@@ -6,10 +6,6 @@ use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::render::view::ColorGrading;
 
-/// Draw it as a GameCube would have.
-#[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Retro(pub bool);
-
 /// Draw to this picture instead of a window.
 #[derive(Resource)]
 pub struct Target(pub Handle<Image>);
@@ -31,14 +27,14 @@ pub fn grade(sky: Sky) -> ColorGrading {
     g
 }
 
-/// The modern look of the camera. Retro mode takes it off.
+/// How the camera turns light into colours.
 pub fn finish() -> impl Bundle {
-    (
-        Tonemapping::TonyMcMapface,
-        DebandDither::Enabled,
-        Bloom {
-            intensity: 0.22,
-            ..Bloom::NATURAL
-        },
-    )
+    (Tonemapping::TonyMcMapface, DebandDither::Enabled, bloom())
+}
+
+pub fn bloom() -> Bloom {
+    Bloom {
+        intensity: 0.22,
+        ..Bloom::NATURAL
+    }
 }

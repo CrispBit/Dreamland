@@ -1761,7 +1761,7 @@ def eyebrow(tree, c, r, sx, mat, under):
         pts = [on(x + far * q, k * h(x) * (1 - .35 * q) + lean * q, .0001 + .0009 * math.sin(q * 2.6)) for q in (0, .35, .7, 1)]
         paths.append((pts, [Vector((0, -1, 0))] * 4, rnd.uniform(.00022, .00038), 0))
     V, F, _ = blades(paths)
-    # A soft tone on the skin beneath them. Retro mode keeps only this, see art/retro.py.
+    # A soft tone on the skin beneath them.
     W, G = [], []
     for i in range(15):
         x = -1.0 + 2.35 * i / 14

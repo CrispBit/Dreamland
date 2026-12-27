@@ -14,9 +14,6 @@ out = os.environ.get("LEVEL_OUT") or os.path.join(level.parts.ROOT, "assets", "l
 for ob, what in level.check.check(scene):
     print(f"LEVEL {name}: {ob.name + ': ' if ob else ''}{what}")
 level.export.prepare(scene)
-for retro in (False, True):
-    if retro:
-        level.export.retro(scene)
-    n, nodes, mb = level.export.write(os.path.join(out, *(["retro"] if retro else []), name + ".glb"), "AUTO" if retro else "JPEG")
-    print(f"LEVEL {name}{' retro' if retro else ''}: {n} things in {nodes} nodes, {mb:.2f} MB, {time.time() - began:.0f} s")
+n, nodes, mb = level.export.write(os.path.join(out, name + ".glb"), "JPEG")
+print(f"LEVEL {name}: {n} things in {nodes} nodes, {mb:.2f} MB, {time.time() - began:.0f} s")
 sys.stdout.flush()

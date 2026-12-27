@@ -53,7 +53,7 @@ const DRIFT: f32 = 0.5;
 const FORESIGHT: u16 = 5;
 /// Pushing this often within a moment is flailing, not reading, and is worth only this much.
 const FLAILING: f32 = 2.4;
-/// From here on the stick is a dash. Short of it, it only turns a fighter round.
+/// From here on the stick is a dash. Short of it, it walks.
 pub const GO: f32 = 0.7;
 /// How far up the stick asks for what goes up.
 pub const UP: f32 = 0.6;
@@ -72,6 +72,9 @@ fn glide(frame: u16, long: u16, far: f32) -> f32 {
     12.0 * t * (1.0 - t) * (1.0 - t) * far / f32::from(long)
 }
 
+/// Frames a roll takes, and the one on which the turn is over.
+const ROLL: u16 = 30;
+const ROLL_OVER: u16 = 15;
 /// How hard a fresh shield stops a run, in times the usual grip.
 const BRAKE: f32 = 6.0;
 /// Frames after a hold in which nobody can be grabbed again.
@@ -450,7 +453,8 @@ impl Fighter {
             || match self.action {
                 Action::Parry => true,
                 Action::SpotDodge => (2..=15).contains(&self.frame),
-                Action::Roll { .. } => (4..=19).contains(&self.frame),
+                // As long as he is tucked in.
+                Action::Roll { .. } => (4..=16).contains(&self.frame),
                 Action::AirDodge { .. } => (4..=29).contains(&self.frame),
                 Action::GetUp { .. } => self.frame <= 22,
                 Action::Tech { .. } => self.frame <= 20,
@@ -507,14 +511,14 @@ impl Fighter {
     }
 
     /// What needs no letting go first: a jump, an up smash, and the way up.
-    fn out_of_shield(&mut self, target: Option<Vec3>) -> bool {
+    fn out_of_shield(&mut self) -> bool {
         let c = self.input.cstick();
         let up = c.y > UP || self.up > UP;
         if self.buffered(b::ATTACK) && (up || self.upward) || c.y > UP && self.last.cstick().y < UP {
             self.eat(b::ATTACK);
-            self.start_attack(Move::UpSmash, false, target);
+            self.start_attack(Move::UpSmash, false);
             true
-        } else if (up || self.input.held(b::JUMP)) && self.special(target) {
+        } else if (up || self.input.held(b::JUMP)) && self.special() {
             true
         } else if self.buffered(b::JUMP) {
             self.eat(b::JUMP);
@@ -676,26 +680,27 @@ impl Fighter {
             }
         }
         match self.action {
-            Action::Idle => {
-                if self.ground_options(target, true) {
+            Action::Idle | Action::Walk => {
+                if self.ground_options(true) {
                     return;
                 }
                 if self.input.held(b::DOWN) {
                     return self.set(Action::Crouch);
                 }
-                // There is no walking: enough of a push is a dash, and less only turns him.
+                // Enough of a push is a dash, however it got there. Less is a walk, and round first if need be.
                 if stick.length() > GO {
                     self.start_dash(stick);
                 } else if stick.length() > 0.0 {
-                    self.turn_toward(stick, 0.35);
-                } else {
-                    if let Some(t) = target {
-                        self.turn_toward(flat(t - self.pos), 0.26);
+                    self.turn_to(stick);
+                    if self.action == Action::Idle {
+                        self.set(Action::Walk);
                     }
+                } else if self.action == Action::Walk {
+                    self.set(Action::Idle);
                 }
             }
             Action::Crouch => {
-                if self.ground_options(target, true) {
+                if self.ground_options(true) {
                     return;
                 }
                 if !self.input.held(b::DOWN) {
@@ -703,7 +708,7 @@ impl Fighter {
                 }
             }
             Action::Dash => {
-                if self.ground_options(target, false) {
+                if self.ground_options(false) {
                     return;
                 }
                 // Dash dance: pushed the other way, he turns as soon as the dash has gone somewhere.
@@ -717,12 +722,10 @@ impl Fighter {
                     self.set(Action::Run);
                 } else if self.frame >= 15 {
                     self.set(Action::Idle);
-                } else {
-                    self.turn_toward(stick, 0.07);
                 }
             }
             Action::Run => {
-                if self.ground_options(target, false) {
+                if self.ground_options(false) {
                     return;
                 }
                 if self.input.held(b::DOWN) {
@@ -731,8 +734,6 @@ impl Fighter {
                     self.set(Action::Skid);
                 } else if stick.normalize().dot(self.facing) < -0.4 {
                     self.set(Action::RunTurn { to: stick.normalize() });
-                } else {
-                    self.turn_toward(stick, 0.17);
                 }
             }
             Action::RunTurn { to } => {
@@ -741,7 +742,7 @@ impl Fighter {
                 if along > 0.0 {
                     self.facing = to;
                 }
-                if (along > 0.0 || self.buffered(b::JUMP) || self.input.held(b::SHIELD)) && self.ground_options(target, false) {
+                if (along > 0.0 || self.buffered(b::JUMP) || self.input.held(b::SHIELD)) && self.ground_options(false) {
                     return;
                 }
                 if along > s.run * 0.7 || self.frame > 30 {
@@ -749,7 +750,7 @@ impl Fighter {
                 }
             }
             Action::Skid => {
-                if (self.buffered(b::JUMP) || self.frame > 6) && self.ground_options(target, true) {
+                if (self.buffered(b::JUMP) || self.frame > 6) && self.ground_options(true) {
                     return;
                 }
                 if self.input.held(b::DOWN) {
@@ -764,12 +765,12 @@ impl Fighter {
                 let short = short || !self.input.held(b::JUMP);
                 self.action = Action::JumpSquat { short };
                 // Up smash and rise can come out of the crouch before leaving the ground.
-                if self.special(target) {
+                if self.special() {
                     return;
                 }
                 let c = self.input.cstick();
                 if c.y > 0.6 && self.last.cstick().y < 0.6 {
-                    return self.start_attack(Move::UpSmash, false, target);
+                    return self.start_attack(Move::UpSmash, false);
                 }
                 if self.frame > s.jump_squat {
                     self.grounded = false;
@@ -784,14 +785,7 @@ impl Fighter {
                 }
             }
             Action::Air => {
-                // Forward or backward, he stays on the line.
-                if self.gap > 0.8 {
-                    let along = self.facing.dot(self.ahead);
-                    if along.abs() > 0.3 {
-                        self.turn_toward(self.ahead * along.signum(), 0.08);
-                    }
-                }
-                self.air_options(target);
+                self.air_options();
             }
             Action::Fly => {
                 let Some(f) = s.flight else { return self.set(Action::Air) };
@@ -800,7 +794,7 @@ impl Fighter {
                 if self.uses_energy() && self.energy < LEAST_FLIGHT {
                     return self.set(Action::Air);
                 }
-                if self.air_attack(target) || self.special(target) || self.air_dodge() {
+                if self.air_attack() || self.special() || self.air_dodge() {
                     return;
                 }
                 // Let go of jump to hover for a moment, press down to drop out of it.
@@ -814,9 +808,7 @@ impl Fighter {
                     return self.set(Action::Air);
                 }
                 if stick.length() > 0.3 {
-                    self.turn_toward(stick, 0.14);
-                } else if let Some(t) = target {
-                    self.turn_toward(flat(t - self.pos), 0.08);
+                    self.turn_to(stick);
                 }
             }
             Action::AirDodge { .. } => {
@@ -828,7 +820,7 @@ impl Fighter {
             Action::Land { lag } => {
                 if self.frame >= lag {
                     self.set(Action::Idle);
-                    self.ground_options(target, true);
+                    self.ground_options(true);
                 }
             }
             Action::Attack { m, air } => self.attacking(m, air, target),
@@ -838,14 +830,14 @@ impl Fighter {
                     self.events.push(Cue::WornOut);
                     return self.break_shield();
                 }
-                if self.out_of_shield(target) {
+                if self.out_of_shield() {
                     return;
                 }
                 if s.can_grab && (self.buffered(b::GRAB) || self.buffered(b::ATTACK)) {
                     if self.braced >= BRACED {
                         self.eat(b::GRAB);
                         self.eat(b::ATTACK);
-                        self.assist(target, stick);
+                        self.face(stick);
                         self.set(Action::Grab);
                     }
                 } else if self.input.held(b::DOWN) && self.last.held(b::DOWN) && self.since[5] < 6 {
@@ -870,17 +862,17 @@ impl Fighter {
                 }
             }
             Action::Lower => {
-                if self.out_of_shield(target) {
+                if self.out_of_shield() {
                     return;
                 }
                 if self.frame >= LOWERING {
                     self.set(Action::Idle);
-                    self.ground_options(target, true);
+                    self.ground_options(true);
                 }
             }
             Action::Parry => {
                 self.set(Action::Idle);
-                self.ground_options(target, true);
+                self.ground_options(true);
             }
             Action::Dizzy => {
                 if self.frame as f32 + self.mash as f32 * 6.0 >= 220.0 {
@@ -893,8 +885,12 @@ impl Fighter {
                     self.set(Action::Idle);
                 }
             }
-            Action::Roll { .. } => {
-                if self.frame >= 32 {
+            Action::Roll { dir } => {
+                // Whichever way it went, he comes out of it facing where he came from.
+                if self.frame == ROLL_OVER {
+                    self.facing = -dir;
+                }
+                if self.frame >= ROLL {
                     self.set(Action::Idle);
                 }
             }
@@ -920,7 +916,7 @@ impl Fighter {
                     self.set(Action::Air);
                 } else {
                     // Out of hitstun but still tumbling: any action snaps out of it.
-                    self.air_options(target);
+                    self.air_options();
                 }
             }
             Action::Down => {
@@ -968,7 +964,6 @@ impl Fighter {
                     self.set(Action::Air);
                 }
             }
-            Action::Walk => self.set(Action::Idle),
             Action::Out => {}
         }
     }
@@ -984,19 +979,16 @@ impl Fighter {
         self.events.push(Cue::Dash);
     }
 
-    fn turn_toward(&mut self, dir: Vec2, rate: f32) {
-        let Some(d) = dir.try_normalize() else { return };
-        let mut angle = self.facing.angle_to(d);
-        if angle.abs() > 2.6 {
-            // Right round, and always past whoever is watching.
-            let viewer = -crate::world::up(self.right);
-            angle = angle.abs() * if self.facing.perp_dot(viewer) < 0.0 { -1.0 } else { 1.0 };
+    /// Left or right, and nothing in between: whatever comes next would keep him that way. How it looks to
+    /// turn round is up to the body.
+    fn turn_to(&mut self, dir: Vec2) {
+        if dir.dot(self.right).abs() > 0.15 {
+            self.facing = self.side(dir);
         }
-        self.facing = Vec2::from_angle(angle.clamp(-rate, rate)).rotate(self.facing).normalize();
     }
 
     /// Everything you can do from a neutral stance. `standing` is false in a dash or run.
-    fn ground_options(&mut self, target: Option<Vec3>, standing: bool) -> bool {
+    fn ground_options(&mut self, standing: bool) -> bool {
         if !self.grounded {
             return false;
         }
@@ -1006,12 +998,12 @@ impl Fighter {
             self.set(Action::JumpSquat { short: false });
             return true;
         }
-        if self.special(target) {
+        if self.special() {
             return true;
         }
         if can_grab && self.buffered(b::GRAB) {
             self.eat(b::GRAB);
-            self.assist(target, self.input.stick());
+            self.face(self.input.stick());
             self.set(Action::Grab);
             return true;
         }
@@ -1039,7 +1031,7 @@ impl Fighter {
             } else {
                 Move::ForwardSmash
             };
-            self.start_attack(m, false, target);
+            self.start_attack(m, false);
             return true;
         }
         if self.buffered(b::ATTACK) {
@@ -1062,7 +1054,7 @@ impl Fighter {
                 _ if stick.length() > 0.3 => Move::ForwardTilt,
                 _ => Move::Jab1,
             };
-            self.start_attack(m, false, target);
+            self.start_attack(m, false);
             return true;
         }
         if down && self.pressed(b::DOWN) && self.pos.y > 0.5 {
@@ -1074,8 +1066,8 @@ impl Fighter {
         false
     }
 
-    fn air_options(&mut self, target: Option<Vec3>) {
-        if self.air_attack(target) || self.special(target) || self.air_grab(target) || self.air_dodge() {
+    fn air_options(&mut self) {
+        if self.air_attack() || self.special() || self.air_grab() || self.air_dodge() {
             return;
         }
         let s = self.stats();
@@ -1122,7 +1114,7 @@ impl Fighter {
         }
     }
 
-    fn air_attack(&mut self, target: Option<Vec3>) -> bool {
+    fn air_attack(&mut self) -> bool {
         let (stick, c) = (self.input.stick(), self.input.cstick());
         let c_new = c.length() > 0.6 && self.last.cstick().length() < 0.6;
         if !c_new && !self.buffered(b::ATTACK) {
@@ -1161,17 +1153,17 @@ impl Fighter {
         } else {
             Move::Nair
         };
-        self.start_attack(m, true, target);
+        self.start_attack(m, true);
         true
     }
 
     /// Only catches somebody who is in the air too (`World::grabs`).
-    fn air_grab(&mut self, target: Option<Vec3>) -> bool {
+    fn air_grab(&mut self) -> bool {
         if !self.stats().can_grab || !self.buffered(b::GRAB) {
             return false;
         }
         self.eat(b::GRAB);
-        self.assist(target, self.input.stick());
+        self.face(self.input.stick());
         self.set(Action::Grab);
         true
     }
@@ -1204,7 +1196,7 @@ impl Fighter {
         true
     }
 
-    fn special(&mut self, target: Option<Vec3>) -> bool {
+    fn special(&mut self) -> bool {
         if !self.buffered(b::SPECIAL) {
             return false;
         }
@@ -1225,7 +1217,7 @@ impl Fighter {
             self.events.push(Cue::NoSignal);
             return false;
         }
-        self.start_attack(m, !self.grounded, target);
+        self.start_attack(m, !self.grounded);
         true
     }
 
@@ -1236,44 +1228,20 @@ impl Fighter {
         (c.x.abs() > 0.5 && c.x.abs() >= c.y.abs() && !self.input.held(b::AIM)).then(|| self.right * c.x.signum())
     }
 
-    /// Fighting in three dimensions needs a little help: face the opponent if they are close and
-    /// roughly where the stick points.
-    fn assist(&mut self, target: Option<Vec3>, stick: Vec2) {
-        let want = if stick.length() > 0.3 { stick.normalize() } else { self.facing };
-        if let Some(t) = target {
-            let d = flat(t - self.pos);
-            let near = d.length() < 4.5;
-            // With the stick at rest, someone right behind you is who you mean.
-            let limit = match stick.length() > 0.3 {
-                true => 0.6,
-                _ if d.length() < 2.6 => -1.1,
-                _ => -0.2,
-            };
-            if near && d.length() > 0.05 && d.normalize().dot(want) > limit {
-                self.facing = d.normalize();
-                return;
-            }
+    /// Face where the stick points. Nobody is turned toward the other by themselves: which way to face is
+    /// up to the player, as in Smash.
+    fn face(&mut self, stick: Vec2) {
+        if stick.length() > 0.3 {
+            self.facing = self.side(stick);
         }
-        self.facing = want;
     }
 
-    fn start_attack(&mut self, m: Move, air: bool, target: Option<Vec3>) {
+    fn start_attack(&mut self, m: Move, air: bool) {
         let Some(data) = move_data(self.kind, m) else { return };
         let stick = self.input.stick();
         match m {
-            Move::Bair => {
-                // Swing behind: line the back up with the target if it is there.
-                if let Some(t) = target {
-                    let d = flat(t - self.pos);
-                    if d.length() < 4.0 && d.length() > 0.05 && d.normalize().dot(-self.facing) > 0.4 {
-                        self.facing = -d.normalize();
-                    }
-                }
-            }
-            Move::Rush => self.facing = stick.try_normalize().unwrap_or(self.facing),
-            Move::Bolt => self.assist_far(target),
-            Move::Nair | Move::Uair | Move::Dair => {}
-            _ => self.assist(target, self.sideways().unwrap_or(stick)),
+            Move::Bair | Move::Nair | Move::Uair | Move::Dair | Move::Bolt => {}
+            _ => self.face(self.sideways().unwrap_or(stick)),
         }
         if data.energy > 0.0 {
             let special = matches!(m, Move::Bolt | Move::Rush | Move::Rise | Move::Discharge);
@@ -1292,21 +1260,12 @@ impl Fighter {
         if matches!(m, Move::Rise | Move::Rush) {
             self.fast_fall = false;
         }
-        // However far round he was.
         self.facing = self.side(self.facing);
         self.hit_groups = 0;
         self.charge = 0;
         self.combo = false;
         self.set(Action::Attack { m, air });
         self.events.push(Cue::Swing(m));
-    }
-
-    fn assist_far(&mut self, target: Option<Vec3>) {
-        if let Some(d) = target.map(|t| flat(t - self.pos)).filter(|d| d.length() > 0.05)
-            && d.normalize().dot(self.facing) > 0.1
-        {
-            self.facing = d.normalize();
-        }
     }
 
     fn attacking(&mut self, m: Move, air: bool, target: Option<Vec3>) {
@@ -1334,7 +1293,7 @@ impl Fighter {
             Move::Jab1 | Move::Jab2 => {
                 if self.combo && self.frame >= 7 && self.frame + 6 >= d.iasa.min(16) {
                     let next = if m == Move::Jab1 { Move::Jab2 } else { Move::Jab3 };
-                    return self.start_attack(next, false, target);
+                    return self.start_attack(next, false);
                 }
             }
             _ if self.kind == Kind::Ball && self.as_a_ball(m, target) => {}
@@ -1346,7 +1305,7 @@ impl Fighter {
                     if self.frame < 11 {
                         self.vel.y += 0.02 * U;
                         if let Some(t) = target {
-                            self.turn_toward(flat(t - self.pos), 0.2);
+                            self.turn_to(flat(t - self.pos));
                         }
                     }
                 } else if self.frame == 16 {
@@ -1455,7 +1414,7 @@ impl Fighter {
         if self.frame >= free {
             let grounded = self.grounded;
             if grounded && !air {
-                if self.ground_options(target, true) {
+                if self.ground_options(true) {
                     return;
                 }
                 // Off after them, without waiting for the last of the swing.
@@ -1464,7 +1423,7 @@ impl Fighter {
                     return self.start_dash(stick);
                 }
             } else if !grounded && m != Move::Rise {
-                self.air_options(target);
+                self.air_options();
                 if !matches!(self.action, Action::Attack { .. }) || self.frame == 0 {
                     return;
                 }
@@ -1503,7 +1462,7 @@ impl Fighter {
                         self.vel.y = 0.35 * U;
                     }
                     if let Some(t) = target {
-                        self.turn_toward(flat(t - self.pos), 0.3);
+                        self.turn_to(flat(t - self.pos));
                     }
                 } else {
                     let to = target.map(|t| t - self.pos).filter(|t| t.length() < 7.5);
@@ -1638,6 +1597,7 @@ impl Fighter {
                 self.facing * approach(along, top, rate) + approach2(v - self.facing * along, Vec2::ZERO, s.traction * 2.8)
             };
             v = match self.action {
+                Action::Walk => push(v, s.walk * (stick.length() / GO).min(1.0), s.traction * 2.2),
                 Action::Dash if self.doubled && self.frame <= PUSH_OFF.len() as u16 => {
                     self.facing * s.dash * PUSH_OFF.get(self.frame as usize).copied().unwrap_or(1.0)
                 }
@@ -1645,7 +1605,7 @@ impl Fighter {
                 Action::Dash => slide(v, 4.5),
                 Action::Run => push(v, s.run, s.traction * 2.0),
                 Action::RunTurn { to } => approach2(v, to * s.run, s.traction * 2.4),
-                Action::Roll { dir } => dir * glide(self.frame, 28, 31.5 * U),
+                Action::Roll { dir } => dir * glide(self.frame, 24, 31.5 * U),
                 Action::Tech { dir } => dir * glide(self.frame, 26, 24.0 * U),
                 Action::GetUp { dir } => {
                     if (3..20).contains(&self.frame) {

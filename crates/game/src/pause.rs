@@ -2,6 +2,7 @@
 //! Online, `online::keys` stops the fight for the other player while this is open.
 
 use crate::controls::{Controls, Second};
+use crate::graphics::Graphics;
 use crate::hud::{self, Art, text};
 use crate::menu::{pressed, setting, turn};
 use crate::pads::Pads;
@@ -12,7 +13,6 @@ use crate::training::Training;
 use crate::{Match, Screen, Setup};
 use bevy::picking::events::{PointerOver, PointerPress};
 use bevy::prelude::*;
-use dreamland_engine::view::Retro;
 
 pub fn plugin(app: &mut App) {
     app.add_systems(
@@ -33,9 +33,8 @@ enum Line {
     Resume,
     Restart,
     Back,
-    Look,
     Music,
-    Frames,
+    Graphics,
     Controls,
     Menu,
 }
@@ -46,9 +45,8 @@ impl Line {
             Self::Resume => "Resume",
             Self::Restart => "Restart",
             Self::Back => "Back to last save",
-            Self::Look => "Look",
             Self::Music => "Music",
-            Self::Frames => "Frame limit",
+            Self::Graphics => "Graphics",
             Self::Controls => "Controls",
             Self::Menu => "Main menu",
         }
@@ -62,7 +60,7 @@ pub struct Pause {
     row: usize,
     /// A line the mouse was pressed on.
     clicked: Option<usize>,
-    /// The page of controls was open just now, so the press that closed it is not for here.
+    /// The page of controls or of graphics was open just now, so the press that closed it is not for here.
     away: bool,
 }
 
@@ -121,11 +119,7 @@ fn stop(
         }
         _ => return,
     }
-    lines.extend([Line::Look, Line::Music]);
-    if cfg!(not(target_arch = "wasm32")) {
-        lines.push(Line::Frames);
-    }
-    lines.extend([Line::Controls, Line::Menu]);
+    lines.extend([Line::Music, Line::Graphics, Line::Controls, Line::Menu]);
     sounds.write(Play::new("menu_ok"));
     commands.insert_resource(Pause {
         lines,
@@ -140,9 +134,9 @@ fn work(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
     mut page: ResMut<Pause>,
-    controls: Option<Res<Pads>>,
+    (controls, graphics): (Option<Res<Pads>>, Option<Res<Graphics>>),
     (mut pad, mut second): (ResMut<Controls>, ResMut<Second>),
-    (mut setup, mut retro): (ResMut<Setup>, ResMut<Retro>),
+    mut setup: ResMut<Setup>,
     mut m: Option<ResMut<Match>>,
     mut s: Option<ResMut<Story>>,
     shown: Query<Entity, With<Page>>,
@@ -152,7 +146,7 @@ fn work(
     mut pushed: Local<bool>,
 ) {
     let clicked = page.clicked.take();
-    if controls.is_some() {
+    if controls.is_some() || graphics.is_some() {
         page.away = true;
         return;
     }
@@ -181,7 +175,7 @@ fn work(
     let line = page.lines[page.row];
     let out = back || start || pads.iter().any(|p| p.just_pressed(GamepadButton::East));
     let step = if x != 0 { x } else { go as i32 };
-    let set = matches!(line, Line::Look | Line::Music | Line::Frames);
+    let set = line == Line::Music;
     if out {
         sounds.write(Play::new("menu_back"));
     } else if go || set && step != 0 {
@@ -189,7 +183,8 @@ fn work(
     }
     match line {
         _ if out => {}
-        Line::Look | Line::Music | Line::Frames if step != 0 => return turn(line.name(), step, &mut setup, &mut retro),
+        Line::Music if step != 0 => return turn(line.name(), step, &mut setup),
+        Line::Graphics if go => return commands.insert_resource(Graphics::default()),
         Line::Controls if go => return commands.insert_resource(Pads::default()),
         Line::Resume if go => {}
         Line::Restart if go => {
@@ -290,7 +285,7 @@ fn draw(
     page: Res<Pause>,
     art: Res<Art>,
     saves: Res<Saves>,
-    (setup, retro): (Res<Setup>, Res<Retro>),
+    setup: Res<Setup>,
     shown: Query<(), With<Page>>,
     mut bars: Query<(&Bar, &mut BackgroundGradient, &mut BorderColor)>,
     mut values: Query<(&Value, &mut Text)>,
@@ -309,7 +304,7 @@ fn draw(
         edge.set_if_neq(BorderColor::all(if on { Color::srgb(0.45, 0.78, 1.0) } else { Color::NONE }));
     }
     for (v, mut t) in &mut values {
-        if let Some(s) = setting(page.lines[v.0].name(), &setup, &retro) {
+        if let Some(s) = setting(page.lines[v.0].name(), &setup) {
             t.set_if_neq(Text(if v.0 == page.row {
                 format!("\u{2039}  {s}  \u{203a}")
             } else {
@@ -327,6 +322,7 @@ pub mod tests {
     use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
     use bevy::input::{ButtonState, InputPlugin};
     use bevy::state::app::StatesPlugin;
+    use dreamland_engine::quality::Quality;
     use dreamland_fight::button as b;
 
     pub fn app() -> App {
@@ -334,13 +330,13 @@ pub mod tests {
         app.add_plugins((MinimalPlugins, StatesPlugin, InputPlugin, AssetPlugin::default()))
             .init_asset::<Font>()
             .init_asset::<Image>()
-            .add_plugins((plugin, crate::controls::plugin, crate::pads::plugin))
+            .add_plugins((plugin, crate::controls::plugin, crate::pads::plugin, crate::graphics::plugin))
             .init_state::<Screen>()
             .init_resource::<Binds>()
             .init_resource::<Art>()
             .init_resource::<Eye>()
             .init_resource::<Setup>()
-            .init_resource::<Retro>()
+            .init_resource::<Quality>()
             .init_resource::<Saves>()
             .add_message::<Play>();
         app.world_mut().resource_mut::<NextState<Screen>>().set(Screen::Fight);
@@ -399,9 +395,12 @@ pub mod tests {
     #[test]
     fn settings_change_and_the_controls_come_back_here() {
         let mut app = paused();
-        to(&mut app, Line::Look.name());
+        to(&mut app, Line::Graphics.name());
+        press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::ArrowRight);
-        assert!(app.world().resource::<Retro>().0);
+        assert_eq!(*app.world().resource::<Quality>(), Quality::MEDIUM);
+        press(&mut app, KeyCode::Escape);
+        assert!(!app.world().contains_resource::<Graphics>() && open(&app));
         to(&mut app, Line::Music.name());
         press(&mut app, KeyCode::ArrowRight);
         assert!(app.world().resource::<Setup>().music < 1.0);

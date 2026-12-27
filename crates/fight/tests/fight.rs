@@ -977,10 +977,16 @@ fn attacks_out_of_flight_are_electric_and_flight_goes_on() {
 }
 
 #[test]
-fn a_neutral_attack_turns_to_someone_behind() {
+fn nobody_turns_by_himself() {
     let mut w = close(T2);
     w.fighters[0].facing = Vec2::Y;
-    let ev = run(&mut w, 20, |i| [press(if i == 0 { b::ATTACK } else { 0 }), NONE]);
+    let ev = run(&mut w, 60, |i| [press(if i == 30 { b::ATTACK } else { 0 }), NONE]);
+    assert!(!hit(&ev, 1) && w.fighters[0].facing == Vec2::Y);
+    // The stick does, a little of it on the spot, and a smash goes to the side it is meant for.
+    let to = w.side(flat(w.fighters[1].pos - w.fighters[0].pos));
+    let ev = run(&mut w, 40, |i| {
+        [Input::new(Vec2::ZERO, if i == 0 { to } else { Vec2::ZERO }, 0), NONE]
+    });
     assert!(hit(&ev, 1));
 }
 
@@ -1638,7 +1644,6 @@ fn a_fight_is_flat() {
             assert_eq!(w.line, line);
             for f in &w.fighters {
                 assert!(flat(f.pos).perp_dot(line).abs() < 1e-3, "{t}: {:?} at {}", f.action, f.pos);
-                assert!(!matches!(f.action, Action::Walk));
             }
         }
     }
@@ -1683,15 +1688,32 @@ fn up_and_down_are_up_and_down() {
 
 /// A gentle push only turns him, and all the way is a dash at once.
 #[test]
-fn there_is_no_walking() {
-    let mut w = World::new([Kind::Third; 2]);
-    let (line, from) = (w.line, w.fighters[0].pos);
-    run(&mut w, 40, |_| [toward(line.x * -0.5, line.y * -0.5, 0), NONE]);
-    let f = &w.fighters[0];
-    assert_eq!((f.action, f.pos), (Action::Idle, from));
-    assert!(f.facing.dot(line) < -0.99);
-    w.step([toward(line.x, line.y, 0), NONE]);
-    assert_eq!(w.fighters[0].action, Action::Dash);
+fn a_light_push_walks_and_a_hard_one_dashes() {
+    for kind in Kind::ALL.into_iter().filter(|k| *k != Kind::Flyer) {
+        let mut w = World::new([kind, Kind::Third]);
+        let (line, from) = (w.line, w.fighters[0].pos);
+        // Round first, at once, and then off, slower than any dash.
+        w.step([toward(line.x * -0.5, line.y * -0.5, 0), NONE]);
+        assert_eq!((w.fighters[0].action, w.fighters[0].facing), (Action::Walk, -line));
+        run(&mut w, 40, |_| [toward(line.x * -0.5, line.y * -0.5, 0), NONE]);
+        let f = &w.fighters[0];
+        let went = flat(f.pos - from).dot(-line);
+        assert!(f.action == Action::Walk && (0.4..2.0).contains(&went), "{kind:?}: {went} m");
+        assert!(flat(f.vel).length() < f.stats().dash * 0.6);
+        // Everything can come out of it, and it stops where it is let go.
+        let mut hit = w.clone();
+        hit.step([toward(line.x * -0.5, line.y * -0.5, b::ATTACK), NONE]);
+        assert!(
+            matches!(hit.fighters[0].action, Action::Attack { m: Move::ForwardTilt, .. }),
+            "{kind:?}"
+        );
+        let mut stop = w.clone();
+        let at = stop.fighters[0].pos;
+        run(&mut stop, 20, |_| [NONE; 2]);
+        assert!(stop.fighters[0].action == Action::Idle && flat(stop.fighters[0].pos - at).length() < 0.25);
+        w.step([toward(line.x, line.y, 0), NONE]);
+        assert_eq!(w.fighters[0].action, Action::Dash);
+    }
 }
 
 /// A tap carries him a step, not across the stage.
@@ -1742,6 +1764,26 @@ fn a_dash_dance_has_a_good_size() {
     }
     let (short, long) = (legs(3)[2], legs(11)[2]);
     assert!(long > short * 1.3, "{short} {long}");
+}
+
+/// Whatever he is doing and however it is broken off, he faces one way or the other, never the viewer.
+#[test]
+fn everyone_always_faces_along_the_line() {
+    use dreamland_fight::bot::{Bot, Level, Policy};
+    for (seed, kinds) in [[Kind::Third, Kind::Robot], [Kind::Flyer, Kind::Third], [Kind::Ball, Kind::Third]]
+        .into_iter()
+        .enumerate()
+    {
+        let mut w = World::new(kinds);
+        let mut bots = [Bot::new(Level::Hard, seed as u32), Bot::new(Level::Hard, seed as u32 + 9)];
+        for _ in 0..3600 {
+            let input = std::array::from_fn(|i| bots[i].act(&w, i));
+            w.step(input);
+            for f in &w.fighters {
+                assert!(f.facing.dot(w.line).abs() > 0.9999, "{:?} {:?} {}", f.kind, f.action, f.facing);
+            }
+        }
+    }
 }
 
 fn w_up(line: Vec2) -> Vec2 {

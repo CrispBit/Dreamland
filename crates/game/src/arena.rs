@@ -3,15 +3,14 @@
 
 use crate::camera::Eye;
 use bevy::camera::primitives::Aabb;
-use bevy::light::{CascadeShadowConfigBuilder, NotShadowCaster};
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::world_serialization::WorldInstanceReady;
 use dreamland_engine::level::part::{Air, Platform, Sky};
 use dreamland_engine::level::{Level, load};
 use dreamland_engine::place::{Place, Places};
-use dreamland_engine::retro::model;
-use dreamland_engine::toon::{Lamps, Toon, ToonExt, ToonParams};
-use dreamland_engine::view::Retro;
+use dreamland_engine::quality::Casts;
+use dreamland_engine::toon::{Toon, ToonExt, ToonParams};
 use dreamland_fight::Arena;
 use dreamland_fight::stage::{Disc, Stage};
 
@@ -20,8 +19,8 @@ pub fn plugin(app: &mut App) {
         .insert_resource(GlobalAmbientLight::default())
         .add_observer(ready)
         .insert_resource(Stages::find())
-        .add_systems(Startup, (build, furnish))
-        .add_systems(Update, (stand, adopt, part));
+        .add_systems(Startup, (build, furnish, stand))
+        .add_systems(Update, (adopt, part));
 }
 
 /// The stages to choose from. The first is the one built in, the rest are levels.
@@ -81,15 +80,8 @@ pub fn enter(places: &mut Places, name: &str) -> Result<Arena, String> {
     of(places.level()).inspect_err(|_| places.go(was))
 }
 
-/// The light of the floating stage. In retro mode it was placed by eye.
+/// The air of the floating stage.
 fn furnish(mut places: ResMut<Places>) {
-    let mut lamps = Lamps {
-        ambient: Vec4::new(0.40, 0.39, 0.50, 0.0),
-        ..default()
-    };
-    lamps.add_sun(Vec3::new(6.0, 11.0, -4.5), Vec3::new(0.86, 0.66, 0.42));
-    lamps.add_sun(Vec3::new(-7.0, 6.0, 9.0), Vec3::new(0.34, 0.38, 0.50));
-    lamps.add_sun(Vec3::new(-9.0, 3.0, -7.0), Vec3::new(0.14, 0.24, 0.44));
     let air = Air {
         sky: Sky::Storm,
         backdrop: Vec3::new(0.012, 0.016, 0.03),
@@ -100,7 +92,7 @@ fn furnish(mut places: ResMut<Places>) {
         music: String::new(),
         ..default()
     };
-    places.furnish(air, lamps);
+    places.furnish(air);
 }
 
 /// The main slab, or one of the platforms over it.
@@ -117,21 +109,10 @@ pub struct Deck {
     clear: ToonParams,
 }
 
-/// Put the stage out, and again when the look changes.
-fn stand(
-    mut commands: Commands,
-    assets: Res<AssetServer>,
-    retro: Res<Retro>,
-    old: Query<Entity, With<Slab>>,
-    mut look: Local<Option<bool>>,
-) {
-    if *look == Some(retro.0) {
-        return;
-    }
-    *look = Some(retro.0);
-    old.iter().for_each(|e| commands.entity(e).despawn());
+/// Put the stage out.
+fn stand(mut commands: Commands, assets: Res<AssetServer>) {
     let mut put = |file: &str, at: Vec3, slab: Slab| {
-        let scene = assets.load(GltfAssetLabel::Scene(0).from_asset(model(file, retro.0)));
+        let scene = assets.load(GltfAssetLabel::Scene(0).from_asset(format!("models/{file}.glb")));
         commands.spawn((
             Place::HOME,
             slab,
@@ -156,14 +137,7 @@ fn build(mut commands: Commands) {
             shadow_maps_enabled: true,
             ..default()
         },
-        CascadeShadowConfigBuilder {
-            // WebGL has one, so there it covers the fight and no more.
-            num_cascades: if dreamland_engine::WEBGL { 1 } else { 3 },
-            first_cascade_far_bound: 14.0,
-            maximum_distance: if dreamland_engine::WEBGL { 40.0 } else { 60.0 },
-            ..default()
-        }
-        .build(),
+        Casts::sun(3, 14.0, 60.0),
         Transform::from_xyz(6.0, 11.0, -4.5).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     for (at, lux, color) in [
@@ -190,8 +164,6 @@ fn ready(
     meshes: Query<&MeshMaterial3d<StandardMaterial>>,
     standard: Res<Assets<StandardMaterial>>,
     mut toons: ResMut<Assets<Toon>>,
-    retro: Res<Retro>,
-    places: Res<Places>,
     mut commands: Commands,
 ) {
     let Ok(slab) = slabs.get(on.entity) else { return };
@@ -205,8 +177,7 @@ fn ready(
                 ..base.clone()
             },
             extension: ToonExt {
-                params: params(places.lamps()),
-                retro: retro.0,
+                params: params(),
                 ..default()
             },
         });
@@ -220,18 +191,17 @@ fn ready(
                     disc,
                     fade: 0.0,
                     material: h,
-                    clear: params(places.lamps()),
+                    clear: params(),
                 },
             ));
         }
     }
 }
 
-fn params(lamps: &Lamps) -> ToonParams {
+fn params() -> ToonParams {
     ToonParams {
         rim: Vec4::ZERO,
         style: Vec4::new(0.2, 4.0, 0.0, 0.0),
-        lamps: *lamps,
         ..default()
     }
 }

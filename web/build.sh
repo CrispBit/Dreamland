@@ -6,7 +6,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 out=${PAGE:-target/page}
 target=${CARGO_TARGET_DIR:-target}
 
-mkdir -p "$out"/assets/{models/retro,levels/retro,ground,music}
+mkdir -p "$out"/assets/{models,levels,ground,music}
 
 # Twice, as which one it draws with is decided when it is built. The page picks.
 make() { # NAME [cargo arguments]
@@ -28,11 +28,9 @@ cp assets/music/*.ogg $out/assets/music/
 # The page only gets a level when somebody goes there, but it still has to be small enough to wait for.
 small() { python3 web/smaller.py "assets/$1" "$out/assets/$1"; }
 for m in third second robot flyer ball remote stage stage_platform; do
-  cp assets/models/retro/$m.glb $out/assets/models/retro/
   small models/$m.glb &
 done
 for l in lab outside practice; do
-  cp assets/levels/retro/$l.glb $out/assets/levels/retro/
   small levels/$l.glb &
 done
 for g in color shape; do small ground/$g.jpg & done

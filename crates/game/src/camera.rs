@@ -26,6 +26,8 @@ pub struct Eye {
     last: (Vec3, Vec3),
     /// How hard, and along what.
     shake: (f32, Vec3),
+    /// How much of that there is to see.
+    pub steady: f32,
     fresh: bool,
     pub wide: bool,
     /// How much wider the lens is where there is no room to back away.
@@ -58,6 +60,7 @@ impl Default for Eye {
             at,
             last: (pos, at),
             shake: (0.0, Vec3::Y),
+            steady: 1.0,
             rest: (at, 12.0),
             fresh: true,
             wide: false,
@@ -190,6 +193,8 @@ fn spawn(mut commands: Commands, target: Option<Res<Target>>) {
         Projection::Perspective(PerspectiveProjection { fov: LENS, ..default() }),
         Transform::default(),
         IsDefaultUiCamera,
+        // Shadows go by it even when it draws into a picture of its own.
+        bevy::camera::ShadowLodOrigin,
     ));
     if dreamland_engine::WEBGL {
         // It has room for only so many lamps in so many parts of the picture, and ours are few.
@@ -329,9 +334,9 @@ fn across(eye: &mut Eye, arena: &Arena, p: [Vec3; 2], line: Vec2) -> (Vec3, Vec3
     let tan = (LENS * 0.5).tan();
     let (wide, high) = (d.dot(right).abs() * 0.5 + ROOM, d.y.abs() * 0.5 + 1.75);
     // The bottom of the picture belongs to the damage panels.
-    let fit = (wide / (tan * WIDE)).max(high / (tan * (1.0 - PANELS)));
+    let fit = Vec2::new(wide / (tan * WIDE), high / (tan * (1.0 - PANELS)));
     let (least, most) = if arena.walled { (9.0, 18.0) } else { (10.0, 36.0) };
-    let far = fit.clamp(least, most);
+    let far = fit.max_element().clamp(least, most);
     // Drift with the action but keep some of the stage in view.
     let mid = if !arena.walled { mid * Vec3::new(0.85, 1.0, 0.85) } else { mid };
     if eye.fresh || eye.swing > 0 {
@@ -348,8 +353,9 @@ fn across(eye: &mut Eye, arena: &Arena, p: [Vec3; 2], line: Vec2) -> (Vec3, Vec3
         rest.0 += right * past(off.dot(right), loose.x) + Vec3::Y * past(off.y, loose.y);
         rest.0 += fwd * off.dot(fwd);
         // Being off the middle costs room at one side.
-        let aside = (mid - rest.0).dot(right).abs() / (tan * WIDE);
-        let far = (fit + aside).clamp(least, most);
+        let off = mid - rest.0;
+        let aside = Vec2::new(off.dot(right).abs() / WIDE, off.y.abs() * 0.85) / tan;
+        let far = (fit + aside).max_element().clamp(least, most);
         rest.1 = rest.1.clamp(far, (far * 1.3).min(most));
         spring(&mut eye.view.0, &mut eye.drift.0, eye.rest.0, 4.5);
         // Quicker to back away than to close in, so nobody leaves the picture.
@@ -384,7 +390,7 @@ fn place(
     let (pos, at) = (eye.last.0.lerp(eye.pos, k), eye.last.1.lerp(eye.at, k));
     let t = time.elapsed_secs() * 60.0;
     // Mostly along the blow, with a little of everything.
-    let (size, along) = eye.shake;
+    let (size, along) = (eye.shake.0 * eye.steady, eye.shake.1);
     let jolt = (along * (t * 1.9).sin() + Vec3::new((t * 1.7).sin(), (t * 2.3).cos(), 0.0) * 0.15) * size;
     *cam.0 = Transform::from_translation(pos + jolt).looking_at(at + jolt, Vec3::Y);
     if let Projection::Perspective(p) = &mut *cam.1
