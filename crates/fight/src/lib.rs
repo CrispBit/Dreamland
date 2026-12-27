@@ -32,7 +32,7 @@ pub mod button {
     pub const GRAB: u8 = 16;
     /// Fast fall, drop through platforms, sink while flying, low attacks.
     pub const DOWN: u8 = 32;
-    /// With a smash from the right stick: it goes where the left stick points, not where you look.
+    /// With a smash from the right stick: it goes where the left stick points.
     pub const AIM: u8 = 64;
 }
 
@@ -41,7 +41,8 @@ pub mod button {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Input {
     pub stick: [i8; 2],
-    /// Right stick: up and down pick high and low attacks, sideways is a smash that way.
+    /// Right stick: up and down pick high and low attacks, left and right are the sides of the
+    /// picture, whichever way the fighter looks.
     pub cstick: [i8; 2],
     pub buttons: u8,
 }

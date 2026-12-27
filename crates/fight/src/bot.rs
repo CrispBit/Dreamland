@@ -32,6 +32,8 @@ pub struct Bot {
     chase: bool,
     /// How it holds the stick while it is hit: 1 away, -1 toward.
     lean: f32,
+    /// Coming down out of a launch: whether it means to tech, and which way.
+    fall: Option<(bool, f32)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -71,6 +73,7 @@ impl Bot {
             string: 0,
             chase: false,
             lean: 1.0,
+            fall: None,
         }
     }
 
@@ -340,17 +343,50 @@ fn busy(f: &Fighter) -> u16 {
 }
 
 impl Bot {
+    /// Tumbling and close to the floor: catch the fall, or miss it.
+    fn tech(&mut self, f: &Fighter, o: &Fighter) -> Option<Input> {
+        let down = -(f.vel.y + f.knock.y);
+        let falls = matches!(f.action, Action::Hurt { tumble: true, .. }) && !f.grounded && f.hitlag == 0;
+        let high = f.pos.y - f.arena.floor(f.pos);
+        if !falls || self.level == Level::Dummy || down <= 0.0 || high < 0.0 || high > down * 9.0 {
+            if !falls {
+                self.fall = None;
+            }
+            return None;
+        }
+        let (will, way) = match self.fall {
+            Some(x) => x,
+            None => {
+                let sure = match self.level {
+                    Level::Hard => 0.75,
+                    Level::Normal => 0.4,
+                    _ => 0.1,
+                };
+                // On the spot, or a roll to either side.
+                let x = (self.roll() < sure, ((self.roll() * 3.0) as i32 - 1) as f32);
+                self.fall = Some(x);
+                // Let go first, so that there is something to press.
+                self.last = 0;
+                return x.0.then(Input::default);
+            }
+        };
+        if !will {
+            return None;
+        }
+        let to = flat(o.pos - f.pos).normalize_or(f.facing);
+        self.last = b::SHIELD;
+        Some(Input::new(to * way, Vec2::ZERO, b::SHIELD))
+    }
+
     /// Go on with a string: whatever reaches them before they can act again. None if nothing does.
-    fn string(&mut self, f: &Fighter, o: &Fighter) -> Option<Input> {
+    fn string(&mut self, world: &World, f: &Fighter, o: &Fighter) -> Option<Input> {
         let Action::Hurt { frames, .. } = o.action else { return None };
         let left = frames.saturating_sub(o.frame) + o.hitlag;
         let wait = busy(f);
-        // Let the landing of an aerial come early.
         let aerial = !f.grounded && f.move_data().is_some();
         if wait > 0 {
-            let low = aerial && f.vel.y < 0.0 && f.pos.y - f.arena.floor(f.pos) < 0.7 && self.level != Level::Easy;
             let to = flat(ahead(o, 8) - f.pos);
-            let mut buttons = if low { self.tap(b::SHIELD) } else { 0 };
+            let mut buttons = 0;
             if aerial && f.vel.y < 0.0 && f.hit_groups != 0 && !f.fast_fall && o.pos.y < f.pos.y + 0.3 {
                 buttons |= self.tap(b::DOWN);
             }
@@ -403,7 +439,7 @@ impl Bot {
         if d < 1.35 && h.abs() < 0.9 {
             // Hard when it would finish them, otherwise whatever is quick.
             return if ready || d > 0.9 {
-                go(dir, Vec2::X, 0)
+                go(dir, world.side(dir), 0)
             } else {
                 go(Vec2::ZERO, Vec2::ZERO, b::ATTACK)
             };
@@ -487,6 +523,9 @@ impl Policy for Bot {
             self.chase = o.strung > 0 && self.roll() < will;
             self.lean = if self.roll() < 0.7 { 1.0 } else { -1.0 };
         }
+        if let Some(i) = self.tech(f, o) {
+            return i;
+        }
         if f.kind == Kind::Flyer {
             if self.level == Level::Dummy {
                 return Input::default();
@@ -516,11 +555,11 @@ impl Policy for Bot {
         let able = !f.helpless()
             && !matches!(
                 f.action,
-                Action::Holding { .. } | Action::Down | Action::GetUp { .. } | Action::Ledge
+                Action::Holding { .. } | Action::Down | Action::GetUp { .. } | Action::Tech { .. } | Action::Ledge
             );
         if self.chase
             && able
-            && let Some(i) = self.string(f, o)
+            && let Some(i) = self.string(world, f, o)
         {
             return i;
         }
@@ -628,7 +667,7 @@ impl Policy for Bot {
                                 }
                             } else if self.left <= 18 && self.left > 2 {
                                 (self.wait, self.left) = (0, 2);
-                                let i = Input::new(Vec2::ZERO, Vec2::new(1.0, 0.0), 0);
+                                let i = Input::new(Vec2::ZERO, world.side(dir), 0);
                                 self.last = 0;
                                 return i;
                             }

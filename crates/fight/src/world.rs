@@ -196,7 +196,9 @@ impl World {
         self.time += 1;
         for i in 0..2 {
             let (ahead, gap) = self.ahead(i);
-            (self.fighters[i].ahead, self.fighters[i].gap) = (ahead, gap);
+            let right = if ahead.dot(self.line) < 0.0 { -ahead } else { ahead };
+            let f = &mut self.fighters[i];
+            (f.ahead, f.gap, f.right) = (ahead, gap, right);
         }
         let inputs = [0, 1].map(|i| self.steer(i, inputs[i]));
         for (f, input) in self.fighters.iter_mut().zip(inputs) {
@@ -250,6 +252,11 @@ impl World {
         (near.lerp(d / gap, k).normalize_or(near), gap)
     }
 
+    /// The right stick pushed to the side that `way` is on.
+    pub fn side(&self, way: Vec2) -> Vec2 {
+        if way.dot(self.line) < 0.0 { Vec2::NEG_X } else { Vec2::X }
+    }
+
     /// As in Tekken, left and right go along the line between the two, and up and down go round the other.
     /// On the ground it is one or the other. In the air both together are fine, but nearly straight is
     /// straight. Hanging on an edge, what counts is where the stage is.
@@ -267,9 +274,8 @@ impl World {
             (x, y) = (0.0, s.length() * y.signum());
         }
         // The line as it runs right now, not as the picture has it.
-        let line = if f.ahead.dot(self.line) < 0.0 { -f.ahead } else { f.ahead };
         Input {
-            stick: Input::new(line * x + up(line) * y, Vec2::ZERO, 0).stick,
+            stick: Input::new(f.right * x + up(f.right) * y, Vec2::ZERO, 0).stick,
             ..input
         }
     }
@@ -313,6 +319,7 @@ impl World {
             !matches!(
                 f.action,
                 Action::Roll { .. }
+                    | Action::Tech { .. }
                     | Action::Held
                     | Action::Holding { .. }
                     | Action::Throwing { .. }

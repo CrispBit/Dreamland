@@ -40,7 +40,8 @@ enum Show {
     Menu,
     /// Lesson times ten, plus the step.
     /// Which, and whether with the keyboard only.
-    Training(Vec<u32>, bool),
+    /// Which steps, whether for the keyboard alone, and whether as a film.
+    Training(Vec<u32>, bool, bool),
     Fight(Vec<u32>, bool),
     /// Ticks after each blow to look at.
     Hits(Vec<u32>),
@@ -96,7 +97,10 @@ impl Plan {
         let ticks = || extra.split(',').filter_map(|s| s.parse().ok()).collect::<Vec<u32>>();
         let show = match args.get(2).map(String::as_str) {
             Some("menu") => Show::Menu,
-            Some("training") => Show::Training(ticks(), args.get(4).is_some_and(|a| a == "alone")),
+            Some("training") => {
+                let with = |w: &str| args.iter().skip(4).any(|a| a == w);
+                Show::Training(ticks(), with("alone"), with("film"))
+            }
             Some("moves") => Show::Moves(match extra.as_str() {
                 "robot" => Kind::Robot,
                 "flyer" => Kind::Flyer,
@@ -479,13 +483,13 @@ fn tour(w: &World) -> Input {
         140..=152 => go(east, b::JUMP),
         160..=170 => go(east, b::JUMP),
         171..=214 => go(Vec2::ZERO, down),
-        // A short hop into an attack, falling fast, cancelling the landing.
+        // A short hop into an attack, falling fast.
         215..=216 => go(-east, b::JUMP),
         222 => go(Vec2::ZERO, b::ATTACK),
-        217..=250 => go(-east * 0.5, down | if f.pos.y < 0.5 && f.vel.y < 0.0 { b::SHIELD } else { 0 }),
+        217..=250 => go(-east * 0.5, down),
         // Wavedash.
         255..=256 => go(Vec2::ZERO, b::JUMP),
-        260 => go(east, b::SHIELD),
+        261 => go(east, b::SHIELD),
         251..=284 => go(Vec2::ZERO, 0),
         // A combo: kick up, follow, kick up again, for as long as it keeps landing.
         _ if !f.grounded => {
@@ -694,10 +698,10 @@ fn run(
     let mut done = false;
     match &show {
         // Each lesson asked for is shown being done.
-        Show::Training(all, alone) => {
-            const LONG: u32 = 130;
+        Show::Training(all, alone, film) => {
+            let long = if *film { 330 } else { 130 };
             let now = frame.saturating_sub(WARMUP);
-            let (i, t) = ((now / LONG) as usize, now % LONG);
+            let (i, t) = ((now / long) as usize, now % long);
             match all.get(i) {
                 Some(n) if t == 0 && frame >= WARMUP => {
                     let (lesson, step) = ((n / 10) as usize, (n % 10) as usize);
@@ -711,7 +715,8 @@ fn run(
                         next.set(Screen::Fight);
                     }
                 }
-                Some(n) if [70, 120].contains(&t) => shot(&mut commands, format!("lesson-{n}-{t}")),
+                Some(n) if *film && t % 2 == 0 => shot(&mut commands, format!("lesson-{n}-{t:03}")),
+                Some(n) if !film && [70, 120].contains(&t) => shot(&mut commands, format!("lesson-{n}-{t}")),
                 None if t == 1 => {
                     commands.queue(|w: &mut bevy::prelude::World| {
                         w.resource_scope(|w, mut t: Mut<crate::training::Training>| t.open(&mut w.resource_mut::<Match>()));

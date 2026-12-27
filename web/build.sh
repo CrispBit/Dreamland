@@ -23,7 +23,7 @@ make() { # NAME [cargo arguments]
 make webgl
 make webgpu --features webgpu
 
-cp -r assets/{fonts,portraits,saves,shaders,sounds} $out/assets/
+cp -r assets/{fonts,portraits,saves,shaders,sounds,stages} $out/assets/
 cp assets/music/*.ogg $out/assets/music/
 # The page only gets a level when somebody goes there, but it still has to be small enough to wait for.
 small() { python3 web/smaller.py "assets/$1" "$out/assets/$1"; }

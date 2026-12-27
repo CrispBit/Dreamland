@@ -118,8 +118,7 @@ fn conduct(
     }
     for (e, mut t, sink) in &mut tracks {
         let wanted = [song, air].into_iter().flatten().find(|w| w.0 == t.name);
-        let is_song = matches!(t.name.as_str(), "main-menu" | "fight");
-        let to = wanted.map_or(0.0, |w| w.1 * gain(&t.name) * if is_song { setup.music } else { 1.0 });
+        let to = wanted.map_or(0.0, |w| w.1 * gain(&t.name) * setup.music);
         // Down quickly for a blow, back up slowly.
         let speed = match (wanted.is_some(), to < t.level) {
             (true, true) => 18.0,

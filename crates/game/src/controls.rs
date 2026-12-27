@@ -7,6 +7,7 @@
 use crate::Match;
 use crate::binds::{Act, Binds, Press};
 use crate::camera::Eye;
+use crate::select::Device;
 use bevy::input::gamepad::{AxisSettings, GamepadSettings};
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
@@ -14,7 +15,11 @@ use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use dreamland_fight::{Action, Fighter, Input, Move, button as b};
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<Controls>().add_systems(Update, (plug, read, catch).chain());
+    app.init_resource::<Controls>().init_resource::<Second>().add_systems(
+        RunFixedMainLoop,
+        // Before the fight moves on, or everything pressed would wait for the next picture.
+        (plug, read, catch).chain().in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
+    );
 }
 
 #[derive(Resource, Default)]
@@ -33,6 +38,8 @@ pub struct Controls {
     pub aim: Option<Vec2>,
     /// How far the mouse has turned the view on foot, in radians, since it was last asked.
     look: Vec2,
+    /// Held since before it meant anything, so it means nothing until it is let go.
+    numb: Held,
     /// The browser has just let go of the mouse: somebody pressed Esc.
     pub freed: bool,
 }
@@ -56,6 +63,13 @@ impl Controls {
 
     pub fn looked(&mut self) -> Vec2 {
         std::mem::take(&mut self.look)
+    }
+
+    /// Forget what is pressed: it was for a menu.
+    pub fn let_go(&mut self) {
+        (self.held, self.tapped, self.flicked) = (0, 0, None);
+        (self.stick, self.cstick) = (Vec2::ZERO, Vec2::ZERO);
+        self.numb = self.acts;
     }
 
     pub fn take(&mut self) -> Input {
@@ -289,13 +303,14 @@ const LOOK: f32 = 0.0028;
 fn catch(
     eye: Res<Eye>,
     binds: Res<Binds>,
+    paused: Option<Res<crate::pause::Pause>>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut c: ResMut<Controls>,
     mut had: Local<bool>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
     for (w, mut o) in &mut windows {
-        let on = eye.walk && !binds.alone && w.focused;
+        let on = eye.walk && !binds.alone && w.focused && paused.is_none();
         // A page may be refused the mouse, and loses it again on Esc. A click asks once more.
         let has = held_by_page();
         let lost = on && has == Some(false);
@@ -328,9 +343,40 @@ fn pointing(window: &Window, cam: &Camera, at: &GlobalTransform, f: &Fighter) ->
     (d.length() > 0.04).then(|| d.normalize())
 }
 
+/// The second player's, when there are two.
+#[derive(Resource, Default)]
+pub struct Second(pub Controls);
+
+/// What is remembered of the hands on a device.
+#[derive(Default)]
+pub struct Grip {
+    past: Past,
+    /// Whether the hand is on the mouse.
+    mouse: bool,
+    /// What was last aimed, and when.
+    last: (f32, Held),
+    /// A controller that is there, so that one that goes missing is noticed.
+    there: bool,
+}
+
+/// Everything there is to press.
+struct Things<'a> {
+    keys: &'a ButtonInput<KeyCode>,
+    mouse: &'a ButtonInput<MouseButton>,
+    moved: Vec2,
+    pads: Vec<(Entity, &'a Gamepad)>,
+    binds: &'a Binds,
+    window: Option<&'a Window>,
+    cam: Option<(&'a Camera, &'a GlobalTransform)>,
+    film: Option<Vec2>,
+    eye: &'a Eye,
+    now: f32,
+}
+
 #[allow(clippy::too_many_arguments)]
-fn read(
+pub fn read(
     mut c: ResMut<Controls>,
+    mut second: ResMut<Second>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     moved: Res<AccumulatedMouseMotion>,
@@ -338,56 +384,110 @@ fn read(
     cam: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     m: Option<Res<Match>>,
     time: Res<Time<Real>>,
-    pads: Query<&Gamepad>,
+    pads: Query<(Entity, &Gamepad)>,
     binds: Res<Binds>,
     eye: Res<Eye>,
     film: Option<Res<Hand>>,
-    mut past: Local<Past>,
-    // Whether the hand is on the mouse, and when it was last used for something.
-    mut hand: Local<(bool, f32, Held)>,
+    mut grips: Local<[Grip; 2]>,
 ) {
-    let now = time.elapsed_secs();
-    hand.0 |= moved.delta.length() > 2.0 || mouse.get_just_pressed().next().is_some();
+    let all = Things {
+        keys: &keys,
+        mouse: &mouse,
+        moved: moved.delta,
+        pads: pads.iter().collect(),
+        binds: &binds,
+        window: window.single().ok(),
+        cam: cam.iter().next(),
+        film: film.map(|h| h.0),
+        eye: &eye,
+        now: time.elapsed_secs(),
+    };
+    let [one, two] = &mut *grips;
+    let fighter = |i: usize| m.as_ref().map(|m| &m.fight.fighters[i]);
+    match m.as_ref().and_then(|m| m.seats) {
+        Some(seats) => {
+            sit(seats[0], &mut c, one, fighter(0), &all);
+            sit(seats[1], &mut second.0, two, fighter(1), &all);
+            // Either may lose their controller, and one place looks for it.
+            c.freed |= std::mem::take(&mut second.0.freed);
+        }
+        None => {
+            let me = m.as_ref().and_then(|m| m.human()).and_then(fighter);
+            sit(Device::Any, &mut c, one, me, &all);
+        }
+    }
+}
+
+/// One player at their device.
+fn sit(d: Device, c: &mut Controls, grip: &mut Grip, me: Option<&Fighter>, all: &Things) {
+    let Things {
+        keys,
+        mouse,
+        binds,
+        eye,
+        now,
+        ..
+    } = *all;
+    let desk = matches!(d, Device::Any | Device::Desk);
+    let pads = || {
+        all.pads
+            .iter()
+            .filter(move |(e, _)| d == Device::Any || d == Device::Pad(*e))
+            .map(|(_, p)| *p)
+    };
+    if let Device::Pad(_) = d {
+        // Its plug came out: that stops the fight, the same as Esc.
+        let there = pads().next().is_some();
+        c.freed |= grip.there && !there;
+        grip.there = there;
+    }
+    grip.mouse |= desk && (all.moved.length() > 2.0 || mouse.get_just_pressed().next().is_some());
     let (mut held, mut new) = (Held::default(), Held::default());
+    let mut press = |a: Act, on: bool, fresh: bool, by_mouse: bool| {
+        if on {
+            held = held.with(a);
+        }
+        if fresh {
+            new = new.with(a);
+            // Attacking with a key when it could be the mouse: no hand on it, so it points nowhere.
+            if matches!(a, Act::Attack | Act::Special) && !by_mouse {
+                grip.mouse = false;
+            }
+            if AIMED.contains(&a) {
+                grip.last = (now, Held::of(&[a]));
+            }
+        }
+    };
     for a in Act::ALL {
         for p in binds.all(a) {
-            let (on, fresh) = match p {
-                Press::Key(k) => (keys.pressed(k), keys.just_pressed(k)),
-                Press::Mouse(m) => (mouse.pressed(m), mouse.just_pressed(m)),
-                Press::Pad(g) => (pads.iter().any(|p| p.pressed(g)), pads.iter().any(|p| p.just_pressed(g))),
-            };
-            if on {
-                held = held.with(a);
-            }
-            if fresh {
-                new = new.with(a);
-                // Attacking with a key when it could be the mouse: no hand on it, so it points nowhere.
-                if matches!(a, Act::Attack | Act::Special) && !matches!(p, Press::Mouse(_)) {
-                    hand.0 = false;
-                }
-                if AIMED.contains(&a) {
-                    (hand.1, hand.2) = (now, Held::of(&[a]));
-                }
+            match p {
+                Press::Key(k) if desk => press(a, keys.pressed(k), keys.just_pressed(k), false),
+                Press::Mouse(m) if desk => press(a, mouse.pressed(m), mouse.just_pressed(m), true),
+                Press::Pad(g) => press(a, pads().any(|p| p.pressed(g)), pads().any(|p| p.just_pressed(g)), false),
+                _ => {}
             }
         }
     }
-    let me = m.as_ref().and_then(|m| m.human().map(|i| &m.fight.fighters[i]));
+    let every = held;
+    c.numb.0 &= held.0;
+    held.0 &= !c.numb.0;
+    let recent = if now - grip.last.0 < RECENT { grip.last.1 } else { Held::default() };
+    let recent = recent.and(held.smash());
     let aim = me
-        .filter(|_| film.is_none() && hand.0 && !binds.alone)
-        .and_then(|f| pointing(window.single().ok()?, cam.iter().next()?.0, cam.iter().next()?.1, f));
-    let aim = film.map(|h| h.0).or(aim);
-    let (mut stick, mut cstick) = held.sticks(&mut past);
+        .filter(|_| all.film.is_none() && grip.mouse && !binds.alone && desk)
+        .and_then(|f| pointing(all.window?, all.cam?.0, all.cam?.1, f));
+    let aim = all.film.filter(|_| desk).or(aim);
+    let (mut stick, mut cstick) = held.sticks(&mut grip.past);
     // While being hit it is the keys that count, unless a button of the mouse says otherwise.
-    let holds = AIMED.iter().any(|a| binds.mouse(*a).iter().any(|m| mouse.pressed(*m)));
+    let holds = desk && AIMED.iter().any(|a| binds.mouse(*a).iter().any(|m| mouse.pressed(*m)));
     let steer = match me {
         Some(f) if holds && matches!(f.action, Action::Hurt { .. }) => Steer::Bend,
         Some(f) => steers(f),
         None => Steer::No,
     };
-    let recent = if now - hand.1 < RECENT { hand.2 } else { Held::default() };
     let buttons;
-    (stick, cstick, buttons) = aimed(recent.and(held.smash()), (stick, cstick, held.buttons()), aim, steer);
-    for pad in &pads {
+    (stick, cstick, buttons) = aimed(recent, (stick, cstick, held.buttons()), aim, steer);
+    for pad in pads() {
         let (mut left, mut right) = (tilt(pad.left_stick()), tilt(pad.right_stick()));
         if binds.swap {
             std::mem::swap(&mut left, &mut right);
@@ -399,7 +499,7 @@ fn read(
             cstick = right;
         }
     }
-    c.acts = held;
+    c.acts = every;
     c.screen = stick;
     c.stick = turned(stick, eye.forward);
     let cstick = cstick.clamp_length_max(1.0);
@@ -407,9 +507,9 @@ fn read(
         c.flicked = Some(cstick);
     }
     c.cstick = cstick;
-    c.aim = aim;
+    c.aim = aim.filter(|_| desk);
     c.look = if eye.walk && !binds.alone {
-        c.look + moved.delta * LOOK
+        c.look + all.moved * LOOK
     } else {
         Vec2::ZERO
     };
@@ -467,6 +567,56 @@ mod tests {
             app.update();
             assert_eq!(app.world_mut().resource_mut::<Controls>().take().buttons, 0, "{g:?} let go");
         }
+    }
+
+    /// Two players: what one presses is nothing to the other.
+    #[test]
+    fn each_has_their_own_device() {
+        use bevy::input::ButtonState;
+        use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
+        let (mut app, pad) = plugged();
+        let kind = dreamland_fight::Kind::Third;
+        let mut m = Match::new([kind; 2], [None, None]);
+        // Seen from the side, the first on the left.
+        let right = m.fight.fighters[0].facing;
+        let right = Vec2::new(right.x, right.y);
+        app.world_mut().resource_mut::<Eye>().forward = Vec2::new(right.y, -right.x);
+        m.seats = Some([Device::Desk, Device::Pad(pad)]);
+        app.insert_resource(m);
+        let key = |app: &mut App, key_code, state| {
+            app.world_mut().write_message(KeyboardInput {
+                key_code,
+                logical_key: Key::Unidentified(NativeKey::Unidentified),
+                state,
+                text: None,
+                repeat: false,
+                window: Entity::PLACEHOLDER,
+            });
+        };
+        button(&mut app, pad, GamepadButton::South, 1.0);
+        app.update();
+        let take = |app: &mut App| {
+            [
+                app.world_mut().resource_mut::<Controls>().take(),
+                app.world_mut().resource_mut::<Second>().0.take(),
+            ]
+        };
+        assert_eq!(take(&mut app).map(|i| i.buttons), [0, b::ATTACK]);
+        button(&mut app, pad, GamepadButton::South, 0.0);
+        key(&mut app, KeyCode::KeyA, ButtonState::Pressed);
+        app.update();
+        let [a, c] = take(&mut app).map(|i| i.stick());
+        assert!(a.dot(right) < -0.9 && c == Vec2::ZERO, "{a} {c}");
+        key(&mut app, KeyCode::KeyA, ButtonState::Released);
+        axis(&mut app, pad, GamepadAxis::LeftStickX, 1.0);
+        app.update();
+        let [a, c] = take(&mut app).map(|i| i.stick());
+        assert!(a == Vec2::ZERO && c.dot(right) > 0.9, "{a} {c}");
+        // A controller that goes missing stops the fight.
+        assert!(!app.world().resource::<Controls>().freed);
+        app.world_mut().entity_mut(pad).remove::<Gamepad>();
+        app.update();
+        assert!(app.world().resource::<Controls>().freed);
     }
 
     /// Down and up again between two ticks still counts, once.

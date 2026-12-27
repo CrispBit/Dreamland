@@ -227,7 +227,7 @@ fn follow(
     };
     // Whoever is out for good is nowhere: stay with the other.
     let pa = if matches!(a.action, Action::Out) { soon(c) } else { soon(a) };
-    let behind = m.human().is_some() && setup.view == View::Behind && lesson.is_none();
+    let behind = m.human().is_some() && m.seats.is_none() && setup.view == View::Behind && lesson.is_none();
     let pc = if matches!(c.action, Action::Out) { pa } else { soon(c) };
     let to = Vec2::new(pc.x - pa.x, pc.z - pa.z);
     let (pos, at) = if behind {
@@ -354,8 +354,13 @@ fn idle(time: Res<Time>, mut eye: ResMut<Eye>) {
     eye.zoom_to(true);
 }
 
-fn place(eye: Res<Eye>, fixed: Res<Time<Fixed>>, time: Res<Time>, mut cam: Single<(&mut Transform, &mut Projection), With<Camera3d>>) {
-    let k = fixed.overstep_fraction();
+fn place(
+    eye: Res<Eye>,
+    between: Res<crate::pace::Between>,
+    time: Res<Time>,
+    mut cam: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
+) {
+    let k = between.0;
     let (pos, at) = (eye.last.0.lerp(eye.pos, k), eye.last.1.lerp(eye.at, k));
     let t = time.elapsed_secs() * 60.0;
     // Mostly along the blow, with a little of everything.

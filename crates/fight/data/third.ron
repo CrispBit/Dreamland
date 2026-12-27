@@ -115,14 +115,14 @@
             ],
         ),
         Nair: (
-            total: 38, iasa: 34, landing_lag: 14, auto_cancel: (3, 30),
+            total: 38, iasa: 34, landing_lag: 7, auto_cancel: (3, 30),
             hits: [
                 (frames: (4, 8), a: On(calf_l), b: On(foot_l), radius: 0.42, damage: 11, angle: 58, base: 26, growth: 78),
                 (frames: (9, 24), a: On(calf_l), b: On(foot_l), radius: 0.34, damage: 7, angle: 66, base: 22, growth: 72),
             ],
         ),
         Fair: (
-            total: 38, iasa: 34, landing_lag: 18, auto_cancel: (5, 31), energy: 2,
+            total: 38, iasa: 34, landing_lag: 9, auto_cancel: (5, 31), energy: 2,
             hits: [
                 (frames: (8, 11), a: On(hand_l), b: On(hand_r), radius: 0.42, damage: 13, angle: 40, base: 28, growth: 94, electric: true),
                 // Late it only holds them up, for something else.
@@ -130,20 +130,20 @@
             ],
         ),
         Bair: (
-            total: 36, iasa: 32, landing_lag: 17, auto_cancel: (4, 27),
+            total: 36, iasa: 32, landing_lag: 8, auto_cancel: (4, 27),
             hits: [
                 (frames: (6, 9), a: On(calf_l), b: On(foot_l), radius: 0.38, damage: 14, angle: 142, base: 26, growth: 98),
                 (frames: (10, 16), a: On(calf_l), b: On(foot_l), radius: 0.32, damage: 9, angle: 142, base: 18, growth: 92),
             ],
         ),
         Uair: (
-            total: 34, iasa: 30, landing_lag: 15, auto_cancel: (3, 26),
+            total: 34, iasa: 30, landing_lag: 7, auto_cancel: (3, 26),
             hits: [
                 (frames: (5, 10), a: On(foot_l), b: On(foot_r), radius: 0.45, damage: 11, angle: 84, base: 26, growth: 96),
             ],
         ),
         Dair: (
-            total: 44, iasa: 40, landing_lag: 22, auto_cancel: (5, 36), energy: 2,
+            total: 44, iasa: 40, landing_lag: 11, auto_cancel: (5, 36), energy: 2,
             hits: [
                 (frames: (12, 15), a: On(foot_l), b: On(foot_r), radius: 0.42, damage: 14, angle: -78, base: 22, growth: 92, electric: true),
                 (frames: (16, 22), a: On(foot_l), b: On(foot_r), radius: 0.35, damage: 9, angle: 65, base: 18, growth: 80),
@@ -153,7 +153,7 @@
             total: 36, iasa: 33, landing_lag: 4, energy: 7,
         ),
         Rush: (
-            total: 40, iasa: 38, after_hit: 21, landing_lag: 18, energy: 12,
+            total: 40, iasa: 38, after_hit: 21, landing_lag: 9, energy: 12,
             hits: [
                 (frames: (10, 19), a: On(pelvis), b: On(head), radius: 0.5, damage: 10, angle: 72, base: 54, growth: 64, electric: true),
             ],
@@ -168,12 +168,12 @@
             ],
         ),
         Discharge: (
-            total: 50, iasa: 46, landing_lag: 18,
+            total: 50, iasa: 46, landing_lag: 9,
         ),
 
         // Out of flight.
         SkySpin: (
-            total: 34, iasa: 30, landing_lag: 10, energy: 4,
+            total: 34, iasa: 30, landing_lag: 5, energy: 4,
             hits: [
                 (frames: (4, 6), a: On(hand_l), b: On(hand_r), radius: 0.55, damage: 3, angle: 88, base: 24, growth: 0, electric: true, drag: 8),
                 (frames: (10, 12), a: On(hand_l), b: On(hand_r), radius: 0.55, damage: 3, angle: 88, base: 24, growth: 0, group: 1, electric: true, drag: 8),
@@ -181,20 +181,20 @@
             ],
         ),
         SkyLance: (
-            total: 32, iasa: 27, landing_lag: 12, energy: 5,
+            total: 32, iasa: 27, landing_lag: 6, energy: 5,
             hits: [
                 (frames: (7, 11), a: On(pelvis), b: On(hand_r), radius: 0.4, damage: 11, angle: 48, base: 30, growth: 84, electric: true),
                 (frames: (12, 17), a: On(pelvis), b: On(hand_r), radius: 0.36, damage: 7, angle: 58, base: 24, growth: 72, electric: true),
             ],
         ),
         SkyArc: (
-            total: 32, iasa: 27, landing_lag: 12, energy: 4,
+            total: 32, iasa: 27, landing_lag: 6, energy: 4,
             hits: [
                 (frames: (5, 13), a: On(foot_l), b: On(foot_r), radius: 0.48, damage: 10, angle: 84, base: 32, growth: 86, electric: true),
             ],
         ),
         SkyDrop: (
-            total: 46, iasa: 42, landing_lag: 18, energy: 6,
+            total: 46, iasa: 42, landing_lag: 9, energy: 6,
             hits: [
                 (frames: (10, 15), a: On(calf_r), b: On(foot_r), radius: 0.46, damage: 13, angle: -72, base: 26, growth: 86, electric: true),
                 (frames: (16, 34), a: On(calf_r), b: On(foot_r), radius: 0.42, damage: 10, angle: 72, base: 34, growth: 70, electric: true),

@@ -77,7 +77,7 @@ const THIRD: Stats = Stats {
     dash: 1.95 * U,
     run: 2.0 * U,
     traction: 0.08 * U,
-    jump_squat: 3,
+    jump_squat: 4,
     short_hop: 2.15 * U,
     full_hop: 3.7 * U,
     air_jump: 3.5 * U,

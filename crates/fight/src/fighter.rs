@@ -17,8 +17,10 @@ const LOW_ENERGY: f32 = 22.0;
 pub const SHIELD_MAX: f32 = 60.0;
 pub const STOCKS: u8 = 3;
 const BLACKOUT_FRAMES: u16 = 150;
-const L_CANCEL_WINDOW: u16 = 7;
+/// Shield this many frames before the floor or a wall, and you catch yourself.
 const TECH_WINDOW: u16 = 20;
+/// Presses this soon after one that counted do not: it has to be timed, not mashed.
+const TECH_REST: u16 = 40;
 const BUFFER: u16 = 6;
 /// How far one push of the stick moves someone frozen by a hit. This is smash DI.
 pub const PUSH: f32 = 3.0 * U;
@@ -33,6 +35,15 @@ const FLAILING: f32 = 2.4;
 const FLAIL_WORTH: f32 = 0.2;
 /// Frames a light hit leaves someone open for who was lying down.
 const RESET: u16 = 22;
+/// Speed on a frame of a roll that takes `long` frames and goes `far`: a push off at once, and
+/// it runs out by itself.
+fn glide(frame: u16, long: u16, far: f32) -> f32 {
+    let t = (f32::from(frame) / f32::from(long)).min(1.0);
+    12.0 * t * (1.0 - t) * (1.0 - t) * far / f32::from(long)
+}
+
+/// How hard a fresh shield stops a run, in times the usual grip.
+const BRAKE: f32 = 6.0;
 /// Frames after a hold in which nobody can be grabbed again.
 pub const GRAB_REST: u16 = 60;
 /// How much of its damage a move loses for each of the last nine hits that was the same move, the
@@ -117,6 +128,10 @@ pub enum Action {
     GetUp {
         dir: Vec2,
     },
+    /// Landed on hands and feet out of a launch, on the spot or rolling off to a side.
+    Tech {
+        dir: Vec2,
+    },
     Ledge,
     Climb {
         from: Vec3,
@@ -150,6 +165,8 @@ pub struct Fighter {
     /// The way to the opponent, and how far off they are. Set by the world on every frame.
     pub ahead: Vec2,
     pub gap: f32,
+    /// To the right along the line, as the camera has it. Set by the world on every frame.
+    pub right: Vec2,
     /// Always at its start value for fighters without an energy meter.
     pub energy: f32,
     /// How rested the flyer's leaves are, up to 100.
@@ -186,6 +203,8 @@ pub struct Fighter {
     /// What it meets the stage with.
     pub ecb: Ecb,
     pub mash: u16,
+    /// Frames since the shield press that may still catch a fall.
+    tech: u16,
     /// What its last hits were, the newest first.
     recent: [u8; 9],
     /// How fresh the move it is hitting with was.
@@ -215,11 +234,12 @@ pub enum Cue {
     AirJump,
     Land,
     Dash,
+    /// Stopped short by a shield.
+    Brake,
     Sidestep,
     FastFall,
     FlyStart,
     Dodge,
-    LCancel,
     Swing(Move),
     Fire,
     Discharge(f32),
@@ -270,6 +290,7 @@ impl Fighter {
             percent: 0.0,
             ahead: facing,
             gap: 0.0,
+            right: facing,
             energy: START_ENERGY,
             lift: 100.0,
             spent: false,
@@ -296,6 +317,7 @@ impl Fighter {
             perch: Arena::floating().floor_disc(),
             ecb: Ecb::standing(kind),
             mash: 0,
+            tech: 999,
             recent: [0; 9],
             fresh: 1.0,
             grab_proof: 0,
@@ -390,6 +412,7 @@ impl Fighter {
                 Action::Roll { .. } => (4..=19).contains(&self.frame),
                 Action::AirDodge { .. } => (4..=29).contains(&self.frame),
                 Action::GetUp { .. } => self.frame <= 22,
+                Action::Tech { .. } => self.frame <= 20,
                 Action::Climb { .. } => self.frame <= 24,
                 Action::Respawn | Action::Out => true,
                 _ => false,
@@ -464,6 +487,11 @@ impl Fighter {
                 false if self.hitlag > 0 => self.since[i],
                 false => self.since[i].saturating_add(1),
             };
+        }
+        if self.pressed(b::SHIELD) && self.tech > TECH_REST {
+            self.tech = 0;
+        } else if self.hitlag == 0 {
+            self.tech = self.tech.saturating_add(1);
         }
         self.jump_held = if input.held(b::JUMP) { self.jump_held.saturating_add(1) } else { 0 };
         if self.input.buttons & !self.last.buttons != 0 {
@@ -690,7 +718,7 @@ impl Fighter {
                 if along > 0.0 {
                     self.facing = to;
                 }
-                if (along > 0.0 || self.buffered(b::JUMP)) && self.ground_options(target, false) {
+                if (along > 0.0 || self.buffered(b::JUMP) || self.input.held(b::SHIELD)) && self.ground_options(target, false) {
                     return;
                 }
                 if along > s.run * 0.7 || self.frame > 30 {
@@ -783,8 +811,10 @@ impl Fighter {
                     self.events.push(Cue::WornOut);
                     return self.break_shield();
                 }
-                if s.can_grab && self.buffered(b::GRAB) {
+                // Attack grabs too, as in Melee. Whoever has no hands for it kicks.
+                if s.can_grab && (self.buffered(b::GRAB) || self.buffered(b::ATTACK)) {
                     self.eat(b::GRAB);
+                    self.eat(b::ATTACK);
                     self.set(Action::Grab);
                 } else if self.buffered(b::ATTACK) {
                     self.eat(b::ATTACK);
@@ -795,7 +825,7 @@ impl Fighter {
                 } else if self.input.held(b::DOWN) && self.last.held(b::DOWN) && self.since[5] < 6 {
                     self.set(Action::SpotDodge);
                     self.events.push(Cue::Dodge);
-                } else if stick.length() > 0.8 && self.last.stick().length() < 0.8 && self.frame > 2 {
+                } else if stick.length() > 0.8 && self.last.stick().length() < 0.8 {
                     self.set(Action::Roll { dir: stick.normalize() });
                     self.events.push(Cue::Dodge);
                 } else if !self.input.held(b::SHIELD) && self.frame > 7 {
@@ -857,6 +887,11 @@ impl Fighter {
             }
             Action::GetUp { .. } => {
                 if self.frame >= 30 {
+                    self.set(Action::Idle);
+                }
+            }
+            Action::Tech { dir } => {
+                if self.frame >= if dir == Vec2::ZERO { 24 } else { 34 } {
                     self.set(Action::Idle);
                 }
             }
@@ -931,6 +966,14 @@ impl Fighter {
             return true;
         }
         if self.input.held(b::SHIELD) && self.shield > 4.0 {
+            if !standing {
+                // Dug in out of a run: it stops him, facing the way the stick is held.
+                let stick = self.input.stick();
+                if stick.length() > 0.5 && self.around(stick).is_none() {
+                    self.facing = stick.normalize();
+                }
+                self.events.push(Cue::Brake);
+            }
             self.set(Action::Shield);
             return true;
         }
@@ -1034,6 +1077,8 @@ impl Fighter {
             return false;
         }
         self.eat(b::ATTACK);
+        // The right stick hits to the side it is pushed to: forward or back, whichever that is.
+        let stick = self.sideways().unwrap_or(stick);
         let along = if stick.length() > 0.3 {
             stick.normalize().dot(self.facing)
         } else {
@@ -1124,6 +1169,13 @@ impl Fighter {
         true
     }
 
+    /// The way the right stick is pushed sideways: that side of the picture, however the fighter stands.
+    /// With the aimed smash it is the left stick that says where.
+    fn sideways(&self) -> Option<Vec2> {
+        let c = self.input.cstick();
+        (c.x.abs() > 0.5 && c.x.abs() >= c.y.abs() && !self.input.held(b::AIM)).then(|| self.right * c.x.signum())
+    }
+
     /// Fighting in three dimensions needs a little help: face the opponent if they are close and
     /// roughly where the stick points.
     fn assist(&mut self, target: Option<Vec3>, stick: Vec2) {
@@ -1160,20 +1212,10 @@ impl Fighter {
                     }
                 }
             }
-            Move::ForwardSmash if self.input.held(b::AIM) => self.assist(target, stick),
-            Move::ForwardSmash if self.input.cstick().x.abs() > 0.5 => {
-                // Right stick sideways is relative to where the fighter looks.
-                let side = self.input.cstick().x.signum();
-                if side < 0.0 {
-                    self.facing = -self.facing;
-                } else {
-                    self.assist(target, Vec2::ZERO);
-                }
-            }
             Move::Rush => self.facing = stick.try_normalize().unwrap_or(self.facing),
             Move::Bolt => self.assist_far(target),
             Move::Nair | Move::Uair | Move::Dair => {}
-            _ => self.assist(target, stick),
+            _ => self.assist(target, self.sideways().unwrap_or(stick)),
         }
         if data.energy > 0.0 {
             let special = matches!(m, Move::Bolt | Move::Rush | Move::Rise | Move::Discharge);
@@ -1440,13 +1482,8 @@ impl Fighter {
                     self.orbit(way * speed)
                 }
                 Action::Circle { way } => approach2(v, self.orbit(way * stick.length() * CIRCLE_SPEED), s.traction * 3.0),
-                Action::Roll { dir } => {
-                    if (4..22).contains(&self.frame) {
-                        dir * 1.75 * U
-                    } else {
-                        Vec2::ZERO
-                    }
-                }
+                Action::Roll { dir } => dir * glide(self.frame, 28, 31.5 * U),
+                Action::Tech { dir } => dir * glide(self.frame, 26, 24.0 * U),
                 Action::GetUp { dir } => {
                     if (3..20).contains(&self.frame) {
                         dir * 1.4 * U
@@ -1454,6 +1491,8 @@ impl Fighter {
                         Vec2::ZERO
                     }
                 }
+                // Not what a blow pushes back: a shield is 8 frames old when it comes out of one.
+                Action::Shield if self.frame < 8 => slide(v, BRAKE),
                 Action::Skid | Action::Shield | Action::JumpSquat { .. } => slide(v, 1.3),
                 Action::Attack { m: Move::Rush, .. } => v,
                 _ => slide(v, 1.0),
@@ -1559,6 +1598,7 @@ impl Fighter {
                         | Action::ShieldStun { .. }
                         | Action::Roll { .. }
                         | Action::GetUp { .. }
+                        | Action::Tech { .. }
                         | Action::Idle
                         | Action::Grab
                         | Action::Holding { .. }
@@ -1584,6 +1624,7 @@ impl Fighter {
             if self.arena.keep_out(self.pos, &mut next, &was, &self.ecb) {
                 self.vel.y = self.vel.y.min(0.0);
                 self.knock.y = self.knock.y.min(0.0);
+                self.wall_tech(flat(self.pos).normalize_or(Vec2::Y));
             }
             let flying = self.aloft() && matches!(self.action, Action::Fly | Action::Attack { .. });
             if flying && next.y < 0.25 && self.arena.over_main(next) && self.pos.y > -0.35 {
@@ -1602,8 +1643,10 @@ impl Fighter {
         }
         if let Some(back) = self.arena.fence(&mut next) {
             // Bounce off the yard wall when launched into it.
-            let push = flat(self.knock).dot(-back).max(0.0) * 1.5;
-            self.knock += Vec3::new(back.x, 0.0, back.y) * push;
+            if !self.wall_tech(back) {
+                let push = flat(self.knock).dot(-back).max(0.0) * 1.5;
+                self.knock += Vec3::new(back.x, 0.0, back.y) * push;
+            }
         }
         self.pos = next;
         if !self.grounded && !self.aloft() && !self.arena.walled {
@@ -1614,6 +1657,22 @@ impl Fighter {
     /// Round the opponent without getting nearer or further.
     fn orbit(&self, speed: f32) -> Vec2 {
         self.ahead.perp() * speed + self.ahead * (speed * speed / (2.0 * self.gap.max(0.8)))
+    }
+
+    /// Caught himself on a wall, or under a floor: he lets go of it with the launch gone.
+    fn wall_tech(&mut self, back: Vec2) -> bool {
+        let launched = matches!(self.action, Action::Hurt { tumble: true, .. }) && self.knock.length() > 0.5 * U;
+        if self.grounded || !launched || self.tech > TECH_WINDOW {
+            return false;
+        }
+        self.tech = 999;
+        self.eat(b::SHIELD); // or it would be an air dodge as well
+        self.knock = Vec3::ZERO;
+        self.vel = Vec3::new(back.x, 0.0, back.y) * 0.4 * U;
+        self.invuln = self.invuln.max(14);
+        self.set(Action::Air);
+        self.events.push(Cue::Tech);
+        true
     }
 
     fn land(&mut self) {
@@ -1633,13 +1692,7 @@ impl Fighter {
             Action::Attack { m, air: true } => {
                 let d = move_data(self.kind, m).unwrap_or(move_data(Kind::Third, Move::Nair).unwrap());
                 let auto = self.frame < d.auto_cancel.0 || self.frame > d.auto_cancel.1;
-                let mut lag = if auto { 4 } else { d.landing_lag.max(4) };
-                // L-cancel: shield just before landing halves the lag.
-                if lag > 4 && self.since[3] <= L_CANCEL_WINDOW {
-                    lag /= 2;
-                    self.eat(b::SHIELD);
-                    self.events.push(Cue::LCancel);
-                }
+                let lag = if auto { 4 } else { d.landing_lag.max(4) };
                 self.set(Action::Land { lag });
             }
             Action::Attack { .. } => {}
@@ -1647,12 +1700,13 @@ impl Fighter {
             Action::AirDodge { .. } => self.set(Action::Land { lag: 10 }), // keeps its speed: the wavedash
             Action::Helpless => self.set(Action::Land { lag: 14 }),
             Action::Hurt { tumble: true, .. } => {
-                if self.since[3] <= TECH_WINDOW {
+                if self.tech <= TECH_WINDOW {
+                    self.tech = 999;
                     self.knock = Vec3::ZERO;
                     self.vel = Vec3::ZERO;
                     let st = self.input.stick();
                     let dir = if st.length() > 0.5 { st.normalize() } else { Vec2::ZERO };
-                    self.set(Action::GetUp { dir });
+                    self.set(Action::Tech { dir });
                     self.events.push(Cue::Tech);
                 } else {
                     self.set(Action::Down);
@@ -1729,6 +1783,8 @@ impl Fighter {
         self.vel = Vec3::ZERO;
         self.fast_fall = false;
         let tumble = kb >= 80.0;
+        // Whatever shield was for before, this is another landing.
+        self.tech = 999;
         if self.knock.y > 0.0 && (kb > 32.0 || !self.grounded) {
             self.grounded = false;
         } else if self.grounded {
@@ -1797,7 +1853,7 @@ impl Fighter {
         let Action::Hurt { .. } = self.action else { return };
         let (want, c) = (self.leaning(), self.input.cstick());
         let drift = if c.length() > 0.6 {
-            Vec3::new(self.facing.x * c.x, c.y, self.facing.y * c.x)
+            Vec3::new(self.right.x * c.x, c.y, self.right.y * c.x)
         } else {
             want
         };

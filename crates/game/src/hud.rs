@@ -361,7 +361,7 @@ fn banner(commands: &mut Commands, art: &Art) {
             p.spawn((CardText(1), text("", 2.9, Color::srgb(0.86, 0.91, 1.0))));
             p.spawn((
                 CardText(2),
-                text("Attack: again      Esc / Select: menu", 2.3, Color::srgb(0.55, 0.78, 1.0)),
+                text("Attack: again      Esc / Select: choose again", 2.3, Color::srgb(0.55, 0.78, 1.0)),
                 Node {
                     margin: UiRect::top(vh(3)),
                     ..default()
@@ -450,7 +450,11 @@ fn plates(
 ) {
     let f = &m.fight.fighters;
     for (n, mut t) in &mut names {
-        t.set_if_neq(Text(name(f[n.0].kind).into()));
+        let who = name(f[n.0].kind);
+        t.set_if_neq(Text(match m.seats {
+            Some(_) => format!("P{}  {who}", n.0 + 1),
+            None => who.into(),
+        }));
     }
     for (n, mut i) in &mut faces {
         let want = art.face(f[n.0].kind);
@@ -519,15 +523,10 @@ fn markers(m: Res<Match>, cam: Single<(&Camera, &GlobalTransform), With<Camera3d
     }
 }
 
-/// The count, GO, GAME and the pause notice.
-fn announce(
-    m: Res<Match>,
-    training: Option<Res<crate::training::Training>>,
-    mut q: Single<(&mut Text, &mut TextColor, &mut UiTransform), With<Banner>>,
-    fixed: Res<Time<Fixed>>,
-) {
+/// The count, GO and GAME.
+fn announce(m: Res<Match>, mut q: Single<(&mut Text, &mut TextColor, &mut UiTransform), With<Banner>>, between: Res<crate::pace::Between>) {
     let (text, color, place) = &mut *q;
-    let k = fixed.overstep_fraction();
+    let k = between.0;
     let beat = (COUNT - m.intro) as f32 + k;
     // Lands big, settles, then goes.
     let slam = |t: f32, long: f32| {
@@ -535,9 +534,7 @@ fn announce(
         let leave = ((t - long + 8.0) / 8.0).clamp(0.0, 1.0);
         (settle + leave * 0.5, 1.0 - leave)
     };
-    let (s, (scale, alpha), tint) = if m.paused && training.is_none() {
-        ("PAUSED\n".into(), (0.45, 1.0), Color::WHITE)
-    } else if m.fight.winner.is_some() && m.over < 90 {
+    let (s, (scale, alpha), tint) = if m.fight.winner.is_some() && m.over < 90 {
         // The clock is slow here at first.
         let t = if m.over < 16 { m.over as f32 * 4.0 } else { m.over as f32 + 48.0 };
         ("GAME!".to_string(), slam(t, 138.0), Color::srgb(1.0, 0.86, 0.5))
@@ -573,12 +570,13 @@ fn result(
     card.0.set_if_neq(Visibility::Visible);
     card.1.left = vw(-62.0 * (1.0 - *slide));
     let f = &m.fight.fighters;
-    let head = match m.human() {
+    let head = match m.human().filter(|_| m.seats.is_none()) {
         Some(h) if h == w => "YOU WIN".to_string(),
         Some(_) => "YOU LOSE".to_string(),
+        None if m.seats.is_some() => format!("PLAYER {} WINS", w + 1),
         None => format!("{} WINS", name(f[w].kind).to_uppercase()),
     };
-    let me = m.human().unwrap_or(w);
+    let me = m.human().filter(|_| m.seats.is_none()).unwrap_or(w);
     let secs = m.replay.frames.len().saturating_sub(COUNT as usize) / 60;
     let body = format!(
         "Damage dealt   {:.0}%\nDamage taken   {:.0}%\nTime   {}:{:02}",

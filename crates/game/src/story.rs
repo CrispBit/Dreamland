@@ -27,7 +27,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(OnExit(Screen::Story), end)
         .add_systems(FixedUpdate, direct.run_if(resource_exists::<Story>).before(crate::tick))
         .add_systems(FixedUpdate, keep.run_if(resource_exists::<Story>).after(direct))
-        .add_systems(Update, ((show, slate).chain(), pause).run_if(resource_exists::<Story>));
+        .add_systems(Update, (show, slate).chain().run_if(resource_exists::<Story>));
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -828,6 +828,11 @@ fn direct(
             if events.iter().any(|e| matches!(e, Event::Block { who: 0, .. })) {
                 s.blocked = 90;
             }
+            // Attack with the shield still up takes hold of it. That counts once it is thrown.
+            if s.blocked > 0 && matches!(m.fight.fighters[0].action, Action::Holding { .. } | Action::Throwing { .. }) {
+                s.blocked = 90;
+                s.goal = "Throw it: {move}".into();
+            }
             if landed && s.blocked > 0 && !s.done {
                 s.done = true;
                 s.t = 0;
@@ -972,13 +977,12 @@ fn show(
     texts.p1().set_if_neq(Text(binds.fill(&s.prompt)));
     texts.p2().set_if_neq(Text(binds.fill(&s.goal)));
     let centre = match () {
-        _ if s.paused => "Paused\n\nEsc / Start: resume    Q / Select: menu",
         _ if s.beat == Beat::End && s.t > 60 => "DREAMLAND",
         _ => "",
     };
     texts.p3().set_if_neq(Text(centre.into()));
     let below = match saves.slot {
-        _ if s.paused || s.beat != Beat::End || s.t <= 60 => String::new(),
+        _ if s.beat != Beat::End || s.t <= 60 => String::new(),
         Some(i) if saves.current().is_some_and(|x| x.at == Reached::Done) => {
             format!("More coming soon\n\n{READY}% of the full story is ready\nSaved to slot {}", i + 1)
         }
@@ -987,26 +991,6 @@ fn show(
     texts.p4().set_if_neq(Text(below));
     let kept = if s.saved > 0 && s.beat != Beat::End { "Saved" } else { "" };
     texts.p5().set_if_neq(Text(kept.into()));
-}
-
-fn pause(
-    keys: Res<ButtonInput<KeyCode>>,
-    pads: Query<&Gamepad>,
-    mut pad: ResMut<Controls>,
-    mut s: ResMut<Story>,
-    m: Option<ResMut<Match>>,
-    mut next: ResMut<NextState<Screen>>,
-) {
-    let (.., back, start) = crate::menu::pressed(&keys, &pads);
-    // A browser keeps the Esc for itself that lets go of the mouse, so take that for one.
-    if start || (std::mem::take(&mut pad.freed) && !s.paused) {
-        s.paused = !s.paused;
-        if let Some(mut m) = m {
-            m.paused = s.paused;
-        }
-    } else if back && s.paused {
-        next.set(Screen::Menu);
-    }
 }
 
 /// Plays the opening through, to check that it can be finished.

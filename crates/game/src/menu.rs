@@ -1,15 +1,15 @@
-use crate::arena::{Stages, enter};
+use crate::arena::enter;
 use crate::hud::{self, Art, text};
+use crate::pace::Frames;
 use crate::pads::Pads;
 use crate::save::{READY, Slots};
+use crate::select::{Device, Select};
 use crate::sound::Play;
 use crate::training::Training;
 use crate::{Match, Screen, Setup, View};
 use bevy::prelude::*;
 use dreamland_engine::place::Places;
 use dreamland_engine::view::Retro;
-use dreamland_fight::Kind;
-use dreamland_fight::bot::Level;
 
 pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(Screen::Menu), build)
@@ -19,7 +19,8 @@ pub fn plugin(app: &mut App) {
                 navigate.run_if(
                     in_state(Screen::Menu)
                         .and_then(not(resource_exists::<Pads>))
-                        .and_then(not(resource_exists::<Slots>)),
+                        .and_then(not(resource_exists::<Slots>))
+                        .and_then(not(resource_exists::<Select>)),
                 ),
                 in_fight.run_if(
                     resource_exists::<Match>
@@ -42,14 +43,21 @@ struct Value(usize);
 #[derive(Component)]
 struct Bar(usize);
 #[cfg(not(target_arch = "wasm32"))]
-const WORDS: [&str; 12] = [
-    "Story", "Training", "Fight", "Opponent", "Level", "Stage", "Watch", "Camera", "Look", "Music", "Controls", "Quit",
+const WORDS: [&str; 10] = [
+    "Story",
+    "Training",
+    "Fight",
+    "Watch",
+    "Camera",
+    "Look",
+    "Music",
+    "Frame limit",
+    "Controls",
+    "Quit",
 ];
-/// Nothing to quit on the web page: it has a tab for that.
+/// Nothing to quit on the web page: it has a tab for that. And it goes with the screen.
 #[cfg(target_arch = "wasm32")]
-const WORDS: [&str; 11] = [
-    "Story", "Training", "Fight", "Opponent", "Level", "Stage", "Watch", "Camera", "Look", "Music", "Controls",
-];
+const WORDS: [&str; 8] = ["Story", "Training", "Fight", "Watch", "Camera", "Look", "Music", "Controls"];
 const LINES: usize = WORDS.len();
 
 fn build(mut commands: Commands, art: Res<Art>) {
@@ -147,16 +155,35 @@ pub fn pressed(keys: &ButtonInput<KeyCode>, pads: &Query<&Gamepad>) -> (i32, i32
     )
 }
 
-const FOES: [(Kind, &str); 3] = [(Kind::Robot, "Robot"), (Kind::Flyer, "Flying robot"), (Kind::Third, "Yourself")];
 const LOUD: [(f32, &str); 3] = [(1.0, "Full"), (0.5, "Quiet"), (0.0, "Off")];
-const LEVELS: [Level; 4] = [Level::Dummy, Level::Easy, Level::Normal, Level::Hard];
+/// The settings that can also be changed in the middle of something: one on, or one back.
+pub fn turn(what: &str, step: i32, setup: &mut Setup, retro: &mut Retro) {
+    match what {
+        "Camera" => setup.view = if setup.view == View::Side { View::Behind } else { View::Side },
+        "Look" => retro.0 = !retro.0,
+        "Music" => {
+            let i = LOUD.iter().position(|(l, _)| *l == setup.music).unwrap_or(0) as i32;
+            setup.music = LOUD[(i - step).rem_euclid(3) as usize].0;
+        }
+        "Frame limit" => {
+            let i = Frames::ALL.iter().position(|f| *f == setup.frames).unwrap_or(0) as i32;
+            setup.frames = Frames::ALL[(i + step).rem_euclid(Frames::ALL.len() as i32) as usize];
+        }
+        _ => {}
+    }
+}
 
-/// A file name as a heading.
-fn title(name: &str) -> String {
-    let mut c = name.chars();
-    c.next()
-        .map_or(String::new(), |a| a.to_uppercase().chain(c).collect())
-        .replace('_', " ")
+/// How one of them is set.
+pub fn setting(what: &str, setup: &Setup, retro: &Retro) -> Option<&'static str> {
+    Some(match what {
+        "Camera" if setup.view == View::Side => "From the side",
+        "Camera" => "Behind you",
+        "Look" if retro.0 => "Retro",
+        "Look" => "Modern",
+        "Frame limit" => setup.frames.name(),
+        "Music" => LOUD.iter().find(|(l, _)| *l == setup.music).map_or("", |l| l.1),
+        _ => return None,
+    })
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -164,14 +191,7 @@ fn navigate(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
     mut cursor: ResMut<Cursor>,
-    (mut setup, mut retro, mut places, stages, binds, assets): (
-        ResMut<Setup>,
-        ResMut<Retro>,
-        ResMut<Places>,
-        Res<Stages>,
-        Res<crate::binds::Binds>,
-        Res<AssetServer>,
-    ),
+    (mut setup, mut retro, mut places, binds): (ResMut<Setup>, ResMut<Retro>, ResMut<Places>, Res<crate::binds::Binds>),
     mut commands: Commands,
     mut next: ResMut<NextState<Screen>>,
     mut lines: Query<(&Line, &mut Text, &mut TextColor), Without<Value>>,
@@ -180,8 +200,7 @@ fn navigate(
     mut sounds: MessageWriter<Play>,
     mut exit: MessageWriter<AppExit>,
     mut stick: Local<bool>,
-    // Pressed, but its stage is still on its way.
-    mut coming: Local<bool>,
+    held: Query<(Entity, &Gamepad)>,
 ) {
     let (mut x, mut y, go, _, start) = pressed(&keys, &pads);
     // The stick moves one line per push.
@@ -197,9 +216,8 @@ fn navigate(
     cursor.0 = (cursor.0 as i32 + y).rem_euclid(LINES as i32) as usize;
     let step = if x != 0 { x } else { go as i32 };
     if y != 0 {
-        *coming = false;
         sounds.write(Play::new("menu_move"));
-    } else if go || (x != 0 && matches!(WORDS[cursor.0], "Opponent" | "Level" | "Stage" | "Camera" | "Look" | "Music")) {
+    } else if go || (x != 0 && matches!(WORDS[cursor.0], "Camera" | "Look" | "Music" | "Frame limit")) {
         sounds.write(Play::new(if go { "menu_ok" } else { "menu_move" }));
     }
     match WORDS[cursor.0] {
@@ -213,37 +231,16 @@ fn navigate(
             commands.insert_resource(t);
             next.set(Screen::Fight);
         }
-        "Fight" | "Watch" if (go || *coming) && !matches!(crate::arena::fetch(&stages.0[setup.stage], &assets), Ok(true)) => {
-            *coming = true;
-        }
-        word @ ("Fight" | "Watch") if go || *coming => {
-            *coming = false;
+        word @ ("Fight" | "Watch") if go => {
             setup.watch = word == "Watch";
-            match enter(&mut places, &stages.0[setup.stage]) {
-                Ok(arena) => {
-                    commands.insert_resource(setup.build(arena));
-                    next.set(Screen::Fight);
-                }
-                Err(e) => error!("{}: {e}", stages.0[setup.stage]),
+            let by = held.iter().find(|(_, p)| p.just_pressed(GamepadButton::South));
+            let by = by.map_or(Device::Desk, |(e, _)| Device::Pad(e));
+            if by != setup.host {
+                (setup.host, setup.guest) = (by, None);
             }
+            commands.insert_resource(Select::default());
         }
-        "Opponent" if step != 0 => {
-            let i = FOES.iter().position(|(k, _)| *k == setup.foe).unwrap_or(0) as i32;
-            setup.foe = FOES[(i + step).rem_euclid(FOES.len() as i32) as usize].0;
-        }
-        "Level" if step != 0 => {
-            let i = LEVELS.iter().position(|l| *l == setup.level).unwrap_or(0) as i32;
-            setup.level = LEVELS[(i + step).rem_euclid(4) as usize];
-        }
-        "Stage" if step != 0 => setup.stage = (setup.stage as i32 + step).rem_euclid(stages.0.len() as i32) as usize,
-        "Camera" if step != 0 => {
-            setup.view = if setup.view == View::Side { View::Behind } else { View::Side };
-        }
-        "Look" if step != 0 => retro.0 = !retro.0,
-        "Music" if step != 0 => {
-            let i = LOUD.iter().position(|(l, _)| *l == setup.music).unwrap_or(0) as i32;
-            setup.music = LOUD[(i - step).rem_euclid(3) as usize].0;
-        }
+        word @ ("Camera" | "Look" | "Music" | "Frame limit") if step != 0 => turn(word, step, &mut setup, &mut retro),
         "Controls" if go => commands.insert_resource(Pads::default()),
         "Quit" if go => {
             exit.write(AppExit::Success);
@@ -264,19 +261,9 @@ fn navigate(
     for (v, mut t) in &mut values {
         let s = match WORDS[v.0] {
             "Story" => format!("{READY}% ready"),
-            "Fight" | "Watch" if *coming && v.0 == cursor.0 => "Loading".into(),
-            "Opponent" => FOES.iter().find(|(k, _)| *k == setup.foe).map_or("", |f| f.1).to_string(),
-            "Level" if setup.level == Level::Dummy => "Stands still".into(),
-            "Level" => format!("{:?}", setup.level),
-            "Stage" => title(&stages.0[setup.stage]),
-            "Camera" if setup.view == View::Side => "From the side".into(),
-            "Camera" => "Behind you".into(),
-            "Look" if retro.0 => "Retro".into(),
-            "Look" => "Modern".into(),
-            "Music" => LOUD.iter().find(|(l, _)| *l == setup.music).map_or("", |l| l.1).into(),
-            _ => String::new(),
+            word => setting(word, &setup, &retro).unwrap_or("").into(),
         };
-        let s = if s.is_empty() || v.0 != cursor.0 || matches!(WORDS[v.0], "Story" | "Fight" | "Watch") {
+        let s = if s.is_empty() || v.0 != cursor.0 || WORDS[v.0] == "Story" {
             s
         } else {
             format!("\u{2039}  {s}  \u{203a}")
@@ -299,18 +286,18 @@ fn navigate(
 fn in_fight(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
-    mut m: ResMut<Match>,
+    m: Res<Match>,
     setup: Res<Setup>,
     mut commands: Commands,
     mut next: ResMut<NextState<Screen>>,
 ) {
     let (_, _, go, back, pause) = pressed(&keys, &pads);
     let done = m.over > 110;
-    if (done && pause) || ((done || m.paused) && back) {
+    if done && (pause || back) {
+        // Back to choosing, with the same players.
+        commands.insert_resource(Select::default());
         next.set(Screen::Menu);
     } else if done && go {
         commands.insert_resource(setup.build(m.fight.fighters[0].arena.clone()));
-    } else if pause {
-        m.paused = !m.paused;
     }
 }

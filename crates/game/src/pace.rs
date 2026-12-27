@@ -1,0 +1,230 @@
+//! As little as possible between a press and the picture that shows it.
+//!
+//! The fight moves 60 times a second and the screen may not, so what is drawn lies between the last
+//! two ticks, up to one tick late. On a screen that shows 60 pictures a second none of that is
+//! needed: every picture gets one tick, and shows it as it is.
+
+use bevy::prelude::*;
+#[cfg(not(target_arch = "wasm32"))]
+use bevy::render::view::window::{ExtractedWindow, SurfaceData};
+#[cfg(not(target_arch = "wasm32"))]
+use bevy::render::{Extract, ExtractSchedule};
+use serde::{Deserialize, Serialize};
+
+/// How far to go from the tick before the last to the last one, in what is drawn.
+#[derive(Resource)]
+pub struct Between(pub f32);
+
+/// Pictures a second that count as 60.
+const SIXTY: std::ops::Range<f32> = 57.0..63.0;
+/// Pictures in a row before it is believed.
+const SURE: u32 = 30;
+
+/// How many pictures a second, where that can be chosen: a page always goes with the screen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum Frames {
+    #[default]
+    VSync,
+    /// Times what the screen shows.
+    Double,
+    Four,
+    Eight,
+    Unlimited,
+}
+
+impl Frames {
+    pub const ALL: [Self; 5] = [Self::VSync, Self::Double, Self::Four, Self::Eight, Self::Unlimited];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::VSync => "VSync",
+            Self::Double => "2x refresh rate",
+            Self::Four => "4x refresh rate",
+            Self::Eight => "8x refresh rate",
+            Self::Unlimited => "Unlimited",
+        }
+    }
+
+    /// The shortest a picture may take on a screen that shows so many a second.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn least(self, hz: f64) -> Option<std::time::Duration> {
+        let times = match self {
+            Self::VSync | Self::Unlimited => return None,
+            Self::Double => 2.0,
+            Self::Four => 4.0,
+            Self::Eight => 8.0,
+        };
+        Some(std::time::Duration::from_secs_f64(1.0 / (hz * times)))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const FILE: &str = "frames.ron";
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load(mut setup: ResMut<crate::Setup>) {
+    if let Some(f) = crate::store::read(FILE).and_then(|t| ron::from_str(&t).ok()) {
+        setup.frames = f;
+    }
+}
+
+/// Waits between pictures, while keys and buttons are still collected, so the wait delays nothing.
+#[cfg(not(target_arch = "wasm32"))]
+fn limit(
+    setup: Res<crate::Setup>,
+    screens: Query<&bevy::window::Monitor>,
+    mut window: Single<&mut Window, With<bevy::window::PrimaryWindow>>,
+    mut winit: ResMut<bevy::winit::WinitSettings>,
+    mut had: Local<Option<(Frames, u32)>>,
+) {
+    use bevy::window::PresentMode;
+    use bevy::winit::UpdateMode;
+    // Which screen it is on is not known everywhere, so the fastest.
+    let hz = screens.iter().filter_map(|m| m.refresh_rate_millihertz).max().unwrap_or(60_000);
+    let now = (setup.frames, hz);
+    if *had == Some(now) {
+        return;
+    }
+    if had.is_some_and(|h| h.0 != now.0)
+        && let Ok(t) = ron::to_string(&now.0)
+        && let Err(e) = crate::store::write(FILE, &t)
+    {
+        warn!("could not keep the frame limit: {e}");
+    }
+    *had = Some(now);
+    info!("frame limit: {} on a screen with {} Hz", now.0.name(), f64::from(hz) / 1000.0);
+    window.present_mode = match now.0 {
+        Frames::VSync => PresentMode::AutoVsync,
+        _ => PresentMode::AutoNoVsync,
+    };
+    // On the screen's time a queue is only delay. Off it, one more picture to draw on while the screen
+    // still has the last, or it would be waited for all the same.
+    let queue = if now.0 == Frames::VSync { 1 } else { 2 };
+    window.desired_maximum_frame_latency = std::num::NonZero::new(queue);
+    // A window without the focus stays at 60, Bevy's default.
+    winit.focused_mode = match now.0.least(f64::from(hz) / 1000.0) {
+        None => UpdateMode::Continuous,
+        Some(wait) => UpdateMode::Reactive {
+            wait,
+            react_to_device_events: false,
+            react_to_user_events: false,
+            react_to_window_events: false,
+        },
+    };
+}
+
+/// Bevy looks at the length of the queue only for a new surface, so a change needs one.
+#[cfg(not(target_arch = "wasm32"))]
+fn renew(
+    windows: Extract<Query<(bevy::render::sync_world::RenderEntity, &Window)>>,
+    shown: Query<&ExtractedWindow>,
+    mut commands: Commands,
+) {
+    for (e, w) in &windows {
+        if shown
+            .get(e)
+            .is_ok_and(|s| s.desired_maximum_frame_latency != w.desired_maximum_frame_latency)
+        {
+            commands
+                .entity(e)
+                .remove::<(ExtractedWindow, bevy::window::RawHandleWrapper, SurfaceData)>();
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
+        render.add_systems(ExtractSchedule, renew);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    app.add_systems(Startup, load.run_if(resource_exists::<crate::Setup>))
+        .add_systems(Update, limit.run_if(resource_exists::<bevy::winit::WinitSettings>));
+    app.insert_resource(Between(1.0))
+        .add_systems(RunFixedMainLoop, keep.in_set(RunFixedMainLoopSystems::AfterFixedMainLoop));
+}
+
+/// Seconds a picture takes, smoothed, and for how long that has been a sixtieth.
+#[derive(Default)]
+struct Beat(f32, u32);
+
+fn keep(
+    mut beat: Local<Beat>,
+    real: Res<Time<Real>>,
+    clock: Res<Time<Virtual>>,
+    mut fixed: ResMut<Time<Fixed>>,
+    mut between: ResMut<Between>,
+) {
+    let took = real.delta_secs();
+    // One that took far too long says nothing about the screen.
+    if took > 0.0 && took < 0.05 {
+        beat.0 = if beat.0 == 0.0 { took } else { beat.0 + (took - beat.0) * 0.1 };
+    }
+    beat.1 = if beat.0 > 0.0 && SIXTY.contains(&(1.0 / beat.0)) {
+        beat.1 + 1
+    } else {
+        0
+    };
+    if beat.1 < SURE || clock.is_paused() || clock.effective_speed() != 1.0 {
+        between.0 = fixed.overstep_fraction();
+        return;
+    }
+    // Half a tick in hand, so that a picture a little early or late still gets exactly one.
+    let (half, has) = (fixed.timestep() / 2, fixed.overstep());
+    if has > half {
+        fixed.discard_overstep(has - half);
+    } else {
+        fixed.accumulate_overstep(half - has);
+    }
+    between.0 = 1.0;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::time::TimeUpdateStrategy;
+    use std::time::Duration;
+
+    #[derive(Resource, Default)]
+    struct Ticks(u32);
+
+    /// Ticks in each picture, and what `Between` was, once it has settled.
+    fn run(lengths: impl Iterator<Item = f64>) -> Vec<(u32, f32)> {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, plugin))
+            .insert_resource(Time::<Fixed>::from_hz(60.0))
+            .init_resource::<Ticks>()
+            .add_systems(FixedUpdate, |mut t: ResMut<Ticks>| t.0 += 1);
+        let mut out = vec![];
+        for s in lengths {
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(s)));
+            let had = app.world().resource::<Ticks>().0;
+            app.update();
+            out.push((app.world().resource::<Ticks>().0 - had, app.world().resource::<Between>().0));
+        }
+        out.split_off(120)
+    }
+
+    #[test]
+    fn at_sixty_every_picture_shows_the_newest_tick() {
+        // Never quite 60, and never quite even.
+        for hz in [59.94, 60.0, 60.3] {
+            let seen = run((0..900).map(|i| 1.0 / hz + f64::from(i % 7 - 3) * 0.001));
+            assert!(seen.iter().all(|s| *s == (1, 1.0)), "{hz}");
+        }
+    }
+
+    #[test]
+    fn a_picture_that_was_missed_is_made_up_for() {
+        let seen = run((0..300).map(|i| if i == 200 { 2.0 / 60.0 } else { 1.0 / 60.0 }));
+        assert_eq!(seen.iter().map(|s| s.0).sum::<u32>(), 181);
+    }
+
+    #[test]
+    fn a_faster_screen_gets_what_lies_between() {
+        let seen = run((0..600).map(|_| 1.0 / 144.0));
+        let ticks: u32 = seen.iter().map(|s| s.0).sum();
+        assert!((199..=201).contains(&ticks), "{ticks}");
+        assert!(seen.iter().any(|s| s.1 < 0.3) && seen.iter().any(|s| s.1 > 0.7));
+    }
+}

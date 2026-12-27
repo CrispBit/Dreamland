@@ -123,10 +123,10 @@ fn fill(
             }
         };
         let front = Vec3::new(0.4, 0.0, 5.0);
-        let look = look_of(setup.foe, true);
+        let look = |i: usize| look_of(setup.kinds[i], true);
         cast.actors = vec![
-            stand(Kind::Third, Look::Third { gloves: true }, you, front),
-            stand(setup.foe, look, foe, front),
+            stand(setup.kinds[0], look(0), you, front),
+            stand(setup.kinds[1], look(1), foe, front),
         ];
         cast.time += 1;
         cast.still = false;
@@ -155,6 +155,8 @@ pub struct Rig {
     hips: Vec3,
     pub body: Flesh,
     pos: (Vec3, Vec3),
+    /// Not put anywhere yet.
+    fresh: bool,
     slope: Vec2,
     soft: Soft,
     materials: Vec<Handle<Toon>>,
@@ -197,6 +199,8 @@ fn role(name: &str) -> Role {
     ron::from_str::<Named>(name).map_or(Role::Follow, Named::role)
 }
 
+/// The same for a second robot.
+const RUST: Color = Color::linear_rgb(1.9, 0.55, 0.38);
 /// What the dye of the second third's clothes does to the first's.
 const OTHER: Color = Color::linear_rgb(3.4, 0.55, 0.22);
 
@@ -215,9 +219,10 @@ fn ready(
     mut toons: ResMut<Assets<Toon>>,
 ) {
     let Ok(body) = bodies.get(on.entity) else { return };
-    // Two of the third in one fight: the other one wears red.
-    let third = |i: usize| cast.actors.get(i).is_some_and(|a| matches!(a.look, Look::Third { .. }));
-    let other = body.who == 1 && third(0) && third(1);
+    // Two of the same in one fight: the other one is red.
+    let kind = |i: usize| cast.actors.get(i).map(|a| a.f.kind);
+    let other = body.who == 1 && kind(0) == kind(1);
+    let dye = if body.kind == Kind::Third { OTHER } else { RUST };
     let mut materials = vec![];
     let (mut hands, mut gloves) = (None, None);
     for e in children.iter_descendants(on.entity) {
@@ -236,7 +241,7 @@ fn ready(
             base.double_sided = true;
         }
         if other && base.base_color_texture.is_some() {
-            base.base_color = OTHER;
+            base.base_color = dye;
         }
         let h = toons.add(Toon {
             base,
@@ -318,6 +323,7 @@ fn ready(
             hips,
             body: Flesh::new(body.kind, Vec2::NEG_Y),
             pos: default(),
+            fresh: true,
             slope: Vec2::ZERO,
             materials,
             joints: vec![],
@@ -334,7 +340,9 @@ fn animate(cast: Res<Cast>, mut rigs: Query<(&Body, &mut Rig)>) {
         let Some(a) = cast.actors.get(b.who) else { continue };
         let f = &a.f;
         r.pos.0 = r.pos.1;
-        if cast.still {
+        // Another model may come in while everybody is held still, and has to stand somewhere.
+        let fresh = std::mem::take(&mut r.fresh);
+        if cast.still && !fresh {
             let y = &mut r.body;
             (y.last, y.spin.0, y.yaw.0) = (y.now, y.spin.1, y.yaw.1);
             (y.rotor.0, y.stretch.0) = (y.rotor.1, y.stretch.1);
@@ -346,7 +354,11 @@ fn animate(cast: Res<Cast>, mut rigs: Query<(&Body, &mut Rig)>) {
             r.body.tick(f, a.manner);
         }
         r.pos.1 = f.pos;
-        if (r.pos.1 - r.pos.0).length() > 3.0 {
+        if fresh {
+            let (yaw, now) = (yaw_of(f.facing), r.body.now);
+            (r.body.last, r.body.yaw) = (now, (yaw, yaw));
+        }
+        if fresh || (r.pos.1 - r.pos.0).length() > 3.0 {
             r.pos.0 = r.pos.1; // respawned
         }
         if cast.time < 2 {
@@ -364,14 +376,16 @@ fn animate(cast: Res<Cast>, mut rigs: Query<(&Body, &mut Rig)>) {
 
 fn bend(
     cast: Res<Cast>,
-    fixed: Res<Time<Fixed>>,
+    between: Res<crate::pace::Between>,
     time: Res<Time>,
     mut rigs: Query<(Entity, &Body, &mut Rig, &mut Visibility)>,
     mut parts: Query<&mut Visibility, Without<Rig>>,
     mut transforms: Query<&mut Transform, Without<Camera3d>>,
     eye: Single<&Transform, With<Camera3d>>,
 ) {
-    let k = fixed.overstep_fraction();
+    let k = between.0;
+    // As much in a second at any frame rate.
+    let settle = 1.0 - (-13.4 * time.delta_secs()).exp();
     let eye = eye.translation;
     for (e, b, mut rig, mut vis) in &mut rigs {
         let r = &mut *rig;
@@ -393,7 +407,7 @@ fn bend(
         let y = &r.body;
         let mut p = y.last.lerp(&y.now, k);
         // On a hill each foot finds its own height, and the hips come down so the lower one reaches.
-        r.slope += (Vec2::new(a.slope.dot(a.f.right()), a.slope.dot(a.f.facing)) - r.slope) * 0.2;
+        r.slope += (Vec2::new(a.slope.dot(a.f.right()), a.slope.dot(a.f.facing)) - r.slope) * settle;
         for foot in &mut p.feet {
             foot.y += r.slope.x * foot.x + r.slope.y * foot.z;
         }

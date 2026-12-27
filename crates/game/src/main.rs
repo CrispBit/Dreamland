@@ -8,11 +8,14 @@ mod hud;
 mod lessons;
 mod menu;
 mod music;
+mod pace;
 mod pads;
 mod part;
+mod pause;
 mod rig;
 mod roam;
 mod save;
+mod select;
 mod shoot;
 mod soft;
 mod sound;
@@ -27,6 +30,7 @@ use dreamland_engine::place::{Place, Places};
 use dreamland_engine::view::Retro;
 use dreamland_fight::bot::{Bot, Level, Policy};
 use dreamland_fight::{Arena, Event, Input, Kind, Replay, World as Fight};
+use select::Device;
 
 #[derive(States, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum Screen {
@@ -43,12 +47,16 @@ pub enum Screen {
 pub struct Match {
     pub fight: Fight,
     pub bots: [Option<Bot>; 2],
+    /// What each plays with, when there are two players.
+    pub seats: Option<[Device; 2]>,
     pub replay: Replay,
     pub paused: bool,
     /// Moves the first fighter by script, for films.
     pub lead: Option<Input>,
     /// Moves the opponent instead of its bot, for the lessons.
     pub puppet: Option<Input>,
+    /// Slow motion, to see how something is done.
+    pub slow: bool,
     /// Ignore the player for now.
     pub hold: bool,
     /// No gloves yet.
@@ -79,10 +87,12 @@ impl Match {
         Self {
             fight: Fight::at(arena.clone(), kinds),
             bots,
+            seats: None,
             replay: Replay::new(arena, kinds),
             paused: false,
             lead: None,
             puppet: None,
+            slow: false,
             hold: false,
             bare: false,
             extra: vec![],
@@ -118,20 +128,47 @@ pub enum View {
 #[derive(Resource, Clone, Copy)]
 pub struct Setup {
     pub view: View,
-    pub foe: Kind,
+    pub kinds: [Kind; 2],
+    /// How good the computer is.
     pub level: Level,
+    /// The first player, and the second if there is one.
+    pub host: Device,
+    pub guest: Option<Device>,
+    /// The computer plays both.
     pub watch: bool,
     /// Which of [`arena::Stages`] to fight on.
     pub stage: usize,
     /// How loud the music is, 0 to 1.
     pub music: f32,
+    pub frames: pace::Frames,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            view: View::Side,
+            kinds: [Kind::Third, Kind::Robot],
+            level: Level::Normal,
+            host: Device::Desk,
+            guest: None,
+            watch: false,
+            stage: 0,
+            music: 1.0,
+            frames: default(),
+        }
+    }
 }
 
 impl Setup {
     pub fn build(&self, arena: Arena) -> Match {
         let seed = store::now().subsec_nanos();
-        let mine = self.watch.then(|| Bot::new(Level::Hard, seed.rotate_left(9)));
-        let mut m = Match::at(arena, [Kind::Third, self.foe], [mine, Some(Bot::new(self.level, seed))]);
+        let guest = self.guest.filter(|_| !self.watch);
+        let bots = [
+            self.watch.then(|| Bot::new(self.level, seed.rotate_left(9))),
+            guest.is_none().then(|| Bot::new(self.level, seed)),
+        ];
+        let mut m = Match::at(arena, self.kinds, bots);
+        m.seats = guest.map(|g| [self.host, g]);
         m.intro = COUNT;
         m
     }
@@ -207,13 +244,19 @@ fn main() {
         // On a web page: this one, as large as the page lets it be.
         canvas: Some("#dreamland".into()),
         fit_canvas_to_parent: true,
+        // No queue of finished pictures: each would be another sixtieth of a second late.
+        desired_maximum_frame_latency: std::num::NonZero::new(1),
         ..default()
     };
     if let Some(plan) = shoot {
         plan.install(&mut app);
     } else {
+        let plugins = DefaultPlugins.build();
+        // Drawing on the side is worth a little speed, and costs a whole picture of delay.
+        #[cfg(not(target_arch = "wasm32"))]
+        let plugins = plugins.disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>();
         app.add_plugins(
-            DefaultPlugins
+            plugins
                 .set(WindowPlugin {
                     primary_window: Some(window),
                     ..default()
@@ -232,14 +275,7 @@ fn main() {
         ));
     }
     app.insert_resource(Time::<Fixed>::from_hz(60.0))
-        .insert_resource(Setup {
-            view: View::Side,
-            foe: Kind::Robot,
-            level: Level::Normal,
-            watch: false,
-            stage: 0,
-            music: 1.0,
-        })
+        .init_resource::<Setup>()
         .insert_resource(Retro(args.iter().any(|a| a == "--retro")))
         .init_state::<Screen>()
         .add_message::<Happened>()
@@ -251,7 +287,15 @@ fn main() {
             (sound::plugin, music::plugin),
             rig::plugin,
             camera::plugin,
-            (binds::plugin, controls::plugin, pads::plugin, save::plugin),
+            (
+                binds::plugin,
+                controls::plugin,
+                pads::plugin,
+                pace::plugin,
+                pause::plugin,
+                save::plugin,
+                select::plugin,
+            ),
             fx::plugin,
             hud::plugin,
             menu::plugin,
@@ -359,11 +403,12 @@ fn tick(
     mut m: ResMut<Match>,
     places: Res<Places>,
     mut pad: ResMut<controls::Controls>,
+    mut second: ResMut<controls::Second>,
     mut happened: MessageWriter<Happened>,
     mut clock: ResMut<Time<Virtual>>,
 ) {
     let m = &mut *m;
-    let mine = pad.take(); // while paused too, or it would all happen on resuming
+    let people = [pad.take(), second.0.take()]; // while paused too, or it would all happen on resuming
     if m.paused {
         return;
     }
@@ -371,7 +416,7 @@ fn tick(
     for (i, input) in inputs.iter_mut().enumerate() {
         *input = match &mut m.bots[i] {
             Some(bot) => bot.act(&m.fight, i),
-            None => mine,
+            None => people[i],
         };
     }
     if let Some(p) = m.lead {
@@ -406,7 +451,11 @@ fn tick(
         }
     }
     // The last blow is worth watching.
-    let speed = if m.fight.winner.is_some() && m.over < 16 { 0.22 } else { 1.0 };
+    let speed = match () {
+        _ if m.fight.winner.is_some() && m.over < 16 => 0.22,
+        _ if m.slow => 0.25,
+        _ => 1.0,
+    };
     if clock.relative_speed() != speed {
         clock.set_relative_speed(speed);
     }

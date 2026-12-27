@@ -99,6 +99,9 @@ impl Body {
         self.yaw.1 += off
             * if matches!(f.action, Action::Attack { .. } | Action::Hurt { .. }) {
                 0.85
+            } else if f.action == Action::Dash {
+                // A dash back whips him round on the foot he has down.
+                0.7
             } else {
                 0.42
             };
@@ -106,6 +109,7 @@ impl Body {
         if f.kind != Kind::Third {
             let kick = match f.action {
                 Action::Land { .. } if f.frame == 1 => -0.075,
+                Action::JumpSquat { .. } if f.frame <= 1 => -0.06,
                 Action::Hurt { .. } if f.hitlag > 0 && f.frame == 0 => -0.03,
                 Action::Air if f.frame == 1 => 0.05,
                 _ => 0.0,

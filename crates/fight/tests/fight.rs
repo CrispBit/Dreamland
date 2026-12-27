@@ -97,19 +97,180 @@ fn spot_dodge_beats_grab() {
 }
 
 #[test]
-fn robot_heavy_can_be_shielded_and_punished_with_the_spin_kick() {
+fn robot_heavy_can_be_shielded_and_punished_with_a_shield_grab() {
     let mut w = close([Kind::Third, Kind::Robot]);
-    let smash = Input::new(Vec2::ZERO, Vec2::X, 0);
+    let smash = Input::new(Vec2::ZERO, w.side(-flat(w.fighters[1].pos)), 0);
     let mut blocked = false;
     let mut punished = false;
     for i in 0..90 {
         let p1 = if blocked && i % 2 == 0 { b::SHIELD | b::ATTACK } else { b::SHIELD };
         w.step([press(p1), if i == 0 { smash } else { NONE }]);
         blocked |= w.events.iter().any(|e| matches!(e, Event::Block { who: 0, .. }));
-        punished |= hit(&w.events, 1);
+        punished |= w.events.iter().any(|e| matches!(e, Event::Grab { by: 0, .. }));
     }
     assert!(blocked && punished);
     assert!(matches!(w.fighters[0].percent, 0.0));
+}
+
+/// Launched along a line with shield pressed on some ticks: what he does on reaching the floor or wall.
+fn launched(mut w: World, knock: Vec3, shield: impl Fn(usize) -> bool) -> (World, Vec<Event>) {
+    let f = &mut w.fighters[1];
+    f.grounded = false;
+    f.action = Action::Hurt { frames: 60, tumble: true };
+    f.knock = knock;
+    let mut ev = vec![];
+    for i in 0..90 {
+        w.step([NONE, press(if shield(i) { b::SHIELD } else { 0 })]);
+        ev.extend(w.events.iter().copied());
+        let over = !matches!(w.fighters[1].action, Action::Hurt { .. });
+        if over {
+            break;
+        }
+    }
+    (w, ev)
+}
+
+#[test]
+fn a_tech_has_to_be_timed() {
+    let fall = |shield: &dyn Fn(usize) -> bool| {
+        let mut w = World::at(dreamland_fight::stage::Arena::ring(9.0), T2);
+        w.fighters[1].pos = Vec3::new(0.0, 6.0, -4.0);
+        launched(w, Vec3::ZERO, shield).0.fighters[1].action
+    };
+    let floor = (0..90)
+        .find(|n| {
+            let mut w = World::at(dreamland_fight::stage::Arena::ring(9.0), T2);
+            w.fighters[1].pos = Vec3::new(0.0, 6.0, -4.0);
+            w.fighters[1].grounded = false;
+            w.fighters[1].action = Action::Hurt { frames: 60, tumble: true };
+            run(&mut w, n + 1, |_| [NONE, NONE]);
+            w.fighters[1].grounded
+        })
+        .unwrap();
+    assert!(floor > 24, "{floor}");
+    assert_eq!(fall(&|_| false), Action::Down);
+    assert!(matches!(fall(&|i| i + 5 == floor), Action::Tech { .. }));
+    // Too early, and pressed again: that second press is no help.
+    assert_eq!(fall(&|i| i + 24 == floor || i + 5 == floor), Action::Down);
+}
+
+#[test]
+fn a_wall_can_be_teched() {
+    let arena = dreamland_fight::stage::Arena::ring(6.0);
+    for tech in [false, true] {
+        let mut w = World::at(arena.clone(), T2);
+        w.fighters[1].pos = Vec3::new(0.0, 1.5, -3.0);
+        let (w, ev) = launched(w, Vec3::new(0.0, 0.1, -0.3), |i| tech && i == 4);
+        let caught = ev.iter().any(|e| {
+            matches!(
+                e,
+                Event::Fighter {
+                    who: 1,
+                    cue: dreamland_fight::fighter::Cue::Tech
+                }
+            )
+        });
+        assert_eq!(caught, tech);
+        if tech {
+            assert!(w.fighters[1].knock == Vec3::ZERO && !w.fighters[1].grounded);
+        }
+    }
+}
+
+/// Head over heels along the floor: something always touches it, and nothing goes under it.
+#[test]
+fn a_roll_stays_on_the_floor() {
+    for way in [1.0, -1.0] {
+        for tech in [false, true] {
+            let mut w = World::new(T2);
+            w.fighters[1].pos = Vec3::new(0.0, 0.0, 8.0);
+            let dir = w.fighters[0].facing * way;
+            w.fighters[0].set(if tech { Action::Tech { dir } } else { Action::Roll { dir } });
+            let from = w.fighters[0].pos;
+            for i in 0..30 {
+                w.step([NONE, NONE]);
+                let f = &w.fighters[0];
+                let low = f
+                    .body
+                    .hurtboxes(f.kind, f.pos)
+                    .map(|s| s.a.y.min(s.b.y) - s.half.min_element())
+                    .fold(f32::MAX, f32::min);
+                assert!((-0.13..0.08).contains(&low), "{way} {tech} frame {i}: {low}");
+            }
+            let far = flat(w.fighters[0].pos - from).dot(dir);
+            assert!(far > 2.4, "{far}");
+        }
+    }
+}
+
+#[test]
+fn a_shield_stops_a_run() {
+    let slid = |shield: bool| {
+        let mut w = World::new(T2);
+        w.fighters[0].pos = Vec3::new(0.0, 0.0, -6.0);
+        w.fighters[1].pos = Vec3::new(0.0, 0.0, 9.0);
+        let to = Input::new(flat(w.fighters[1].pos - w.fighters[0].pos).normalize(), Vec2::ZERO, 0);
+        run(&mut w, 30, |_| [to, NONE]);
+        assert_eq!(w.fighters[0].action, Action::Run);
+        let at = w.fighters[0].pos;
+        run(&mut w, 25, |_| [press(if shield { b::SHIELD } else { 0 }), NONE]);
+        assert!(flat(w.fighters[0].vel).length() < 1e-4 || !shield);
+        flat(w.fighters[0].pos - at).length()
+    };
+    assert!(slid(true) < 0.42, "{}", slid(true));
+    assert!(slid(true) < slid(false) * 0.5, "{} {}", slid(true), slid(false));
+}
+
+/// Shield with the stick held back turns him round on the spot.
+#[test]
+fn a_shield_out_of_a_run_faces_the_way_the_stick_is_held() {
+    for wait in 0..4 {
+        let mut w = World::new(T2);
+        w.fighters[0].pos = Vec3::new(0.0, 0.0, 0.0);
+        w.fighters[1].pos = Vec3::new(0.0, 0.0, 6.0);
+        let to = flat(w.fighters[1].pos - w.fighters[0].pos).normalize();
+        run(&mut w, 25, |_| [Input::new(-to, Vec2::ZERO, 0), NONE]);
+        run(&mut w, wait, |_| [Input::new(to, Vec2::ZERO, 0), NONE]);
+        run(&mut w, 10, |_| [Input::new(to, Vec2::ZERO, b::SHIELD), NONE]);
+        let f = &w.fighters[0];
+        assert_eq!(f.action, Action::Shield, "{wait}");
+        assert!(
+            f.facing.dot(to) > 0.9 && flat(f.vel).length() < 1e-3,
+            "{wait} {:?} {:?}",
+            f.facing,
+            f.vel
+        );
+    }
+}
+
+#[test]
+fn shield_and_attack_is_a_grab() {
+    // One after the other, both at once, and out of a run.
+    for (run_up, first) in [(0, b::SHIELD), (0, b::SHIELD | b::ATTACK), (8, b::SHIELD | b::ATTACK)] {
+        let mut w = close(T2);
+        w.fighters[1].pos = w.fighters[0].pos + (w.fighters[1].pos - w.fighters[0].pos).normalize() * if run_up > 0 { 3.0 } else { 1.0 };
+        let to = Input::new(flat(w.fighters[1].pos - w.fighters[0].pos).normalize(), Vec2::ZERO, 0);
+        let ev = run(&mut w, run_up + 30, |i| {
+            let p = match i {
+                _ if i < run_up => to,
+                _ if i == run_up => press(first),
+                _ if i == run_up + 1 => press(b::SHIELD | b::ATTACK),
+                _ => press(b::SHIELD),
+            };
+            [p, NONE]
+        });
+        assert!(
+            ev.iter().any(|e| matches!(e, Event::Grab { by: 0, .. })),
+            "{run_up} {first}: {ev:?}"
+        );
+        assert!(!hit(&ev, 1), "{run_up} {first}");
+    }
+    // The robot has no hands to grab with, and kicks.
+    let mut w = close([Kind::Robot, Kind::Third]);
+    let ev = run(&mut w, 30, |i| {
+        [press(if i == 5 { b::SHIELD | b::ATTACK } else { b::SHIELD }), NONE]
+    });
+    assert!(!ev.iter().any(|e| matches!(e, Event::Grab { .. })) && hit(&ev, 1), "{ev:?}");
 }
 
 #[test]
@@ -159,7 +320,7 @@ fn wavedash_slides_along_the_ground() {
     for i in 0..40 {
         let p = match i {
             0..2 => press(b::JUMP),
-            5 => toward(1.0, 0.0, b::SHIELD),
+            6 => toward(1.0, 0.0, b::SHIELD),
             _ => NONE,
         };
         w.step([p, NONE]);
@@ -171,9 +332,10 @@ fn wavedash_slides_along_the_ground() {
     assert!(w.fighters[0].grounded);
 }
 
+/// Nothing to press for it: a landing is as short as it gets.
 #[test]
-fn l_cancel_halves_landing_lag() {
-    let lag = |cancel: bool| {
+fn shield_does_nothing_for_a_landing() {
+    let lag = |shield: bool| {
         let mut w = World::new(T2);
         let mut found = 0;
         for i in 0..60 {
@@ -182,7 +344,7 @@ fn l_cancel_halves_landing_lag() {
                 btn |= b::ATTACK | b::DOWN; // down air
             }
             let f = &w.fighters[0];
-            if cancel && i > 14 && f.vel.y < 0.0 && f.pos.y < 0.6 {
+            if shield && i > 14 && f.vel.y < 0.0 && f.pos.y < 0.6 {
                 btn |= b::SHIELD;
             }
             w.step([press(btn), NONE]);
@@ -192,8 +354,7 @@ fn l_cancel_halves_landing_lag() {
         }
         found
     };
-    assert_eq!(lag(false), 22);
-    assert_eq!(lag(true), 11);
+    assert_eq!((lag(false), lag(true)), (11, 11));
 }
 
 #[test]
@@ -1316,8 +1477,8 @@ fn a_throw_down_from_the_air_is_a_tech_chase() {
                 let mut ready = 0;
                 for i in 0..70 {
                     let [a, o] = &w.fighters;
-                    if floor == 0 && matches!(o.action, Action::Down | Action::GetUp { .. }) {
-                        assert_eq!(matches!(o.action, Action::GetUp { .. }), tech, "{foe:?} {percent}");
+                    if floor == 0 && matches!(o.action, Action::Down | Action::Tech { .. }) {
+                        assert_eq!(matches!(o.action, Action::Tech { .. }), tech, "{foe:?} {percent}");
                         floor = i;
                     }
                     if floor > 0 && ready == 0 && a.grounded && a.action == Action::Idle {
@@ -1381,7 +1542,8 @@ fn w_up(line: Vec2) -> Vec2 {
 
 #[test]
 fn a_sidestep_dodges_what_goes_straight() {
-    for m in [Vec2::X, Vec2::ZERO] {
+    // Whoever swings is on the right, so it goes left.
+    for m in [Vec2::NEG_X, Vec2::ZERO] {
         let blow = |t: usize| {
             if t == 0 {
                 Input::new(Vec2::ZERO, m, if m == Vec2::ZERO { 1 } else { 0 })
@@ -1464,6 +1626,46 @@ fn a_fight_begins_where_you_walked_in() {
             assert!(d.perp_dot(w.line).abs() < 0.01);
             assert!(dreamland_fight::world::up(w.line).dot(look) > -0.01);
             assert!(flat(a.pos).length() < 6.0);
+        }
+    }
+}
+
+/// Left is left and right is right with the right stick, whichever way the fighter looks and whoever it is.
+#[test]
+fn a_smash_goes_to_the_side_that_is_pressed() {
+    for (who, looks, side, foe) in (0..16).map(|n: usize| (n & 1, n & 2 > 0, n & 4 > 0, n & 8 > 0)) {
+        let sign = |right: bool| if right { 1.0 } else { -1.0 };
+        for air in [false, true] {
+            let mut w = close([Kind::Third; 2]);
+            let line = w.line;
+            // Out of reach, so that nobody gets in the way, and on either side.
+            let at = |k: f32, y: f32| Vec3::new(line.x * k, y, line.y * k);
+            let here = if foe { 1.0 } else { -1.0 } * if who == 0 { -1.5 } else { 1.5 };
+            let y = if air { 1.6 } else { 0.0 };
+            for (i, k) in [(who, here), (1 - who, -here)] {
+                let f = &mut w.fighters[i];
+                f.pos = at(k, if i == who { y } else { 0.0 });
+                f.prev = f.pos;
+            }
+            let f = &mut w.fighters[who];
+            f.facing = line * sign(looks);
+            if air {
+                (f.grounded, f.action) = (false, Action::Air);
+            }
+            let push = Input::new(Vec2::ZERO, Vec2::X * sign(side), 0);
+            w.step([0, 1].map(|i| if i == who { push } else { NONE }));
+            let f = &w.fighters[who];
+            let Action::Attack { m, .. } = f.action else {
+                panic!("{:?}", f.action)
+            };
+            let hits = if m == Move::Bair { -f.facing } else { f.facing };
+            let want = match air {
+                false => Move::ForwardSmash,
+                true if looks == side => Move::Fair,
+                true => Move::Bair,
+            };
+            assert_eq!(m, want);
+            assert!(hits.dot(line) * sign(side) > 0.9, "{who} {looks} {side} {foe} {air}: {hits}");
         }
     }
 }

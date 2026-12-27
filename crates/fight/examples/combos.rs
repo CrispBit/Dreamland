@@ -107,7 +107,7 @@ const WAYS: [Way; 8] = [
 ];
 
 /// The input that asks for a move, given where the target is.
-fn ask(m: Next, dir: Vec2) -> Input {
+fn ask(w: &World, m: Next, dir: Vec2) -> Input {
     use Move::*;
     let i = |s: Vec2, c: Vec2, k: u8| Input::new(s, c, k);
     match m {
@@ -118,7 +118,7 @@ fn ask(m: Next, dir: Vec2) -> Input {
             UpTilt => i(Vec2::ZERO, Vec2::Y * 0.5, b::ATTACK),
             DownTilt => i(Vec2::ZERO, Vec2::ZERO, b::ATTACK | b::DOWN),
             Dair => i(Vec2::ZERO, Vec2::NEG_Y, 0),
-            ForwardSmash | Fair => i(Vec2::ZERO, Vec2::X, 0),
+            ForwardSmash | Fair => i(Vec2::ZERO, w.side(dir), 0),
             UpSmash | Uair => i(Vec2::ZERO, Vec2::Y, 0),
             DownSmash => i(Vec2::ZERO, Vec2::NEG_Y, 0),
             Bair => i(dir, Vec2::ZERO, b::ATTACK),
@@ -164,14 +164,11 @@ fn land(w: &World, m: Next, di: Di) -> Option<World> {
     for i in 0..26 {
         let f = &w.fighters[0];
         let dir = away(&w).normalize_or(f.facing);
-        let mut input = if first {
-            ask(m, dir)
+        let input = if first {
+            ask(&w, m, dir)
         } else {
             Input::new(dir * (away(&w).length() * 1.5).min(1.0), Vec2::ZERO, 0)
         };
-        if !first && !f.grounded && f.pos.y < 0.6 && i % 6 == 5 {
-            input.buttons |= b::SHIELD;
-        }
         first = false;
         if !stunned(&w) {
             return None;
@@ -199,7 +196,7 @@ fn follow(w: &World, di: Di) -> Vec<(Next, World)> {
     for way in WAYS {
         let mut w = w.clone();
         let (mut pressed, mut doubled, mut left) = (0, false, false);
-        for i in 0..64u32 {
+        for _ in 0..64u32 {
             if !stunned(&w) {
                 break;
             }
@@ -237,8 +234,6 @@ fn follow(w: &World, di: Di) -> Vec<(Next, World)> {
             } else if way.again && !doubled && !f.grounded && f.vel.y < 0.05 && !busy {
                 doubled = true;
                 buttons |= b::JUMP;
-            } else if !f.grounded && f.move_data().is_some() && f.pos.y < 0.6 && i % 6 == 0 {
-                buttons |= b::SHIELD;
             }
             if way.fast && !f.grounded && f.vel.y < 0.0 && !f.fast_fall && f.input.buttons & b::DOWN == 0 {
                 buttons |= b::DOWN;
@@ -289,16 +284,8 @@ fn start(me: Kind, foe: Kind, m: First, percent: f32, di: Di, height: f32) -> Op
         }
     };
     let mut landed = false;
-    for i in 0..44 {
-        let shield = if air && w.fighters[0].pos.y < 0.6 && i % 6 == 0 {
-            b::SHIELD
-        } else {
-            0
-        };
-        w.step([
-            Input::new(Vec2::ZERO, Vec2::ZERO, shield),
-            if landed { victim(&w, di) } else { Input::default() },
-        ]);
+    for _ in 0..44 {
+        w.step([Input::default(), if landed { victim(&w, di) } else { Input::default() }]);
         landed |= w.events.iter().any(|e| matches!(e, Event::Hit { by: 0, .. }));
         // All the hits of the move.
         let more = w.fighters[1].dragged > 0;

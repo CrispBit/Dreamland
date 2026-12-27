@@ -11,7 +11,7 @@ use crate::sound::Play;
 use crate::{Match, Screen, Tick, tick};
 use bevy::prelude::*;
 use dreamland_fight::bot::{Bot, Level};
-use dreamland_fight::{Event, Input};
+use dreamland_fight::{Action, Event, Input};
 use std::collections::BTreeSet;
 
 pub fn plugin(app: &mut App) {
@@ -199,6 +199,10 @@ fn drive(mut t: ResMut<Training>, mut m: ResMut<Match>, eye: Res<Eye>, c: Res<Co
         m.lead = Some(input);
     }
     m.puppet = Some(if t.back > 0 { Input::default() } else { l.puppet(&m.fight) });
+    // From when they start until he is out of it.
+    let [you, foe] = &m.fight.fighters;
+    let on = matches!(foe.action, Action::Attack { .. }) || matches!(you.action, Action::Hurt { .. });
+    m.slow = l.slow && t.demo.is_some() && on;
 }
 
 /// After it: what came of it.
@@ -400,10 +404,19 @@ fn opposite(a: Act) -> Act {
     }
 }
 
+/// A smash to the side goes to the side the opponent is on.
+fn sided(a: Act, to: Act) -> Act {
+    if a == Act::SmashRight && to == Act::Left {
+        Act::SmashLeft
+    } else {
+        a
+    }
+}
+
 /// The keys a step takes.
 fn wanted(keys: &'static str, to: Act) -> Held {
     symbols(keys).fold(Held::default(), |h, s| match s {
-        Symbol::Press(a, _) => h.with(a),
+        Symbol::Press(a, _) => h.with(sided(a, to)),
         Symbol::Stick(Way::Any, _) => h.and(Held::of(&[Act::Up, Act::Down, Act::Left, Act::Right])),
         Symbol::Stick(Way::To, _) => h.with(to),
         Symbol::Stick(Way::Away, _) => h.with(opposite(to)),
@@ -624,6 +637,7 @@ fn symbol(p: &mut ChildSpawnerCommands, pen: Pen, binds: &Binds, pad: bool, x: S
     };
     match x {
         Symbol::Press(a, held) => {
+            let a = sided(a, to);
             let fill = a.color().mix(&DARK, dim);
             let round = if pad && !binds.pad(a).is_empty() { 16.0 } else { 6.0 };
             let mut e = p.spawn((

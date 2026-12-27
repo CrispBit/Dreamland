@@ -78,25 +78,25 @@
             ],
         ),
         Nair: (
-            total: 36, iasa: 31, landing_lag: 12, auto_cancel: (4, 30),
+            total: 36, iasa: 31, landing_lag: 6, auto_cancel: (4, 30),
             hits: [
                 (frames: (5, 14), a: On(foot_r), b: Near(foot_r, (0, -0.04, 0.3)), radius: 0.44, damage: 12, angle: 54, base: 30, growth: 80),
             ],
         ),
         Bair: (
-            total: 36, iasa: 32, landing_lag: 15, auto_cancel: (4, 30),
+            total: 36, iasa: 32, landing_lag: 7, auto_cancel: (4, 30),
             hits: [
                 (frames: (8, 14), a: On(foot_l), b: Near(foot_l, (0, -0.04, 0.3)), radius: 0.38, damage: 13, angle: 142, base: 26, growth: 88),
             ],
         ),
         Dair: (
-            total: 46, iasa: 44, landing_lag: 18, auto_cancel: (4, 40),
+            total: 46, iasa: 44, landing_lag: 9, auto_cancel: (4, 40),
             hits: [
                 (frames: (12, 24), a: Near(foot_l, (0, -0.04, 0.2)), b: Near(foot_r, (0, -0.04, 0.2)), radius: 0.42, damage: 14, angle: -65, base: 20, growth: 80),
             ],
         ),
         Uair: (
-            total: 34, iasa: 31, landing_lag: 14, auto_cancel: (4, 32),
+            total: 34, iasa: 31, landing_lag: 7, auto_cancel: (4, 32),
             hits: [
                 (frames: (7, 13), a: On(body), b: On(rotor), radius: 0.5, damage: 13, angle: 86, base: 28, growth: 86),
             ],

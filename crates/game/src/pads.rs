@@ -15,7 +15,7 @@ pub fn plugin(app: &mut App) {
         (work, draw)
             .chain()
             // Asked for each: the first may just have closed the page.
-            .distributive_run_if(resource_exists::<Pads>.and_then(in_state(Screen::Menu))),
+            .distributive_run_if(resource_exists::<Pads>),
     )
     .add_systems(OnExit(Screen::Menu), |mut c: Commands| c.remove_resource::<Pads>());
 }

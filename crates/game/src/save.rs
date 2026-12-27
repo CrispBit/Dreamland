@@ -24,7 +24,7 @@ pub enum Reached {
 }
 
 impl Reached {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Lab => "The lab",
             Self::Outside => "Outside",
