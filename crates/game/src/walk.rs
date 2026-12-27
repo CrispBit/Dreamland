@@ -18,12 +18,13 @@ pub fn fighter(w: &Walker, time: u32) -> Fighter {
     }
     let speed = w.vel.xz().length();
     f.action = match () {
+        _ if w.wings.on => Action::Fly,
         _ if !w.grounded && w.air > 3 => Action::Air,
         _ if speed > 3.4 => Action::Run,
         _ if speed > 0.4 => Action::Walk,
         _ => Action::Idle,
     };
-    f.grounded |= f.action != Action::Air;
+    f.grounded |= !matches!(f.action, Action::Air | Action::Fly);
     f.frame = time as u16;
     f
 }
@@ -91,6 +92,34 @@ mod tests {
         };
         let crate_ = under.max_by(|a, b| top(a).total_cmp(&top(b))).unwrap();
         assert!(!crate_.ledge, "{} can be hung from", crate_.name);
+    }
+
+    /// Nor must flying: every way there is, up and down on the way, and there is always ground below.
+    #[test]
+    fn nobody_flies_out_of_the_yard() {
+        use dreamland_engine::level::walk::Wings;
+        let l = level("outside");
+        for way in 0..48 {
+            for wave in [60, 140, 400] {
+                let mut w = Walker::new(l.spot("yard") + Vec3::Y * 2.0, Vec2::Y);
+                w.grounded = false;
+                w.wings = Wings {
+                    on: true,
+                    ..crate::story::wings()
+                };
+                for t in 0..1200 {
+                    let a = (way as f32 + (t / 400) as f32 * 5.3) / 48.0 * std::f32::consts::TAU;
+                    w.wings.sink = t % wave > wave * 2 / 3;
+                    w.step(&l, Vec2::from_angle(a), t % 30 == 0, !w.wings.sink);
+                    // On foot again, the walls hold him as they always have.
+                    if !w.wings.on {
+                        break;
+                    }
+                    let inside = w.pos.x.abs() < 25.1 && w.pos.z < 55.1 && (-6.2..8.9).contains(&w.pos.y);
+                    assert!(inside, "{way} {wave} {t}: {}", w.pos);
+                }
+            }
+        }
     }
 
     /// Climbing must not open a way out of the yard: run, jump and hang everywhere.

@@ -2,7 +2,7 @@
 
 use bevy::math::{Quat, Vec2, Vec3, Vec3Swizzles};
 use dreamland_engine::level::live::{Live, News};
-use dreamland_engine::level::walk::Walker;
+use dreamland_engine::level::walk::{Walker, Wings};
 use dreamland_engine::level::{Level, LightKind, Shape};
 use serde_json::{Value, json};
 
@@ -412,4 +412,86 @@ fn only_facing_walls_can_be_climbed_for_ever() {
     let corner = top(vec![right(), back], [Vec2::X, Vec2::NEG_Y]);
     assert!(shaft > 14.0, "a shaft only goes up {shaft}");
     assert!(one < 9.0 && corner < 9.0, "one wall {one}, a corner {corner}");
+}
+
+#[test]
+fn whoever_has_wings_flies_until_the_ground_is_back() {
+    let l = level(vec![solid(
+        "wall",
+        Vec3::new(12.0, 2.0, 0.0),
+        Vec3::new(1.0, 2.0, 8.0),
+        Quat::IDENTITY,
+    )]);
+    // Jump, jump again, and a third time.
+    let presses = [0, 20, 40];
+    let up = |can: bool| {
+        let mut w = walk(&l, Vec3::Y * 0.01, Vec2::ZERO, 5);
+        if can {
+            w.wings = Wings::up_to(16.0);
+        }
+        for t in 0..60 {
+            let on = presses.iter().any(|p| (*p..p + 8).contains(&t));
+            w.step(&l, Vec2::ZERO, presses.contains(&t), on);
+        }
+        w
+    };
+    assert!(!up(false).wings.on);
+    let mut w = up(true);
+    assert!(w.wings.on);
+    // Without a hand on anything it stays where it is.
+    for _ in 0..60 {
+        w.step(&l, Vec2::ZERO, false, false);
+    }
+    let y = w.pos.y;
+    for _ in 0..120 {
+        w.step(&l, Vec2::ZERO, false, false);
+    }
+    assert!((w.pos.y - y).abs() < 0.01 && w.wings.on, "{y} {}", w.pos);
+    // Up to where it ends, and over a wall in the way.
+    for _ in 0..150 {
+        w.step(&l, Vec2::X, false, true);
+    }
+    assert!((14.0..16.1).contains(&w.pos.y) && w.pos.x > 14.0, "{}", w.pos);
+    w.wings.sink = true;
+    for _ in 0..240 {
+        w.step(&l, Vec2::ZERO, false, false);
+    }
+    assert!(w.grounded && !w.wings.on && w.pos.y.abs() < 0.01, "{}", w.pos);
+}
+
+#[test]
+fn a_wall_stops_flying() {
+    let l = level(vec![solid(
+        "wall",
+        Vec3::new(6.0, 5.0, 0.0),
+        Vec3::new(1.0, 5.0, 8.0),
+        Quat::IDENTITY,
+    )]);
+    let mut w = Walker::new(Vec3::Y * 2.0, Vec2::X);
+    w.grounded = false;
+    w.wings = Wings {
+        on: true,
+        ..Wings::up_to(9.0)
+    };
+    for _ in 0..120 {
+        w.step(&l, Vec2::X, false, false);
+    }
+    assert!(w.pos.x < 4.75 && w.wings.on && (w.pos.y - 2.0).abs() < 0.01, "{}", w.pos);
+}
+
+#[test]
+fn a_flight_ends_where_the_level_does() {
+    // The floor is 30 m to each side.
+    let l = level(vec![]);
+    let mut w = Walker::new(Vec3::Y * 3.0, Vec2::X);
+    w.grounded = false;
+    w.wings = Wings {
+        on: true,
+        ..Wings::up_to(9.0)
+    };
+    for _ in 0..400 {
+        w.step(&l, Vec2::new(0.8, 0.3), false, false);
+    }
+    // It goes on along the edge.
+    assert!(w.pos.x > 29.0 && w.pos.x < 30.1 && w.pos.z > 15.0 && w.wings.on, "{}", w.pos);
 }

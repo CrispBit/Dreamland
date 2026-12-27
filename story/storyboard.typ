@@ -62,6 +62,7 @@ A dome that is flat underneath, angry eyes, a leafy sprout on top, thin curved l
 #scene(9, "Blackout", "The yard", says: ["Interesting." #linebreak() "You ran out of energy." #linebreak() "I've never seen this before. If you have too much energy you will also black out."], teaches: [the energy meter])[The third collapses.]
 #scene(10, "The gloves", "The yard", says: ["I made you these gloves to take energy from the robots." #linebreak() "I don't feel like explaining right now, but I'm going to teach you to fight so you can do something for me."])[He gets up wearing them.]
 #scene(11, "Training", "The yard")[Lots of it: the walking robot, then the flying one.]
+#scene(12, "In the air", "The yard", teaches: [flying freely])[With the gloves he can fly outside fights too. The yard is his until he goes to Dan.]
 
 = After the opening
 

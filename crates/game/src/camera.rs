@@ -481,6 +481,8 @@ impl Orbit {
         let y = w.pos.y;
         let high = self.high.filter(|h| (h - y).abs() < 4.0).unwrap_or(y);
         let k = if w.grounded || y < high || w.grip.is_some() { 0.12 } else { 0.0 };
+        // Flying is up and down for long, so stay with him.
+        let k = if w.wings.on { 0.25 } else { k };
         let high = (high + (y - high) * k).clamp(y - 1.1, y + 0.8);
         self.high = Some(high);
         let head = w.pos.with_y(high + 1.45);

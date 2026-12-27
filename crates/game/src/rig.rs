@@ -227,9 +227,9 @@ fn ready(
     mut toons: ResMut<Assets<Toon>>,
 ) {
     let Ok(body) = bodies.get(on.entity) else { return };
-    // Two of the same in one fight: the other one is red.
-    let kind = |i: usize| cast.actors.get(i).map(|a| a.f.kind);
-    let other = body.who == 1 && kind(0) == kind(1);
+    // Two of the same in one fight: the other one is red. Outside of one everybody is who they are.
+    let kind = |i: usize| cast.actors.get(i).filter(|a| a.live).map(|a| a.f.kind);
+    let other = body.who == 1 && kind(1).is_some() && kind(0) == kind(1);
     let dye = if body.kind == Kind::Third { OTHER } else { RUST };
     let mut materials = vec![];
     let (mut hands, mut gloves) = (None, None);

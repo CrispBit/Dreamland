@@ -1,4 +1,5 @@
-//! A body that can run, jump twice, jump off walls and hang from edges. There is no energy out here, so no flying.
+//! A body that can run, jump twice, jump off walls and hang from edges, and fly if it has [`Wings`]. It moves in
+//! three dimensions: this has nothing to do with how a fight feels.
 
 use super::{Level, STEP, Shape};
 use bevy::math::{Vec2, Vec3, Vec3Swizzles};
@@ -21,6 +22,34 @@ const REACH: std::ops::Range<f32> = 1.25..2.1;
 /// Ticks of hanging before you can do anything, and of climbing up.
 const HOLD: u32 = 8;
 const CLIMB: u32 = 24;
+
+/// How fast flying goes along and up, and how quickly it gets there.
+const FLY: Vec2 = Vec2::new(11.0, 7.0);
+const THRUST: f32 = 30.0;
+
+/// Flying, for whoever can. Two jumps come first: a third press takes off, and so does holding on past the top
+/// of one. It lasts until the feet touch the ground.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Wings {
+    pub can: bool,
+    pub on: bool,
+    /// Asked to come down. Holding jump goes up, neither hovers.
+    pub sink: bool,
+    /// As high as it goes.
+    pub top: f32,
+    /// Seen from above, the corners of where it goes. None at all is wherever there is a level.
+    pub within: &'static [(Vec2, Vec2)],
+}
+
+impl Wings {
+    pub fn up_to(top: f32) -> Self {
+        Self {
+            can: true,
+            top,
+            ..Self::default()
+        }
+    }
+}
 
 /// Hanging from an edge.
 #[derive(Clone, Copy, Debug)]
@@ -52,6 +81,7 @@ pub struct Walker {
     pub grip: Option<Grip>,
     /// Until the hands are free to grab again.
     let_go: u32,
+    pub wings: Wings,
 }
 
 impl Walker {
@@ -69,6 +99,7 @@ impl Walker {
             kicked: Vec3::ZERO,
             grip: None,
             let_go: 0,
+            wings: Wings::default(),
         }
     }
 
@@ -195,6 +226,17 @@ impl Walker {
         self.wall_age = self.wall_age.saturating_add(1);
         self.steer_lock = self.steer_lock.saturating_sub(1);
         self.air = if self.grounded { 0 } else { self.air + 1 };
+        let spent = jump && self.jumps == 0 && self.air >= 6 && !self.on_wall();
+        let past = held && self.vel.y < 0.0 && self.air > 12 && self.wall_age > 20;
+        if self.wings.can && !self.grounded && !self.wings.on && (spent || past) {
+            self.wings.on = true;
+            self.fly(l, stick, held);
+            return true;
+        }
+        if self.wings.on {
+            self.fly(l, stick, held);
+            return false;
+        }
         let mut flat = self.vel.xz();
         let accel = if self.grounded { 48.0 } else { 28.0 } * DT;
         if self.steer_lock == 0 {
@@ -243,7 +285,64 @@ impl Walker {
         if self.on_wall() && self.vel.y < -2.4 {
             self.vel.y = -2.4;
         }
+        self.carry(l, stick);
+        if !self.grounded && !jumped && self.vel.y < 1.0 && self.let_go == 0 {
+            self.grip = self.edge(l, stick);
+            if self.grip.is_some() {
+                (self.vel, self.wall_age, self.steer_lock) = (Vec3::ZERO, 99, 0);
+            }
+        }
+        jumped
+    }
 
+    /// One tick of flying: along with the stick, up while jump is held, down when asked, and still otherwise.
+    fn fly(&mut self, l: &Level, stick: Vec2, held: bool) {
+        let room = self.wings.top - self.pos.y;
+        let up = match () {
+            _ if self.wings.sink => -FLY.y,
+            // Gently to a stop below it, and back under it.
+            _ if held || room < 0.0 => FLY.y.min(room * 2.0).max(-FLY.y),
+            _ => 0.0,
+        };
+        // Each by itself, or a turn would take the strength to stop climbing.
+        let along = (stick * FLY.x - self.vel.xz()).clamp_length_max(THRUST * DT);
+        let lift = (up - self.vel.y).clamp(-THRUST * DT, THRUST * DT);
+        self.vel += Vec3::new(along.x, lift, along.y);
+        if stick.length() > 0.2 {
+            let turn = self.facing.angle_to(stick).clamp(-0.12, 0.12);
+            self.facing = Vec2::from_angle(turn).rotate(self.facing).normalize();
+        }
+        let from = self.pos;
+        self.carry(l, stick);
+        // Where there is nothing below, the level is over: slide along that as along a wall.
+        if !self.above(l, self.pos) && self.above(l, from) {
+            let to = self.pos;
+            let ways = [Vec3::new(to.x, to.y, from.z), Vec3::new(from.x, to.y, to.z)];
+            self.pos = ways.into_iter().find(|p| self.above(l, *p)).unwrap_or(from.with_y(to.y));
+            for axis in [0, 2] {
+                if self.pos[axis] != to[axis] {
+                    self.vel[axis] = 0.0;
+                }
+            }
+        }
+        self.wings.on = !self.grounded;
+    }
+
+    /// Whether it may fly here: with something under it, and inside of where it goes.
+    fn above(&self, l: &Level, p: Vec3) -> bool {
+        let at = p.xz();
+        let inside = |r: &(Vec2, Vec2)| at.cmpge(r.0).all() && at.cmple(r.1).all();
+        if !self.wings.within.is_empty() && !self.wings.within.iter().any(inside) {
+            return false;
+        }
+        let on = |a: &Vec3, b: &Vec3| at.cmpge(a.xz()).all() && at.cmple(b.xz()).all() && b.y <= p.y + STEP;
+        l.floor(p).is_some()
+            || l.boxes().any(|(a, b, _)| on(&a, &b))
+            || l.hulls().any(|(h, _)| h.span(at).is_some_and(|s| s.1 <= p.y + STEP))
+    }
+
+    /// Go where the speed takes it, round and over what is in the way.
+    fn carry(&mut self, l: &Level, stick: Vec2) {
         let from = self.pos;
         for axis in [0, 2] {
             let mut next = self.pos;
@@ -260,7 +359,13 @@ impl Walker {
             let away = -self.vel[axis].signum();
             // Pull up over an edge that is just out of reach.
             let push = if axis == 0 { stick.x } else { stick.y };
-            if !self.grounded && self.vel.y < 3.0 && push * -away > 0.3 && b.y - self.pos.y < 0.7 && self.overlap(l, up).is_none() {
+            if !self.grounded
+                && !self.wings.on
+                && self.vel.y < 3.0
+                && push * -away > 0.3
+                && b.y - self.pos.y < 0.7
+                && self.overlap(l, up).is_none()
+            {
                 self.vel.y = 7.9;
             }
             self.pos[axis] = if away < 0.0 { a[axis] - HALF - 1e-3 } else { b[axis] + HALF + 1e-3 };
@@ -315,13 +420,6 @@ impl Walker {
             self.jumps = 1;
         }
         self.pos = next;
-        if !self.grounded && !jumped && self.vel.y < 1.0 && self.let_go == 0 {
-            self.grip = self.edge(l, stick);
-            if self.grip.is_some() {
-                (self.vel, self.wall_age, self.steer_lock) = (Vec3::ZERO, 99, 0);
-            }
-        }
-        jumped
     }
 
     /// Keep out of the sides of things that do not stand square, and slide along them.
@@ -353,7 +451,7 @@ impl Walker {
                 let away = out.normalize_or_zero();
                 let into = self.vel.xz().dot(away).min(0.0);
                 self.vel -= Vec3::new(away.x, 0.0, away.y) * into;
-                if !self.grounded && self.vel.y < 3.0 && stick.dot(-away) > 0.3 && h.hi.y - goal.y < 0.7 {
+                if !self.grounded && !self.wings.on && self.vel.y < 3.0 && stick.dot(-away) > 0.3 && h.hi.y - goal.y < 0.7 {
                     self.vel.y = 7.9; // pull up over the edge
                 }
                 if kick && h.hi.y > goal.y + 0.9 && h.hi.y - h.lo.y > KICK {

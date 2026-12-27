@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use dreamland_engine::level::Level;
 use dreamland_engine::level::live::News;
 use dreamland_engine::level::part::Ring;
-use dreamland_engine::level::walk::Walker;
+use dreamland_engine::level::walk::{Walker, Wings};
 use dreamland_engine::place::{Feet, Places, Reloaded};
 use dreamland_fight::bot::Bot;
 use dreamland_fight::{Arena, Input, Kind, button as b};
@@ -47,6 +47,8 @@ pub struct Roam {
 struct Tour {
     stops: Vec<Vec3>,
     age: u32,
+    /// A flight over the level instead.
+    fly: bool,
 }
 
 #[derive(Component)]
@@ -62,10 +64,17 @@ impl Roam {
         }
     }
 
+    /// Somebody who stands there. Whoever has the gloves can fly.
+    fn walker(pos: Vec3, facing: Vec2) -> Walker {
+        let mut w = Walker::new(pos, facing);
+        w.wings = Wings::up_to(pos.y + 16.0);
+        w
+    }
+
     /// Stand at a spot.
     fn put(&mut self, places: &Places, spot: &str, eye: &mut Eye) {
         let s = places.live().spot(spot);
-        self.walker = Walker::new(s.pos + Vec3::Y * 0.02, s.facing);
+        self.walker = Self::walker(s.pos + Vec3::Y * 0.02, s.facing);
         self.orbit = Orbit::behind(s.facing);
         eye.cut();
     }
@@ -95,7 +104,7 @@ fn begin(
         }
     }
     let mut r = Roam {
-        walker: Walker::new(Vec3::ZERO, Vec2::NEG_Y),
+        walker: Roam::walker(Vec3::ZERO, Vec2::NEG_Y),
         orbit: Orbit::behind(Vec2::NEG_Y),
         clock: 0,
         ring: None,
@@ -104,6 +113,7 @@ fn begin(
         tour: shoot.map(|_| Tour {
             stops: places.level().things.iter().rev().map(|t| t.pos).collect(),
             age: 0,
+            fly: std::env::args().any(|a| a == "fly"),
         }),
     };
     r.put(&places, "start", &mut eye);
@@ -168,7 +178,7 @@ fn over(
 ) {
     let Some(m) = m.filter(|m| m.over > 130) else { return };
     let f = &m.fight.fighters[0];
-    r.walker = Walker::new(f.pos.with_y(0.02), f.facing);
+    r.walker = Roam::walker(f.pos.with_y(0.02), f.facing);
     r.orbit = Orbit::from(&eye);
     r.last = pad.peek();
     let won = m.fight.winner == Some(0);
@@ -207,11 +217,16 @@ fn go(
     let mut input = pad.take();
     let look = pad.looked();
     if let Some(t) = &mut r.tour {
-        input = t.lead(&mut r.walker, r.clock);
+        input = if t.fly { flight(r.clock) } else { t.lead(&mut r.walker, r.clock) };
     }
     let jump = input.held(b::JUMP) && !r.last.held(b::JUMP);
     r.last = input;
+    r.walker.wings.sink = input.held(b::SHIELD);
+    let flew = r.walker.wings.on;
     r.walker.step(places.level(), input.stick(), jump, input.held(b::JUMP));
+    if r.walker.wings.on && !flew {
+        sounds.write(Play::new("fly_start"));
+    }
     for n in places.live_mut().step(r.walker.pos) {
         match n {
             News::Event(e) => r.note(format!("event: {e}")),
@@ -283,6 +298,22 @@ fn go(
     cast.actors = vec![you];
     cast.time = r.clock;
     r.orbit.follow(&mut eye, w, places.level(), input, look);
+}
+
+/// Off the ground, up, a stop, a wide turn, and down again.
+fn flight(clock: u32) -> Input {
+    let turn = clock.clamp(200, 400) - 200;
+    let stick = if (120..200).contains(&clock) || clock > 440 {
+        Vec2::ZERO
+    } else {
+        Vec2::from_angle(turn as f32 * 0.03).rotate(Vec2::NEG_Y)
+    };
+    let press = match clock {
+        30..36 | 50..56 | 70..125 => b::JUMP,
+        370.. => b::SHIELD,
+        _ => 0,
+    };
+    Input::new(stick, Vec2::ZERO, press)
 }
 
 impl Tour {

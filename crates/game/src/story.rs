@@ -10,7 +10,7 @@ use crate::{Happened, Match, Screen, walk};
 use bevy::prelude::*;
 use dreamland_engine::level::live::News;
 use dreamland_engine::level::load;
-use dreamland_engine::level::walk::Walker;
+use dreamland_engine::level::walk::{Walker, Wings};
 use dreamland_engine::place::{Feet, Place, Places};
 use dreamland_fight::bot::{Bot, Level as Skill, Policy};
 use dreamland_fight::pose::Manner;
@@ -26,6 +26,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(OnExit(Screen::Story), end)
         .add_systems(FixedUpdate, direct.run_if(resource_exists::<Story>).before(crate::tick))
         .add_systems(FixedUpdate, keep.run_if(resource_exists::<Story>).after(direct))
+        .add_systems(First, over.run_if(resource_exists::<Story>.and_then(resource_exists::<Match>)))
         .add_systems(Update, (show, slate).chain().run_if(resource_exists::<Story>));
 }
 
@@ -44,6 +45,8 @@ pub enum Beat {
     Gloves,
     Walker,
     Flyer,
+    /// He can fly, and the yard is his for as long as he likes.
+    Free,
     End,
 }
 
@@ -98,6 +101,20 @@ const OUT: Vec2 = Vec2::new(-0.707, 0.707);
 /// How wide the ring in the yard is, from the middle.
 pub const YARD: f32 = 10.5;
 const SECOND_AT: Vec3 = Vec3::new(-5.2, 0.0, -11.9);
+/// How high he can fly there: into the crowns of the trees, and not over what keeps him in at the sides (9 m).
+const HEIGHT: f32 = 8.5;
+/// The yard with what grows round it, and the way that led there.
+const AIR: [(Vec2, Vec2); 2] = [
+    (Vec2::new(-25.0, -29.0), Vec2::new(25.0, 17.0)),
+    (Vec2::new(-6.0, 17.0), Vec2::new(6.0, 55.0)),
+];
+
+pub fn wings() -> Wings {
+    Wings {
+        within: &AIR,
+        ..Wings::up_to(HEIGHT)
+    }
+}
 
 impl Story {
     fn new(auto: bool, walker: Walker, outside: Option<Place>) -> Self {
@@ -147,12 +164,16 @@ impl Story {
         self.orbit = Orbit::behind(Vec2::NEG_Y);
         let (beat, foe) = match at {
             Reached::Lab | Reached::Outside => (Beat::Outside, None),
+            // What is added later begins with him in the yard.
+            Reached::Done => (Beat::Free, None),
             Reached::Lessons => (Beat::Intro, Some((Kind::Robot, None))),
             Reached::Robot => (Beat::Walker, Some((Kind::Robot, Some(Skill::Easy)))),
-            // After the last of it there is only the last of it again.
-            Reached::Flyer | Reached::Done => (Beat::Flyer, Some((Kind::Flyer, Some(Skill::Easy)))),
+            Reached::Flyer => (Beat::Flyer, Some((Kind::Flyer, Some(Skill::Easy)))),
         };
         self.go(beat);
+        if beat == Beat::Free {
+            self.free(places.level().spot("yard"), Vec2::NEG_Y);
+        }
         if beat == Beat::Intro {
             self.fade_to = 1.0;
         }
@@ -166,6 +187,12 @@ impl Story {
                 hud::spawn(commands, art, Screen::Story);
             }
         }
+    }
+
+    /// On foot again, with the gloves on.
+    fn free(&mut self, at: Vec3, facing: Vec2) {
+        self.walker = Walker::new(at + Vec3::Y * 0.02, facing);
+        self.walker.wings = wings();
     }
 
     fn go(&mut self, beat: Beat) {
@@ -509,7 +536,6 @@ fn direct(
     mut commands: Commands,
     mut next: ResMut<NextState<Screen>>,
     mut happened: MessageReader<Happened>,
-    huds: Query<Entity, With<hud::Hud>>,
     art: Res<hud::Art>,
     mut sounds: MessageWriter<Play>,
 ) {
@@ -576,10 +602,16 @@ fn direct(
     // --- on foot ---------------------------------------------------------
     if m.is_none() {
         pad.take();
-        let free = matches!(s.beat, Beat::Lab | Beat::Recording | Beat::LabOpen | Beat::Outside) && s.fade_to == 0.0;
+        let free = matches!(s.beat, Beat::Lab | Beat::Recording | Beat::LabOpen | Beat::Outside | Beat::Free) && s.fade_to == 0.0;
         let w = &mut s.walker;
         if free {
+            let flew = w.wings.on;
+            w.wings.sink = input.held(b::SHIELD);
             w.step(places.level(), input.stick(), jump, input.held(b::JUMP));
+            if w.wings.on && !flew {
+                s.done = true;
+                sounds.write(Play::new("fly_start"));
+            }
         } else if s.beat == Beat::LabOpen {
             // On into the light.
             w.step(places.level(), Vec2::NEG_X * 0.6, false, false);
@@ -610,7 +642,12 @@ fn direct(
             } else {
                 Vec2::ZERO
             },
-            ..Actor::calm(Look::Third { gloves: false }, walk::fighter(&s.walker, s.clock))
+            ..Actor::calm(
+                Look::Third {
+                    gloves: s.walker.wings.can,
+                },
+                walk::fighter(&s.walker, s.clock),
+            )
         };
         if s.walker.grounded {
             you.f.action = if you.f.action == Action::Air { Action::Idle } else { you.f.action };
@@ -619,6 +656,9 @@ fn direct(
         if s.beat == Beat::House {
             actors.push(second(Vec3::new(0.0, 0.28, places.level().spot("house_door").z - 0.75), Vec2::Y));
             actors[1].manner = if s.quiet() { Manner::Calm } else { Manner::Talk };
+        }
+        if s.walker.wings.can {
+            actors.push(second(SECOND_AT, flat(s.walker.pos - SECOND_AT).normalize_or(Vec2::Y)));
         }
         cast.actors = actors;
         cast.time = s.clock;
@@ -631,8 +671,12 @@ fn direct(
     for n in places.live_mut().step(p) {
         match n {
             // A fall puts him back at the end of where he had got to.
-            News::Reset(_) => s.walker = Walker::new(places.level().spot("top"), Vec2::NEG_Y),
-            News::Event(e) if e == "key" => {
+            News::Reset(_) => {
+                let wings = s.walker.wings;
+                s.walker = Walker::new(places.level().spot("top"), Vec2::NEG_Y);
+                s.walker.wings = Wings { on: false, ..wings };
+            }
+            News::Event(e) if e == "key" && s.beat == Beat::Outside => {
                 s.key = true;
                 s.t = 0;
             }
@@ -715,6 +759,33 @@ fn direct(
                 }
             }
         }
+        Beat::Free => {
+            s.fade_to = 0.0;
+            // Down between the ground and the walls, where nobody was meant to be.
+            if s.walker.pos.y < -9.0 {
+                s.free(places.level().spot("yard"), s.walker.facing);
+                eye.cut();
+            }
+            // Until he has been up once.
+            if !s.done {
+                s.goal = "Fly: jump twice, then hold jump      Come down: {Shield}".into();
+            } else {
+                s.goal.clear();
+            }
+            if m.is_none() && s.walker.grounded && s.t > 60 && flat(s.walker.pos - SECOND_AT).length() < 1.9 {
+                s.prompt = "Go on: {use}".into();
+                if act {
+                    s.go(Beat::End);
+                }
+            }
+        }
+        Beat::End => {
+            s.fade_to = 1.0;
+            // Long enough to read, and then whenever they like.
+            if s.t > if s.auto { 330 } else { 1200 } || (s.t > 150 && (act || jump)) {
+                next.set(Screen::Menu);
+            }
+        }
         Beat::House => {
             if s.t == 20 {
                 places.live_mut().tell("house");
@@ -746,7 +817,7 @@ fn direct(
     if s.beat == Beat::Intro && s.t == 1 {
         places.live_mut().shut("house");
     }
-    let gloves = matches!(s.beat, Beat::Walker | Beat::Flyer | Beat::End) || (s.beat == Beat::Gloves && s.t > 30);
+    let gloves = matches!(s.beat, Beat::Walker | Beat::Flyer | Beat::Free | Beat::End) || (s.beat == Beat::Gloves && s.t > 30);
     m.bare = !gloves;
     let you = m.fight.fighters[0].pos;
     let mut watcher = second(SECOND_AT, flat(you - SECOND_AT).normalize_or(Vec2::Y));
@@ -923,20 +994,25 @@ fn direct(
                     s.go(beat);
                     s.again = again;
                 } else {
-                    huds.iter().for_each(|e| commands.entity(e).despawn());
-                    s.go(Beat::End);
+                    s.go(Beat::Free);
                 }
-            }
-        }
-        Beat::End => {
-            s.fade_to = 1.0;
-            // Long enough to read, and then whenever they like.
-            if s.t > if s.auto { 330 } else { 1200 } || (s.t > 150 && (act || jump)) {
-                next.set(Screen::Menu);
             }
         }
         _ => {}
     }
+}
+
+/// Out of the last fight and on from where it left him. Between frames, when nothing is using the match.
+fn over(mut s: ResMut<Story>, mut m: ResMut<Match>, mut eye: ResMut<Eye>, huds: Query<Entity, With<hud::Hud>>, mut commands: Commands) {
+    if s.beat != Beat::Free {
+        return;
+    }
+    let f = &mut m.fight.fighters[0];
+    s.free(f.pos.with_y(f.pos.y.max(0.0)), f.facing);
+    s.orbit = Orbit::from(&eye);
+    eye.swing();
+    commands.remove_resource::<Match>();
+    huds.iter().for_each(|e| commands.entity(e).despawn());
 }
 
 /// Save by itself wherever a new part begins.
@@ -952,7 +1028,7 @@ fn keep(mut s: ResMut<Story>, mut saves: ResMut<Saves>, mut was: Local<Option<Be
         Beat::Intro => Reached::Lessons,
         Beat::Walker => Reached::Robot,
         Beat::Flyer => Reached::Flyer,
-        Beat::End => Reached::Done,
+        Beat::Free | Beat::End => Reached::Done,
         _ => return,
     };
     let played = s.before + s.clock as u64 / 60;
@@ -1021,6 +1097,19 @@ fn autopilot(s: &mut Story, m: Option<&Match>) -> Input {
         };
     }
     let w = &s.walker;
+    if s.beat == Beat::Free {
+        // Up, once round the yard, down, and over to the second.
+        let round = Vec2::from_angle(s.t as f32 * 0.035);
+        let to = flat(SECOND_AT + Vec3::Z * 1.2 - w.pos);
+        return match s.t {
+            10..16 | 30..36 | 50..100 => Input::new(Vec2::ZERO, Vec2::ZERO, b::JUMP),
+            100..300 => Input::new(round, Vec2::ZERO, 0),
+            300.. if !w.grounded => Input::new(Vec2::ZERO, Vec2::ZERO, b::SHIELD),
+            300.. if to.length() > 0.4 => Input::new(to.normalize(), Vec2::ZERO, 0),
+            300.. => Input::new(Vec2::ZERO, Vec2::ZERO, every(20, b::ATTACK)),
+            _ => Input::default(),
+        };
+    }
     let p = w.pos;
     let go = |x: f32, z: f32| (Vec2::new(x, z) - flat(p)).normalize_or_zero();
     let far = |x: f32, z: f32| (Vec2::new(x, z) - flat(p)).length();
