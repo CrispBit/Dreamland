@@ -590,6 +590,7 @@ fn cued(fx: &mut Effects, f: &Fighter, cue: Cue) {
             fx.ring(f.pos + Vec3::Y * 1.75, Vec3::Y, (0.3, 1.6), PALE, 18.0);
         }
         Cue::Dash => fx.dust(f.pos, -ahead, 5, 1.0),
+        Cue::Sidestep => fx.dust(f.pos, Vec3::ZERO, 3, 0.7),
         Cue::Jump => fx.dust(f.pos, Vec3::ZERO, 7, 0.8),
         Cue::Land => fx.dust(f.pos, Vec3::ZERO, 8, if matches!(f.action, Action::Down) { 1.6 } else { 0.85 }),
         Cue::Tech => {

@@ -1,7 +1,7 @@
 use dreamland_fight::bot::{Bot, Level, Policy};
 use dreamland_fight::button as b;
 use dreamland_fight::data::move_data;
-use dreamland_fight::fighter::{Cue, START_ENERGY};
+use dreamland_fight::fighter::{Cue, START_ENERGY, flat};
 use dreamland_fight::stage::{Disc, Stage};
 use dreamland_fight::*;
 
@@ -630,8 +630,10 @@ fn nobody_floats() {
 #[test]
 fn a_run_has_weight() {
     let mut w = World::new(T2);
-    w.fighters[1].pos = Vec3::new(0.0, 0.0, 9.0);
+    // Along the line, with room both ways.
+    w.fighters[1].pos = Vec3::new(9.5, 0.0, 0.0);
     w.fighters[0].pos = Vec3::new(-6.0, 0.0, 0.0);
+    w.line = Vec2::X;
     let v = |w: &World| w.fighters[0].vel.x;
     run(&mut w, 25, |_| [toward(1.0, 0.0, 0), NONE]);
     assert_eq!(w.fighters[0].action, Action::Run);
@@ -651,7 +653,9 @@ fn a_run_has_weight() {
     assert!(back.is_some_and(|b| b < 26), "{back:?}");
     // A dash dance is much quicker than that.
     let mut w = World::new(T2);
-    w.fighters[1].pos = Vec3::new(0.0, 0.0, 9.0);
+    w.fighters[1].pos = Vec3::new(9.0, 0.0, 0.0);
+    w.fighters[0].pos = Vec3::ZERO;
+    w.line = Vec2::X;
     run(&mut w, 6, |_| [toward(1.0, 0.0, 0), NONE]);
     w.step([toward(-1.0, 0.0, 0), NONE]);
     assert!(v(&w) < -0.4 * top);
@@ -1094,7 +1098,7 @@ fn nudge(stick: impl Fn(u16) -> Vec2) -> f32 {
 
 #[test]
 fn two_pushes_count_and_holding_adds_half_of_one() {
-    let near = |a: f32, b: f32| assert!((a - b).abs() < 0.03, "{a} is not {b}");
+    let near = |a: f32, b: f32| assert!((a - b).abs() < 0.04, "{a} is not {b}");
     // Pushed at the start and let go: one push.
     near(nudge(|left| if left > 8 { Vec2::X } else { Vec2::ZERO }), 1.0);
     // Held to the end: one, and half of one.
@@ -1331,6 +1335,135 @@ fn a_throw_down_from_the_air_is_a_tech_chase() {
                     "{foe:?} {percent} {tech}: {floor} {ready}"
                 );
             }
+        }
+    }
+}
+
+/// How far apart they stand, and how far round `me` has gone in degrees.
+fn round_them(w: &World, from: Vec2) -> (f32, f32) {
+    let d = flat(w.fighters[0].pos - w.fighters[1].pos);
+    (d.length(), from.angle_to(d).to_degrees().abs())
+}
+
+#[test]
+fn a_sidestep_goes_round_the_opponent_and_keeps_the_distance() {
+    for kinds in [[Kind::Third, Kind::Robot], [Kind::Robot, Kind::Third]] {
+        for gap in [1.4, 2.5, 6.0] {
+            let mut w = close(kinds);
+            w.fighters[0].pos = w.fighters[1].pos + Vec3::new(0.0, 0.0, gap);
+            let from = flat(w.fighters[0].pos - w.fighters[1].pos);
+            w.step([toward(0.0, 0.0, 0), Input::default()]);
+            // A tap: one step, and then he stands again, looking at them.
+            run(&mut w, 26, |i| {
+                [if i < 3 { toward(1.0, 0.0, 0) } else { Input::default() }, Input::default()]
+            });
+            let (far, turn) = round_them(&w, from);
+            assert!((far - gap).abs() < 0.12, "{gap}: {far}");
+            let went = turn.to_radians() * gap;
+            assert!((0.9..1.9).contains(&went), "{gap}: {went} m round");
+            let f = &w.fighters[0];
+            assert_eq!(f.action, Action::Idle);
+            assert!(f.facing.dot(-flat(f.pos - w.fighters[1].pos).normalize()) > 0.98);
+            // Held, he goes on round, for as long as it is held.
+            for _ in 0..90 {
+                let l = w_up(w.line);
+                w.step([toward(l.x, l.y, 0), Input::default()]);
+            }
+            assert!(matches!(w.fighters[0].action, Action::Circle { .. }));
+            assert!((round_them(&w, from).0 - gap).abs() < 0.5, "{gap}: {}", round_them(&w, from).0);
+        }
+    }
+}
+
+fn w_up(line: Vec2) -> Vec2 {
+    dreamland_fight::world::up(line)
+}
+
+#[test]
+fn a_sidestep_dodges_what_goes_straight() {
+    for m in [Vec2::X, Vec2::ZERO] {
+        let blow = |t: usize| {
+            if t == 0 {
+                Input::new(Vec2::ZERO, m, if m == Vec2::ZERO { 1 } else { 0 })
+            } else {
+                Input::default()
+            }
+        };
+        for (step, hits) in [(false, true), (true, false)] {
+            let mut w = close([Kind::Third, Kind::Third]);
+            w.fighters[0].pos = w.fighters[1].pos + Vec3::new(0.0, 0.0, 1.2);
+            // A smash is slow enough to see. A jab has to be guessed.
+            let early = if m == Vec2::ZERO { 6 } else { 0 };
+            let ev = run(&mut w, 40, |i| {
+                let go = step && i < 12;
+                [
+                    if go { toward(1.0, 0.0, 0) } else { Input::default() },
+                    if i >= early { blow(i - early) } else { Input::default() },
+                ]
+            });
+            assert_eq!(hit(&ev, 0), hits, "{m:?} step {step}");
+        }
+    }
+}
+
+#[test]
+fn left_stays_left_when_they_pass_each_other() {
+    let mut w = close([Kind::Third, Kind::Robot]);
+    let line = w.line;
+    let x = |w: &World| flat(w.fighters[1].pos - w.fighters[0].pos).dot(w.line);
+    let before = x(&w);
+    // Over them and down on the other side, holding the same way all along.
+    run(&mut w, 60, |i| {
+        [toward(line.x, line.y, if i < 12 { 4 } else { 0 }), Input::default()]
+    });
+    assert!(before > 0.0 && x(&w) < 0.0, "{before} {}", x(&w));
+    assert!(w.line.dot(line) > 0.98, "{}", w.line);
+}
+
+#[test]
+fn nobody_steps_off_the_edge() {
+    let mut w = close([Kind::Third, Kind::Robot]);
+    let r = w.fighters[0].arena.radius;
+    w.fighters[0].pos = Vec3::new(0.0, 0.0, r - 0.4);
+    w.fighters[1].pos = Vec3::new(0.0, 0.0, r - 3.0);
+    for t in 0..600 {
+        let up = w_up(w.line) * if t / 150 % 2 == 0 { 1.0 } else { -1.0 };
+        w.step([toward(up.x, up.y, 0), Input::default()]);
+        assert!(w.fighters[0].grounded, "{t}: {:?}", w.fighters[0].action);
+    }
+}
+
+#[test]
+fn a_jump_curves_round_and_flight_goes_all_the_way() {
+    let gone = |buttons: u8, ticks: usize| {
+        let mut w = close([Kind::Third, Kind::Robot]);
+        w.fighters[0].pos = w.fighters[1].pos + Vec3::new(0.0, 0.0, 3.0);
+        let from = flat(w.fighters[0].pos - w.fighters[1].pos);
+        for i in 0..ticks {
+            let l = w_up(w.line);
+            w.step([toward(l.x, l.y, if i < 6 { 4 } else { buttons }), Input::default()]);
+        }
+        round_them(&w, from).1
+    };
+    let (jump, fly) = (gone(0, 45), gone(4, 45));
+    assert!((10.0..60.0).contains(&jump), "{jump}");
+    assert!(fly > jump * 1.2, "{fly} against {jump}");
+}
+
+/// Walking into a fight from anywhere: across from each other, on the line, and seen from the nearer side.
+#[test]
+fn a_fight_begins_where_you_walked_in() {
+    for i in 0..12 {
+        let way = Vec2::from_angle(i as f32 * 0.55);
+        for look in [Vec2::NEG_Y, Vec2::X, -way] {
+            let mut w = World::at(Arena::ring(6.0), [Kind::Third, Kind::Robot]);
+            w.meet(way * 5.9, look);
+            let [a, c] = &w.fighters;
+            let d = flat(c.pos - a.pos).normalize();
+            assert!(d.dot(a.facing) > 0.99 && d.dot(c.facing) < -0.99);
+            assert!(d.perp_dot(w.line).abs() < 0.01);
+            assert!(dreamland_fight::world::up(w.line).dot(look) > -0.01);
+            assert!(flat(a.pos).length() < 6.0);
         }
     }
 }

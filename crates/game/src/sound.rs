@@ -217,7 +217,7 @@ fn cued(f: &Fighter, cue: Cue, say: &mut impl FnMut(&'static str, f32, f32)) {
         Cue::AirJump => say("air_jump", 0.9, 0.06),
         Cue::Land if matches!(f.action, Action::Down) => say("thud", 0.8, 0.06),
         Cue::Land => say(if metal { "land_metal" } else { "land" }, 0.8, 0.1),
-        Cue::Dash => say("dash", 0.8, 0.1),
+        Cue::Dash | Cue::Sidestep => say("dash", 0.8, 0.1),
         Cue::Slip => say("air_jump", 0.7, 0.05),
         Cue::Dodge => say("dodge", 0.9, 0.08),
         Cue::FastFall => say("swing_light", 0.35, 0.05),
@@ -253,7 +253,7 @@ fn steps(cast: Res<Cast>, rigs: Query<(&Body, &Rig)>, mut out: MessageWriter<Pla
         // Two to a turn of the phase.
         let now = (r.body.phase / PI).floor() as i32;
         let fell = std::mem::replace(&mut last[b.who], now) != now;
-        let moving = matches!(a.f.action, Action::Run | Action::Dash | Action::Walk);
+        let moving = matches!(a.f.action, Action::Run | Action::Dash | Action::Walk | Action::Circle { .. });
         if !fell || !a.f.grounded || !moving || a.f.hitlag > 0 {
             continue;
         }

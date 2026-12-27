@@ -75,8 +75,16 @@ pub struct World {
     pub fighters: [Fighter; 2],
     pub bolts: Vec<Projectile>,
     pub winner: Option<usize>,
+    /// The line the fight is on, from left to right in the picture. It comes round with the two of them,
+    /// and stays as it is when one passes the other, so left stays left.
+    pub line: Vec2,
     /// What happened on the last frame. Not part of the state that matters.
     pub events: Vec<Event>,
+}
+
+/// Into the picture, for a line that runs from left to right in it.
+pub fn up(line: Vec2) -> Vec2 {
+    Vec2::new(line.y, -line.x)
 }
 
 /// The first place a capsule touches a fighter on its way from the last frame to this one.
@@ -151,6 +159,7 @@ impl World {
             ],
             bolts: vec![],
             winner: None,
+            line: Vec2::NEG_Y,
             events: vec![],
         };
         for f in &mut w.fighters {
@@ -168,9 +177,28 @@ impl World {
         w
     }
 
+    /// Begin where the first one walked in, with the other across the ring. `forward` is the way the camera
+    /// looked until now: of the two sides to see the fight from, take the one it has less far to turn to.
+    pub fn meet(&mut self, at: Vec2, forward: Vec2) {
+        let room = self.fighters[0].arena.radius - 0.8;
+        let from = at.normalize_or(Vec2::Y);
+        let spots = [from * at.length().clamp(1.5, room), -from * stage::START.min(room)];
+        for (f, p) in self.fighters.iter_mut().zip(spots) {
+            f.pos = Vec3::new(p.x, f.pos.y, p.y);
+            f.prev = f.pos;
+            f.facing = -p.normalize();
+        }
+        self.line = if up(-from).dot(forward) < 0.0 { from } else { -from };
+    }
+
     pub fn step(&mut self, inputs: [Input; 2]) {
         self.events.clear();
         self.time += 1;
+        for i in 0..2 {
+            let (ahead, gap) = self.ahead(i);
+            (self.fighters[i].ahead, self.fighters[i].gap) = (ahead, gap);
+        }
+        let inputs = [0, 1].map(|i| self.steer(i, inputs[i]));
         for (f, input) in self.fighters.iter_mut().zip(inputs) {
             f.read(input);
         }
@@ -198,6 +226,7 @@ impl World {
         }
         self.holds();
         self.push_apart();
+        self.come_round();
         for f in &mut self.fighters {
             f.pose(Manner::Ready);
         }
@@ -206,6 +235,62 @@ impl World {
         self.cues();
         self.move_bolts();
         self.knockouts();
+    }
+
+    /// The way from `i` to the other, and how far that is. Right on top of each other it is the line.
+    fn ahead(&self, i: usize) -> (Vec2, f32) {
+        let (f, o) = (&self.fighters[i], &self.fighters[1 - i]);
+        let d = flat(o.pos - f.pos);
+        let gap = d.length();
+        let near = if d.dot(self.line) < 0.0 { -self.line } else { self.line };
+        if o.action == Action::Out || gap < 0.05 {
+            return (near, gap);
+        }
+        let k = ((gap - 0.6) / 0.8).clamp(0.0, 1.0);
+        (near.lerp(d / gap, k).normalize_or(near), gap)
+    }
+
+    /// As in Tekken, left and right go along the line between the two, and up and down go round the other.
+    /// On the ground it is one or the other. In the air both together are fine, but nearly straight is
+    /// straight. Hanging on an edge, what counts is where the stage is.
+    fn steer(&self, i: usize, input: Input) -> Input {
+        let (f, s) = (&self.fighters[i], input.stick());
+        if s == Vec2::ZERO || matches!(f.action, Action::Ledge) {
+            return input;
+        }
+        let (mut x, mut y) = (s.dot(self.line), s.dot(up(self.line)));
+        // Both keys of a corner are the same: that is along.
+        let k = if f.grounded { 1.1 } else { 2.8 };
+        if y.abs() < x.abs() / k || f.grounded && y.abs() <= x.abs() * k {
+            (x, y) = (s.length() * x.signum(), 0.0);
+        } else if x.abs() < y.abs() / k {
+            (x, y) = (0.0, s.length() * y.signum());
+        }
+        // The line as it runs right now, not as the picture has it.
+        let line = if f.ahead.dot(self.line) < 0.0 { -f.ahead } else { f.ahead };
+        Input {
+            stick: Input::new(line * x + up(line) * y, Vec2::ZERO, 0).stick,
+            ..input
+        }
+    }
+
+    /// Turn the line after the two of them.
+    fn come_round(&mut self) {
+        let [a, c] = &self.fighters;
+        let d = flat(c.pos - a.pos);
+        // Whoever comes back hangs over the middle, and that is no reason to spin round.
+        let back = a.action == Action::Respawn || c.action == Action::Respawn;
+        let gone = |f: &Fighter| f.action == Action::Out;
+        if d.length() < if back { 1.5 } else { 0.6 } || gone(a) || gone(c) {
+            return;
+        }
+        let to = if d.dot(self.line) < 0.0 { -d } else { d };
+        // Slower when close, where a small step is a wide turn.
+        let off = self.line.angle_to(to);
+        let turn = off * 0.16 * (d.length() / 1.6).min(1.0);
+        // Faster to catch up, as when somebody lunges past or flies round.
+        let most = if back { 0.02 } else { 0.05 + (off.abs() - 0.35).max(0.0) * 0.07 };
+        self.line = Vec2::from_angle(turn.clamp(-most, most)).rotate(self.line).normalize();
     }
 
     /// How `i` is carried along if it is caught in the middle of a move.

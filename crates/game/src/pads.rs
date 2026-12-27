@@ -699,17 +699,14 @@ fn words(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
             "Attack in flight",
             "spin.  With a direction: lance.  Upward: arc.  With crouch: drop".to_string(),
         ),
-        if b.alone {
-            (
-                "Veering",
-                "turns the way you go a little to its left or right.  One direction key is always straight at them".to_string(),
-            )
-        } else {
-            (
-                "The mouse aims",
-                "hold any direction, and what you do goes where it points.  An aimed smash always does".to_string(),
-            )
-        },
+        (
+            "Up and down",
+            if b.alone {
+                "round them.  A tap is a quick step that dodges whatever goes straight, holding walks round".to_string()
+            } else {
+                "round them, tap for a quick step.  Hold a direction and point: up, low, to them or away".to_string()
+            },
+        ),
     ]
     .into_iter()
     .enumerate()

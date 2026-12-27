@@ -45,6 +45,8 @@ enum Plan {
     Grab,
     Block,
     Dodge,
+    /// Round an attack, to hit whoever made it.
+    Step(f32),
     Leap,
     Shoot,
     Fly,
@@ -98,6 +100,8 @@ impl Bot {
             _ => 1.9,
         };
         let flier = f.kind == Kind::Third;
+        // The robots are too slow to make much of it, and the flying one has no line to leave.
+        let steps = flier && o.kind != Kind::Flyer;
         let above = o.pos.y - f.pos.y > 0.9 && !o.grounded;
         let eager = match self.level {
             Level::Hard if o.kind == Kind::Flyer => 0.35,
@@ -105,27 +109,29 @@ impl Bot {
             Level::Normal => 0.6,
             _ => 0.8,
         };
-        (self.plan, self.left) = if flier && above && gap < 8.0 && f.energy > 35.0 && r < eager {
+        let side = if self.roll() < 0.5 { 1.0 } else { -1.0 };
+        (self.plan, self.left) = if flier && above && gap < 8.0 && f.energy > 45.0 && r < eager {
             (Plan::Fly, 100)
         } else if above && gap < 5.0 && r < eager {
             (Plan::Hunt, 40)
         } else if above && gap < 5.0 {
             // Keep moving under it, or wait behind a shield.
-            let side = if self.roll() < 0.5 { 1.0 } else { -1.0 };
             (if self.roll() < 0.3 { Plan::Block } else { Plan::Circle(side) }, 20)
         } else if gap > 6.0 {
             match r {
                 r if flier && r < 0.3 && f.energy > 40.0 => (Plan::Shoot, 30),
-                r if flier && r < 0.45 && f.energy > 45.0 => (Plan::Fly, 60),
+                r if flier && r < 0.45 && f.energy > 52.0 => (Plan::Fly, 60),
                 r if r < 0.85 => (Plan::Approach, 24),
                 _ => (Plan::Wait, 14),
             }
         } else if gap > 2.1 {
             match r {
-                r if r < 0.45 => (Plan::Approach, 14),
-                r if r < 0.65 => (Plan::Circle(if self.roll() < 0.5 { 1.0 } else { -1.0 }), 26),
-                r if r < 0.78 => (Plan::Leap, 34),
-                r if r < 0.9 => (Plan::Heavy, 20),
+                r if r < 0.48 => (Plan::Approach, 14),
+                r if r < 0.58 => (Plan::Circle(side), 26),
+                // Off the line, and in from there.
+                r if r < 0.66 => (if steps { Plan::Step(side) } else { Plan::Approach }, 12),
+                r if r < 0.82 => (Plan::Leap, 34),
+                r if r < 0.93 => (Plan::Heavy, 20),
                 _ => (Plan::Wait, 10),
             }
         } else {
@@ -136,7 +142,17 @@ impl Bot {
                 r if r < 0.54 && f.stats().can_grab => (Plan::Grab, 16),
                 r if r < 0.54 => (Plan::Stab, 30),
                 r if r < 0.68 => (Plan::Heavy, 20),
-                r if r < 0.82 => (Plan::Block, 26),
+                r if r < 0.80 => (Plan::Block, 26),
+                r if r < 0.88 => (
+                    if steps {
+                        Plan::Step(side)
+                    } else if robot {
+                        Plan::Stab
+                    } else {
+                        Plan::Retreat
+                    },
+                    12,
+                ),
                 _ => (Plan::Retreat, 18),
             }
         };
@@ -198,13 +214,13 @@ impl Bot {
             let r = self.roll();
             let rest = match self.level {
                 Level::Hard => 11.0,
-                Level::Normal => 26.0,
-                _ => 24.0,
+                Level::Normal => 38.0,
+                _ => 40.0,
             };
             let bold = match self.level {
                 Level::Hard => 0.95,
-                Level::Normal => 0.78,
-                _ => 0.9,
+                Level::Normal => 0.66,
+                _ => 0.7,
             };
             // A dive carries on past whoever it was meant for. Not over the edge with the leaves nearly done.
             let past = (flat(f.pos) + dir * (gap.min(5.0) + 4.0)).length();
@@ -556,7 +572,13 @@ impl Policy for Bot {
                 if dive && self.roll() < sharp * 0.5 + 0.1 {
                     (self.plan, self.left) = (Plan::Block, 24);
                 } else if threat && self.roll() < sharp {
-                    (self.plan, self.left) = (Plan::Block, 22);
+                    let side = if self.roll() < 0.5 { 1.0 } else { -1.0 };
+                    // He steps out of nowhere as well, and the robots do not.
+                    (self.plan, self.left) = if self.roll() < if f.kind == Kind::Third { 0.3 } else { 0.4 } {
+                        (Plan::Step(side), 12)
+                    } else {
+                        (Plan::Block, 22)
+                    };
                 } else if o.action == Action::Grab && o.frame == 2 && self.roll() < sharp {
                     (self.plan, self.left) = (Plan::Dodge, 6);
                 }
@@ -572,6 +594,15 @@ impl Policy for Bot {
                         Plan::Wait | Plan::Hover(_) | Plan::Swoop | Plan::Rest => {}
                         Plan::Approach => stick = if to.length() > 1.5 { dir } else { Vec2::ZERO },
                         Plan::Circle(s) => stick = Vec2::new(-dir.y, dir.x) * s * 0.7,
+                        Plan::Step(s) => {
+                            // Pushed afresh, or it would only be a walk.
+                            if self.left < 11 {
+                                stick = Vec2::new(-dir.y, dir.x) * s;
+                            }
+                            if self.left == 0 {
+                                (self.plan, self.left) = (Plan::Stab, 14);
+                            }
+                        }
                         Plan::Retreat => stick = (home * 0.6 - dir).normalize_or(home),
                         Plan::Stab => {
                             // Up to them first. Swinging at the air helps nobody.
@@ -654,7 +685,7 @@ impl Policy for Bot {
                         Plan::Fly => {
                             let (up, gap) = (o.pos.y - f.pos.y, to.length());
                             stick = (to * 0.8).clamp_length_max(1.0);
-                            if f.energy < 18.0 {
+                            if f.energy < 26.0 {
                                 self.left = 0; // enough left to get home on
                             } else if f.action != Action::Fly {
                                 buttons |= b::JUMP;

@@ -1,4 +1,4 @@
-# Puts the one-on-one part of the game on https://crispbit.github.io/Dreamland/ with every push to main.
+# Puts the game on https://crispbit.github.io/Dreamland/ with every push to main.
 name: page
 
 on:

@@ -30,6 +30,10 @@ pub struct Stages(pub Vec<String>);
 
 impl Stages {
     fn find() -> Self {
+        // A page cannot look through its files. These have to be in `web/build.sh`.
+        #[cfg(target_arch = "wasm32")]
+        let levels = ["practice".to_string()];
+        #[cfg(not(target_arch = "wasm32"))]
         let levels = load::all().into_iter().filter(|n| load::mentions(n, "::part::Stage\""));
         Self(std::iter::once("floating".to_string()).chain(levels).collect())
     }
@@ -58,6 +62,11 @@ pub fn of(level: &Level) -> Result<Arena, String> {
         Some(p) => Err(p),
         None => Ok(stage.into()),
     }
+}
+
+/// Whether a stage is there to go to. Ask until it is.
+pub fn fetch(name: &str, assets: &AssetServer) -> Result<bool, String> {
+    if name == "floating" { Ok(true) } else { load::fetch(name, assets) }
 }
 
 /// Go to a stage by its name and find out its rules.

@@ -1,7 +1,7 @@
 //! The skies a level can have, and the light they throw on metal and cloth.
 
 use crate::level::part::Sky as Kind;
-use crate::place::Places;
+use crate::place::{Place, Places};
 use crate::view::{Retro, grade};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
@@ -134,13 +134,24 @@ fn day(d: Vec3, sun: Vec3) -> Vec3 {
     c.lerp(Vec3::new(0.115, 0.115, 0.055), k(0.0, 0.2, -d.y))
 }
 
+/// A light that has become part of the sky, kept for when its place is shown again.
+#[cfg(all(target_arch = "wasm32", not(feature = "webgpu")))]
+#[derive(Component, Clone)]
+struct Baked(DirectionalLight);
+
 fn reflect(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     cam: Single<Entity, With<Camera3d>>,
     places: Res<Places>,
-    mut made: Local<Option<(bool, Vec3)>>,
-    #[cfg(all(target_arch = "wasm32", not(feature = "webgpu")))] fills: Query<(Entity, &DirectionalLight, &Transform)>,
+    mut made: Local<Option<(bool, Vec3, Place)>>,
+    #[cfg(all(target_arch = "wasm32", not(feature = "webgpu")))] fills: Query<(
+        Entity,
+        AnyOf<(&DirectionalLight, &Baked)>,
+        &Transform,
+        AnyOf<(&Place, &ChildOf)>,
+    )>,
+    #[cfg(all(target_arch = "wasm32", not(feature = "webgpu")))] roots: Query<&Place>,
 ) {
     // Indoors nothing of it is seen, so there it can stay as it was.
     let outside = match places.air().sky {
@@ -148,19 +159,27 @@ fn reflect(
         sky => sky == Kind::Day,
     };
     let sun = if outside { places.sun().unwrap_or(DAY) } else { SUN };
-    if *made == Some((outside, sun)) {
+    let here = places.here();
+    if *made == Some((outside, sun, here)) {
         return;
     }
-    *made = Some((outside, sun));
+    *made = Some((outside, sun, here));
     // WebGL has one directional light and cannot work out a map from the sky, so there it is all
     // done here, with the lights that throw no shadow as part of the sky.
     #[cfg(all(target_arch = "wasm32", not(feature = "webgpu")))]
     {
         let mut lamps = Vec::new();
-        for (e, l, at) in fills.iter().filter(|(_, l, _)| !l.shadow_maps_enabled) {
+        for (e, (lit, baked), at, (own, inside)) in &fills {
+            let place = own.or_else(|| roots.get(inside?.parent()).ok());
+            let Some(l) = lit.or(baked.map(|b| &b.0)) else { continue };
+            if l.shadow_maps_enabled || place != Some(&here) {
+                continue;
+            }
             let c = l.color.to_linear().to_vec3() * l.illuminance / places.air().reflections.max(1.0);
             lamps.push((*at.back(), c));
-            commands.entity(e).remove::<DirectionalLight>();
+            if lit.is_some() {
+                commands.entity(e).insert(Baked(l.clone())).remove::<DirectionalLight>();
+            }
         }
         let map = baked::map(&mut images, |d| {
             let sky = if outside { day(d, sun) } else { light(d) };

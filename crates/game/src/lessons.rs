@@ -51,7 +51,7 @@ pub struct Step {
 }
 
 /// One thing in a row of symbols. As text: an [`Act`] by its name, `any`, `to` and `away` for the stick,
-/// `atmark`, `atfoe` and `ataway` for where the mouse should be, `+` for together, `>` for after that, a word in capitals for the moment, and `x3`. `_` means hold it.
+/// `atmark`, `atfoe`, `ataway`, `atup` and `atdown` for where the mouse should be, `+` for together, `>` for after that, a word in capitals for the moment, and `x3`. `_` means hold it.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Symbol {
     Press(Act, bool),
@@ -69,6 +69,8 @@ pub enum Way {
     /// Toward the opponent.
     To,
     Away,
+    Up,
+    Down,
 }
 
 pub fn symbols(text: &'static str) -> impl Iterator<Item = Symbol> {
@@ -83,6 +85,8 @@ pub fn symbols(text: &'static str) -> impl Iterator<Item = Symbol> {
             "atmark" => Symbol::Point(Way::Any),
             "ataway" => Symbol::Point(Way::Away),
             "atfoe" => Symbol::Point(Way::To),
+            "atup" => Symbol::Point(Way::Up),
+            "atdown" => Symbol::Point(Way::Down),
             _ => match Act::ALL.into_iter().find(|a| format!("{a:?}") == name) {
                 Some(a) => Symbol::Press(a, held),
                 None => Symbol::When(name),
@@ -100,8 +104,6 @@ pub struct Lesson {
     pub percent: [f32; 2],
     /// How far apart you start.
     gap: f32,
-    /// Only the stick counts: nobody moves.
-    pub still: bool,
     /// All in one string: if the opponent gets away, it starts over.
     pub string: bool,
     /// For the mouse and the keyboard: the mouse aims.
@@ -159,6 +161,12 @@ impl Look<'_> {
         let way = way.normalize_or_zero();
         let (x, y) = (way.dot(Vec2::new(-f.y, f.x)), way.dot(f));
         let mut h = Held::default();
+        // On the ground it is one or the other.
+        let (x, y) = match self.me().grounded {
+            true if x.abs() >= y.abs() => (x, 0.0),
+            true => (0.0, y),
+            false => (x, y),
+        };
         for (on, a) in [
             (x > 0.38, Act::Right),
             (x < -0.38, Act::Left),
@@ -266,23 +274,22 @@ fn step(name: &'static str, keys: &'static str, done: fn(&Look, &mut Memo) -> bo
     }
 }
 
-macro_rules! aim {
-    ($name:expr, $keys:expr, $deg:expr, $($a:ident),+) => {
-        Step {
-            name: $name,
-            keys: $keys,
-            aim: Some($deg),
-            done: |l, m| lasts(m, l.stick.length() > 0.9 && l.stick.angle_to(Vec2::from_angle(f32::to_radians($deg))).abs() < 0.07, 24),
-            show: |_, m| if m.t < 30 { NONE } else { keys(&[$(Act::$a),+]) },
-        }
-    };
+/// Back and forth on the line, well inside the stage.
+fn round(l: &Look) -> Vec2 {
+    let to = l.to().normalize_or(Vec2::X);
+    let p = flat(l.me().pos);
+    // Where there is more room, and never into the opponent.
+    let away = p.dot(-to) < 8.0 && (l.to().length() < 3.0 || l.me().facing.dot(to) < 0.0);
+    if away { -to } else { to }
 }
 
-/// Runs in circles, well inside the stage.
-fn round(l: &Look) -> Vec2 {
-    let p = flat(l.me().pos);
-    let out = p.normalize_or(Vec2::X);
-    Vec2::new(-out.y, out.x) - out * ((p.length() - 5.0) * 0.4).clamp(-1.0, 1.0)
+/// Round the opponent, whichever way keeps to the stage.
+fn aside(l: &Look) -> Held {
+    keys(&[if flat(l.me().pos).dot(l.forward) > 0.0 {
+        Act::Down
+    } else {
+        Act::Up
+    }])
 }
 
 /// Under the nearest platform and up through it.
@@ -328,7 +335,6 @@ fn lesson(name: &'static str, about: &'static str, steps: Vec<Step>) -> Lesson {
         kind: Kind::Robot,
         percent: [0.0, 20.0],
         gap: 4.0,
-        still: false,
         string: false,
         mouse: false,
         steps,
@@ -338,7 +344,7 @@ fn lesson(name: &'static str, about: &'static str, steps: Vec<Step>) -> Lesson {
 /// The lessons for a keyboard alone, or for one with a mouse. Most are the same, but for the keys.
 pub fn all(alone: bool) -> Vec<Lesson> {
     let mut all = every();
-    all.retain(|l| l.name != if alone { "Aiming" } else { "Veering" });
+    all.retain(|l| !alone || l.name != "Aiming");
     if !alone {
         for l in &mut all {
             l.mouse = true;
@@ -354,20 +360,6 @@ pub fn all(alone: bool) -> Vec<Lesson> {
         }
     }
     all
-}
-
-/// Whether something goes the way of a mark on the screen, in degrees from the right.
-fn points(l: &Look, way: Vec2, deg: f32) -> bool {
-    way.length() > 0.02 && seen(way, l.forward).angle_to(Vec2::from_angle(deg.to_radians())).abs() < 0.21
-}
-
-/// A rush toward the mark, from near the middle.
-fn rush(l: &Look, _: &Memo) -> Held {
-    match l.free() {
-        true if flat(l.me().pos).length() > 5.0 => l.go(-flat(l.me().pos)),
-        true => keys(&[Act::Up]).and(l.tap(Act::Special)),
-        false => NONE,
-    }
 }
 
 fn every() -> Vec<Lesson> {
@@ -397,66 +389,133 @@ fn every() -> Vec<Lesson> {
             ],
         ),
         Lesson {
-            still: true,
+            foe: Foe::Smashes,
+            gap: 3.0,
             ..lesson(
-                "Veering",
-                "Turns the way you go a little to its left or right, whichever way that is. Point at the mark.",
+                "Sidestep",
+                "Up and down go round them: a tap is a quick step, holding walks on. What goes straight misses you.",
                 vec![
-                    aim!("Veer right", "Up_ + VeerRight_", 67.5, Up, VeerRight),
-                    aim!("Veer left", "Up_ + VeerLeft_", 112.5, Up, VeerLeft),
-                    aim!("Off a side", "Right_ + VeerRight_", 337.5, Right, VeerRight),
-                    aim!("Off a diagonal", "Up_ + Right_ + VeerLeft_", 67.5, Up, Right, VeerLeft),
+                    step(
+                        "Step round",
+                        "Up",
+                        |l, _| l.cue(|c| *c == Cue::Sidestep),
+                        |l, m| if l.free() && m.t % 40 > 20 { aside(l) } else { NONE },
+                    ),
+                    step(
+                        "Walk round",
+                        "Up_",
+                        |l, m| lasts(m, matches!(l.me().action, Action::Circle { .. }), 35),
+                        |_, m| if m.t % 200 < 100 { keys(&[Act::Up]) } else { keys(&[Act::Down]) },
+                    ),
+                    step(
+                        "Past a smash",
+                        "HIT Up",
+                        |l, m| {
+                            m.flag |= l.cue(|c| *c == Cue::Sidestep) && winding(l).is_some();
+                            m.flag &= l.taken().is_none();
+                            m.flag && winding(l).is_some_and(|f| f > 30)
+                        },
+                        |l, _| {
+                            if winding(l).is_some_and(|f| (12..18).contains(&f)) {
+                                aside(l)
+                            } else {
+                                NONE
+                            }
+                        },
+                    ),
+                    step(
+                        "And hit back",
+                        "HIT Up > to_ + Attack",
+                        |l, m| {
+                            m.n = if l.cue(|c| *c == Cue::Sidestep) && winding(l).is_some() {
+                                70
+                            } else {
+                                m.n.saturating_sub(1)
+                            };
+                            m.n *= u32::from(l.taken().is_none());
+                            m.n > 0 && l.w.events.iter().any(|e| matches!(e, Event::Hit { by: 0, .. }))
+                        },
+                        |l, _| match winding(l) {
+                            Some(f) if (12..18).contains(&f) => aside(l),
+                            // In with a dash, and hit out of it.
+                            _ if l.me().action == Action::Dash && l.to().length() < 2.2 => l.go(l.to()).and(l.tap(Act::Attack)),
+                            Some(f) if f > 18 && !matches!(l.me().action, Action::Attack { .. }) => l.go(l.to()),
+                            _ => NONE,
+                        },
+                    ),
                 ],
             )
         },
-        lesson(
-            "Aiming",
-            "Hold any direction, and what you do goes where the mouse points. A smash always does.",
-            vec![
-                Step {
-                    aim: Some(30.0),
-                    ..step(
-                        "Rush at the mark",
-                        "any_ + atmark + Special",
-                        |l, _| l.swing(Move::Rush) && points(l, l.me().facing, 30.0),
-                        rush,
-                    )
-                },
-                Step {
-                    aim: Some(200.0),
-                    ..step(
-                        "Rush back",
-                        "any_ + atmark + Special",
-                        |l, _| l.swing(Move::Rush) && points(l, l.me().facing, 200.0),
-                        rush,
-                    )
-                },
-                Step {
-                    aim: Some(60.0),
-                    ..step(
-                        "Rise at the mark",
-                        "any_ + atmark + Jump_ + Special",
+        Lesson {
+            gap: 1.4,
+            ..lesson(
+                "Aiming",
+                "Hold any direction and point: over you for what goes up, under you for what goes low. A smash always goes there.",
+                vec![
+                    step(
+                        "Up",
+                        "any_ + atup + Attack",
+                        |l, _| l.swing(Move::UpTilt),
                         |l, _| {
-                            let f = l.me();
-                            matches!(f.action, Action::Attack { m: Move::Rise, .. }) && f.frame == 17 && points(l, flat(f.vel), 60.0)
+                            if l.free() {
+                                l.go(l.to()).with(Act::Walk).and(l.tap(Act::Attack))
+                            } else {
+                                NONE
+                            }
                         },
-                        |l, _| match l.me().action {
-                            Action::Attack { m: Move::Rise, .. } => keys(&[Act::Up]),
-                            Action::JumpSquat { .. } => keys(&[Act::Up, Act::Jump, Act::Special]),
-                            _ if l.free() && flat(l.me().pos).length() > 5.0 => l.go(-flat(l.me().pos)),
-                            _ if l.free() => keys(&[Act::Up, Act::Jump]).and(l.tap(Act::Special)),
-                            _ => NONE,
+                    ),
+                    step(
+                        "Low",
+                        "any_ + atdown + Attack",
+                        |l, _| l.swing(Move::DownTilt),
+                        |l, _| {
+                            if l.free() {
+                                l.go(l.to()).with(Act::Walk).and(l.tap(Act::Attack))
+                            } else {
+                                NONE
+                            }
                         },
-                    )
-                },
-                step(
-                    "Smash",
-                    "atfoe + Smash",
-                    |l, _| l.hit(Move::ForwardSmash),
-                    |l, _| l.up_to(1.4, if l.free() { keys(&[Act::Smash]) } else { NONE }),
-                ),
-            ],
-        ),
+                    ),
+                    step(
+                        "Rush back",
+                        "any_ + ataway + Special",
+                        |l, _| l.swing(Move::Rush) && l.me().facing.dot(l.to()) < 0.0,
+                        |l, _| {
+                            if l.free() {
+                                l.go(l.to()).with(Act::Walk).and(l.tap(Act::Special))
+                            } else {
+                                NONE
+                            }
+                        },
+                    ),
+                    Step {
+                        aim: Some(60.0),
+                        ..step(
+                            "Rise at the mark",
+                            "any_ + atmark + Special",
+                            |l, _| {
+                                let f = l.me();
+                                let right = Vec2::new(-l.forward.y, l.forward.x);
+                                matches!(f.action, Action::Attack { m: Move::Rise, .. }) && f.frame == 17 && flat(f.vel).dot(right) > 0.02
+                            },
+                            |l, _| match l.me().action {
+                                Action::Attack { m: Move::Rise, .. } => keys(&[Act::Right]),
+                                Action::JumpSquat { .. } => keys(&[Act::Right, Act::Special]),
+                                _ if l.free() && flat(l.me().pos).length() > 5.0 => l.go(-flat(l.me().pos)),
+                                _ if l.free() => keys(&[Act::Right]).and(l.tap(Act::Special)),
+                                _ => NONE,
+                            },
+                        )
+                    },
+                    step(
+                        "Smash",
+                        "atfoe + Smash",
+                        |l, _| l.hit(Move::ForwardSmash),
+                        |l, _| l.up_to(1.4, if l.free() { keys(&[Act::Smash]) } else { NONE }),
+                    ),
+                ],
+            )
+        },
         lesson(
             "Jumping",
             "How long you press decides how high you go. Down past the top drops you fast.",
@@ -761,7 +820,7 @@ fn every() -> Vec<Lesson> {
         },
         lesson(
             "Wavedash",
-            "Dodge into the ground right out of a jump, and you slide, free to act. Any angle works, so try the modifiers.",
+            "Dodge into the ground right out of a jump, and you slide, free to act.",
             vec![
                 step("Wavedash", "Jump > any_ + Shield", |l, m| waved(l, m, 1), wavedash),
                 step("Three in a row", "Jump > any_ + Shield x3", |l, m| waved(l, m, 3), wavedash),
@@ -933,6 +992,18 @@ fn every() -> Vec<Lesson> {
                     "FLY any_ + Attack",
                     |l, _| l.swing(Move::SkyLance),
                     |l, _| l.fly(l.go(round(l)).and(l.tap(Act::Attack))),
+                ),
+                step(
+                    "Round them",
+                    "FLY Up_",
+                    |l, m| {
+                        let f = l.me();
+                        lasts(m, f.action == Action::Fly && flat(f.vel).dot(f.ahead.perp()).abs() > 0.1, 30)
+                    },
+                    |l, _| match l.me().action {
+                        Action::Fly => keys(&[Act::Up, Act::Jump]),
+                        _ => l.fly(NONE),
+                    },
                 ),
                 step("Arc", "FLY Upward", |l, _| l.swing(Move::SkyArc), |l, _| l.fly(l.tap(Act::Upward))),
                 step(
@@ -1274,11 +1345,13 @@ impl Lesson {
     /// Where the mouse points while a step is shown, on the screen, if the step uses it.
     pub fn aim(&self, c: &Course, l: &Look) -> Option<Vec2> {
         let s = self.steps.get(c.at).filter(|_| self.mouse)?;
-        let foe = seen(l.to(), l.forward).try_normalize()?;
+        let foe = Vec2::X * seen(l.to(), l.forward).x.signum();
         symbols(s.keys).find_map(|x| match x {
             Symbol::Point(Way::Any) => s.aim.map(|d| Vec2::from_angle(d.to_radians())),
             Symbol::Point(Way::To) => Some(foe),
             Symbol::Point(Way::Away) => Some(-foe),
+            Symbol::Point(Way::Up) => Some(Vec2::Y),
+            Symbol::Point(Way::Down) => Some(Vec2::NEG_Y),
             _ => None,
         })
     }
@@ -1312,47 +1385,51 @@ mod tests {
     use super::*;
     use crate::controls::{Past, steers};
 
+    /// The way the camera looks.
+    fn camera(w: &World) -> Vec2 {
+        dreamland_fight::world::up(w.line)
+    }
+
     /// For the mouse and for the keyboard alone.
     fn both() -> impl Iterator<Item = Lesson> {
         all(false).into_iter().chain(all(true))
     }
 
-    /// Every lesson can be finished by doing what it shows, whichever way the camera looks.
+    /// Every lesson can be finished by doing what it shows.
     #[test]
     fn every_lesson_shows_how_to_finish_it() {
         let mut stuck = vec![];
-        for forward in [Vec2::NEG_X, Vec2::X, Vec2::NEG_Y] {
-            for lesson in both() {
-                let mut w = lesson.world();
-                let (mut c, mut t, mut past) = (Course::default(), 0, Past::default());
-                let mut stick = Vec2::ZERO;
-                let mut spent = 0;
-                while c.at < lesson.steps.len() && spent < 2400 && t < 9000 {
-                    let held = lesson.show(&c, &Look { w: &w, stick, forward });
-                    let (input, screen) = held.input(
-                        forward,
-                        &mut past,
-                        lesson.aim(&c, &Look { w: &w, stick, forward }),
-                        steers(&w.fighters[0]),
-                    );
-                    stick = screen;
-                    let foe = lesson.puppet(&w);
-                    w.step([if lesson.still { Input::default() } else { input }, foe]);
-                    match lesson.follow(&mut c, &Look { w: &w, stick, forward }) {
-                        Went::Done => spent = 0,
-                        Went::Over => w = lesson.world(),
-                        Went::On => {}
-                    }
-                    if w.events.iter().any(|e| matches!(e, Event::Ko { .. })) {
-                        w = lesson.world();
-                    }
-                    lesson.tend(&mut w);
-                    (t, spent) = (t + 1, spent + 1);
+        for lesson in both() {
+            let mut w = lesson.world();
+            let (mut c, mut t, mut past) = (Course::default(), 0, Past::default());
+            let mut stick = Vec2::ZERO;
+            let mut spent = 0;
+            while c.at < lesson.steps.len() && spent < 2400 && t < 9000 {
+                let forward = camera(&w);
+                let held = lesson.show(&c, &Look { w: &w, stick, forward });
+                let (input, screen) = held.input(
+                    forward,
+                    &mut past,
+                    lesson.aim(&c, &Look { w: &w, stick, forward }),
+                    steers(&w.fighters[0]),
+                );
+                stick = screen;
+                let foe = lesson.puppet(&w);
+                w.step([input, foe]);
+                match lesson.follow(&mut c, &Look { w: &w, stick, forward }) {
+                    Went::Done => spent = 0,
+                    Went::Over => w = lesson.world(),
+                    Went::On => {}
                 }
-                match lesson.steps.get(c.at) {
-                    None => println!("{}: {t} ticks", lesson.name),
-                    Some(s) => stuck.push(format!("{} ({forward}): {} [{:?}]", lesson.name, s.name, w.fighters[0].action)),
+                if w.events.iter().any(|e| matches!(e, Event::Ko { .. })) {
+                    w = lesson.world();
                 }
+                lesson.tend(&mut w);
+                (t, spent) = (t + 1, spent + 1);
+            }
+            match lesson.steps.get(c.at) {
+                None => println!("{}: {t} ticks", lesson.name),
+                Some(s) => stuck.push(format!("{}: {} [{:?}]", lesson.name, s.name, w.fighters[0].action)),
             }
         }
         assert!(stuck.is_empty(), "\n{}", stuck.join("\n"));
@@ -1361,12 +1438,12 @@ mod tests {
     /// Each step can be shown by itself too, from the start of a fight.
     #[test]
     fn every_step_can_be_shown_alone() {
-        let forward = Vec2::NEG_X;
         for lesson in both().filter(|l| !l.string) {
             for (at, s) in lesson.steps.iter().enumerate() {
                 let (mut w, mut past, mut stick) = (lesson.world(), Past::default(), Vec2::ZERO);
                 let mut c = Course { at, ..Default::default() };
                 let done = (0..1500).any(|_| {
+                    let forward = camera(&w);
                     let held = lesson.show(&c, &Look { w: &w, stick, forward });
                     let (input, screen) = held.input(
                         forward,
@@ -1376,7 +1453,7 @@ mod tests {
                     );
                     stick = screen;
                     let foe = lesson.puppet(&w);
-                    w.step([if lesson.still { Input::default() } else { input }, foe]);
+                    w.step([input, foe]);
                     let went = lesson.follow(&mut c, &Look { w: &w, stick, forward });
                     if w.events.iter().any(|e| matches!(e, Event::Ko { .. })) {
                         w = lesson.world();

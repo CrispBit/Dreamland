@@ -379,7 +379,10 @@ fn travel(speed: f32, phase: f32, burst: f32) -> Pose {
     let left = (phase / TAU).rem_euclid(1.0);
     let wave = |x: f32| (x * TAU).cosine();
     // Hips lead with the forward leg and the shoulders answer.
-    let reach = wave(left + 0.04);
+    // The legs are furthest apart as a foot comes down in a walk, but in a run it is as one leaves the
+    // ground, well before that. The arms and shoulders are furthest out at the same moment.
+    let lead = 0.04 + 0.20 * g.drive;
+    let reach = wave(left + lead);
     let hips = (0.13 + 0.12 * g.drive) * reach;
     let shoulders = -(0.10 + 0.24 * g.drive) * reach;
     let over = wave(left - g.ground * 0.5);
@@ -406,9 +409,11 @@ fn travel(speed: f32, phase: f32, burst: f32) -> Pose {
             p.hips.y = p.hips.y.min(most);
         }
         // From the shoulder, opposite the leg. The elbow closes in front and opens behind.
-        let swing = -wave(u + 0.05);
+        let swing = -wave(u + lead);
         let arm = g.arms * (swing * 0.78 - 0.16 * g.drive) - burst * 0.5;
-        let elbow = arm + g.elbow + 0.32 * swing * g.drive;
+        // Walking, the arm all but straightens on its way back.
+        let bend = g.elbow * (1.0 + (0.55 * swing - 0.25) * (1.0 - g.drive));
+        let elbow = arm + bend + 0.32 * swing * g.drive;
         p.hands[i] = v(
             side * (0.27 - 0.10 * g.drive * swing.max(0.0)),
             1.5 - 0.279 * arm.cosine() - 0.288 * elbow.cosine(),
@@ -868,6 +873,28 @@ pub fn goal(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
                 0.0
             };
             (travel(flat(f.vel).length() * 60.0, phase, burst), 1.0)
+        }
+        // Round the opponent: legs and hips go the way he goes, chest and eyes stay on them.
+        Action::Sidestep { .. } | Action::Circle { .. } => {
+            let (step, speed) = (matches!(f.action, Action::Sidestep { .. }), flat(f.vel).length() * 60.0);
+            let side = (flat(f.vel).dot(f.right()) * 20.0).clamp(-1.0, 1.0);
+            let mut p = if robot {
+                stride(kind, speed, phase)
+            } else {
+                travel(speed, phase, 0.0)
+            };
+            spin = v(0.0, side * if robot { 0.7 } else { 1.05 }, 0.0);
+            if !robot {
+                p.chest.y -= side * 0.75;
+                p.head.y -= side * 0.3;
+                // The hands stay up.
+                let guard = stance(kind, t).hands;
+                p.hands = [p.hands[0].lerp(guard[0], 0.8), p.hands[1].lerp(guard[1], 0.8)];
+            }
+            if step {
+                p.hips.y -= 0.1;
+            }
+            (p, 0.7)
         }
         Action::Walk | Action::Dash | Action::Run | Action::RunTurn { .. } => (stride(kind, flat(f.vel).length() * 60.0, phase), 1.0),
         Action::Skid if !robot => {

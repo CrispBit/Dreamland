@@ -12,6 +12,7 @@ mod pads;
 mod part;
 mod rig;
 mod roam;
+mod save;
 mod shoot;
 mod soft;
 mod sound;
@@ -58,6 +59,8 @@ pub struct Match {
     pub record: bool,
     /// Ticks left before anyone may move. The count is on screen.
     pub intro: u32,
+    /// Ticks until the player can move, while the camera comes over from walking.
+    pub settle: u32,
     /// Whether the last hit each fighter took was electric.
     pub shocked: [bool; 2],
     /// Ticks since somebody won.
@@ -85,6 +88,7 @@ impl Match {
             extra: vec![],
             record: true,
             intro: 0,
+            settle: 0,
             shocked: [false; 2],
             over: 0,
             saved: false,
@@ -247,7 +251,7 @@ fn main() {
             (sound::plugin, music::plugin),
             rig::plugin,
             camera::plugin,
-            (binds::plugin, controls::plugin, pads::plugin),
+            (binds::plugin, controls::plugin, pads::plugin, save::plugin),
             fx::plugin,
             hud::plugin,
             menu::plugin,
@@ -378,6 +382,10 @@ fn tick(
     }
     if m.hold {
         inputs[0] = Input::default();
+    }
+    if m.settle > 0 {
+        m.settle -= 1;
+        inputs = default();
     }
     if m.intro > 0 {
         // Not before there is something to see.

@@ -131,8 +131,10 @@ impl Body {
 
     fn advance(&mut self, f: &Fighter, manner: Manner, t: f32) {
         let speed = flat(f.vel).length();
-        let moving = matches!(f.action, Action::Walk | Action::Dash | Action::Run)
-            || matches!(f.action, Action::RunTurn { to } if flat(f.vel).dot(to) > 0.0);
+        let moving = matches!(
+            f.action,
+            Action::Walk | Action::Dash | Action::Run | Action::Sidestep { .. } | Action::Circle { .. }
+        ) || matches!(f.action, Action::RunTurn { to } if flat(f.vel).dot(to) > 0.0);
         if f.action == Action::Dash && f.frame <= 1 && f.kind == Kind::Third {
             self.phase = pose::push_off(speed * 60.0);
         }

@@ -42,6 +42,12 @@ const STALE: [f32; 9] = [0.09, 0.08, 0.07, 0.06, 0.05, 0.04, 0.03, 0.02, 0.01];
 const LEAST_FLIGHT: f32 = 4.0;
 /// Frames the third stays level in flight after jump is let go.
 const HOVER: u16 = 50;
+/// A step round the opponent: how long it is, and its speed.
+const STEP: u16 = 15;
+const STEP_SPEED: f32 = 1.2 * U;
+const CIRCLE_SPEED: f32 = 0.6 * U;
+/// How much of the drift in a jump is left for going round them.
+const CURVE: f32 = 0.6;
 /// How far the stick bends the third's rise: sideways for each metre up.
 pub const RISE_STEER: f32 = 0.75;
 /// Speed lost in the air each frame with the stick let go, or beyond top speed.
@@ -53,6 +59,14 @@ pub enum Action {
     /// Down held on the ground. Hits taken here launch a third less.
     Crouch,
     Walk,
+    /// A quick step round the opponent, facing them. 1 is to their right, -1 to their left.
+    Sidestep {
+        way: f32,
+    },
+    /// Walking round them.
+    Circle {
+        way: f32,
+    },
     Dash,
     Run,
     /// Turning around at a run, toward `to`.
@@ -133,6 +147,9 @@ pub struct Fighter {
     pub frame: u16,
     pub grounded: bool,
     pub percent: f32,
+    /// The way to the opponent, and how far off they are. Set by the world on every frame.
+    pub ahead: Vec2,
+    pub gap: f32,
     /// Always at its start value for fighters without an energy meter.
     pub energy: f32,
     /// How rested the flyer's leaves are, up to 100.
@@ -198,6 +215,7 @@ pub enum Cue {
     AirJump,
     Land,
     Dash,
+    Sidestep,
     FastFall,
     FlyStart,
     Dodge,
@@ -250,6 +268,8 @@ impl Fighter {
             frame: 0,
             grounded: true,
             percent: 0.0,
+            ahead: facing,
+            gap: 0.0,
             energy: START_ENERGY,
             lift: 100.0,
             spent: false,
@@ -505,6 +525,39 @@ impl Fighter {
         self.physics();
     }
 
+    /// The part of the stick that goes round the opponent, if it asks for that more than for going to or from
+    /// them.
+    fn around(&self, stick: Vec2) -> Option<f32> {
+        let side = stick.dot(self.ahead.perp());
+        (side.abs() > stick.dot(self.ahead).abs()).then_some(side)
+    }
+
+    /// The stick for moving in the air: a jump only curves round the opponent. Off the stage it is all
+    /// about getting home, so there any way is as good as another.
+    fn drift(&self) -> Vec2 {
+        let stick = self.input.stick();
+        if flat(self.pos).length() > self.arena.radius {
+            return stick;
+        }
+        let side = self.ahead.perp();
+        stick - side * stick.dot(side) * (1.0 - CURVE)
+    }
+
+    /// Set off the way the stick points: a dash, a step round them, or a walk round them.
+    fn set_off(&mut self, stick: Vec2) {
+        let Some(side) = self.around(stick) else {
+            return self.start_dash(stick);
+        };
+        let way = side.signum();
+        let fresh = self.around(self.last.stick()).is_none_or(|s| s * way < 0.6);
+        if stick.length() > 0.8 && fresh {
+            self.set(Action::Sidestep { way });
+            self.events.push(Cue::Sidestep);
+        } else if self.action != (Action::Circle { way }) {
+            self.set(Action::Circle { way });
+        }
+    }
+
     // --- decisions -----------------------------------------------------------
 
     fn act(&mut self, target: Option<Vec3>) {
@@ -545,8 +598,8 @@ impl Fighter {
                 let flick = stick.length() > 0.8 && self.last.stick().length() < 0.8;
                 // Already held all the way as something else ends, it dashes too: a chase starts at once.
                 let held = stick.length() > 0.95 && (self.action == Action::Idle || self.frame > 3);
-                if flick || held {
-                    self.start_dash(stick);
+                if flick || held || self.around(stick).is_some() {
+                    self.set_off(stick);
                 } else if stick.length() > 0.0 {
                     if self.action != Action::Walk {
                         self.set(Action::Walk);
@@ -559,6 +612,37 @@ impl Fighter {
                     if let Some(t) = target {
                         self.turn_toward(flat(t - self.pos), 0.16);
                     }
+                }
+            }
+            Action::Sidestep { way } => {
+                self.turn_toward(self.ahead, 0.4);
+                // Out of the step comes whatever punishes what it stepped round.
+                if self.frame > 5 && self.ground_options(target, true) {
+                    return;
+                }
+                let (new, last) = (stick.length() > 0.8, self.last.stick().length() > 0.8);
+                match self.around(stick) {
+                    // Again, or back the other way.
+                    Some(s) if new && self.frame > 9 && (!last || s * way < 0.0) => self.set_off(stick),
+                    None if new && self.frame > 9 => self.start_dash(stick),
+                    Some(s) if self.frame >= STEP => self.set(Action::Circle { way: s.signum() }),
+                    _ if self.frame >= STEP => self.set(Action::Idle),
+                    _ => {}
+                }
+            }
+            Action::Circle { way } => {
+                self.turn_toward(self.ahead, 0.3);
+                if self.ground_options(target, true) {
+                    return;
+                }
+                if self.input.held(b::DOWN) {
+                    return self.set(Action::Crouch);
+                }
+                match self.around(stick) {
+                    Some(s) if s * way < 0.0 => self.set_off(stick),
+                    Some(_) => {}
+                    None if stick.length() > 0.8 => self.start_dash(stick),
+                    None => self.set(Action::Idle),
                 }
             }
             Action::Crouch => {
@@ -575,7 +659,7 @@ impl Fighter {
                 }
                 // Dash dance: a new direction during the dash starts a fresh one at once.
                 if self.frame > 2 && stick.length() > 0.8 && stick.normalize().dot(self.facing) < 0.3 {
-                    self.start_dash(stick);
+                    self.set_off(stick);
                 } else if self.frame >= 12 && stick.length() > 0.6 {
                     self.set(Action::Run);
                 } else if self.frame >= 15 {
@@ -592,6 +676,8 @@ impl Fighter {
                     self.set(Action::Crouch);
                 } else if stick.length() < 0.5 {
                     self.set(Action::Skid);
+                } else if self.around(stick).is_some() {
+                    self.set_off(stick);
                 } else if stick.normalize().dot(self.facing) < -0.4 {
                     self.set(Action::RunTurn { to: stick.normalize() });
                 } else {
@@ -618,7 +704,7 @@ impl Fighter {
                 if self.input.held(b::DOWN) {
                     self.set(Action::Crouch);
                 } else if self.frame > 6 && stick.length() > 0.8 {
-                    self.start_dash(stick);
+                    self.set_off(stick);
                 } else if self.frame >= 14 {
                     self.set(Action::Idle);
                 }
@@ -638,7 +724,7 @@ impl Fighter {
                     self.grounded = false;
                     self.vel.y = if short { s.short_hop } else { s.full_hop };
                     // Some ground speed carries into the jump, up to a little over air speed.
-                    let v = flat(self.vel) * 0.85 + stick * s.air_speed * 0.6;
+                    let v = flat(self.vel) * 0.85 + self.drift() * s.air_speed * 0.6;
                     let v = v.clamp_length_max(s.air_speed * 1.7);
                     (self.vel.x, self.vel.z) = (v.x, v.y);
                     self.fast_fall = false;
@@ -647,6 +733,13 @@ impl Fighter {
                 }
             }
             Action::Air => {
+                // Forward or backward, he stays on the line.
+                if self.gap > 0.8 {
+                    let along = self.facing.dot(self.ahead);
+                    if along.abs() > 0.3 {
+                        self.turn_toward(self.ahead * along.signum(), 0.08);
+                    }
+                }
                 self.air_options(target);
             }
             Action::Fly => {
@@ -665,7 +758,7 @@ impl Fighter {
                 if self.kind != Kind::Flyer && (drop || self.hover > HOVER) {
                     return self.set(Action::Air);
                 }
-                if stick.length() > 0.3 {
+                if stick.length() > 0.3 && self.around(stick).is_none() {
                     self.turn_toward(stick, 0.14);
                 } else if let Some(t) = target {
                     self.turn_toward(flat(t - self.pos), 0.08);
@@ -842,6 +935,8 @@ impl Fighter {
             return true;
         }
         let (stick, c) = (self.input.stick(), self.input.cstick());
+        // Going round them is no direction for an attack.
+        let stick = if self.around(stick).is_some() { Vec2::ZERO } else { stick };
         let c_new = c.length() > 0.6 && self.last.cstick().length() < 0.6;
         let down = self.input.held(b::DOWN);
         if c_new {
@@ -889,12 +984,11 @@ impl Fighter {
             return;
         }
         let s = self.stats();
-        let stick = self.input.stick();
         if self.buffered(b::JUMP) && self.air_jumps > 0 {
             self.eat(b::JUMP);
             self.air_jumps -= 1;
             self.vel.y = s.air_jump;
-            let v = stick * s.air_speed;
+            let v = self.drift() * s.air_speed;
             (self.vel.x, self.vel.z) = (v.x, v.y);
             self.fast_fall = false;
             self.knock = Vec3::ZERO;
@@ -1033,6 +1127,8 @@ impl Fighter {
     /// Fighting in three dimensions needs a little help: face the opponent if they are close and
     /// roughly where the stick points.
     fn assist(&mut self, target: Option<Vec3>, stick: Vec2) {
+        // Attacks are on the line, also out of a step round them.
+        let stick = if self.around(stick).is_some() { self.ahead } else { stick };
         let want = if stick.length() > 0.3 { stick.normalize() } else { self.facing };
         if let Some(t) = target {
             let d = flat(t - self.pos);
@@ -1286,7 +1382,7 @@ impl Fighter {
             self.vel = Vec3::new(-out.x * 0.55 * U, self.stats().full_hop, -out.y * 0.55 * U);
             self.invuln = 12;
             self.events.push(Cue::Jump);
-        } else if self.frame > 8 && (to_stage > 0.6 || self.pressed(b::SHIELD) || self.pressed(b::ATTACK)) {
+        } else if self.frame > 8 && (to_stage > 0.4 || self.pressed(b::SHIELD) || self.pressed(b::ATTACK)) {
             let edge = out * (radius - 1.1).max(radius * 0.4);
             let to = at + Vec3::new(edge.x, 0.0, edge.y);
             self.set(Action::Climb { from: self.pos, to });
@@ -1319,6 +1415,7 @@ impl Fighter {
             return;
         }
         let stick = self.input.stick();
+        let drift = self.drift();
         let mut v = flat(self.vel);
         if self.grounded {
             let slide = |v: Vec2, k: f32| approach2(v, Vec2::ZERO, s.traction * k);
@@ -1334,6 +1431,15 @@ impl Fighter {
                 Action::Dash => slide(v, 1.5),
                 Action::Run => push(v, s.run, s.traction * 2.0),
                 Action::RunTurn { to } => approach2(v, to * s.run, s.traction * 2.4),
+                Action::Sidestep { way } => {
+                    let speed = if (2..=10).contains(&self.frame) {
+                        STEP_SPEED
+                    } else {
+                        STEP_SPEED * 0.2
+                    };
+                    self.orbit(way * speed)
+                }
+                Action::Circle { way } => approach2(v, self.orbit(way * stick.length() * CIRCLE_SPEED), s.traction * 3.0),
                 Action::Roll { dir } => {
                     if (4..22).contains(&self.frame) {
                         dir * 1.75 * U
@@ -1408,7 +1514,7 @@ impl Fighter {
                         if stick.length() > 0.0 {
                             // Speed from a dash fades by itself. Steering against it is what brakes.
                             let fading = v.length() > top && v.normalize().dot(stick) > 0.5;
-                            v = approach2(v, stick * top, if fading { AIR_FRICTION } else { s.air_accel });
+                            v = approach2(v, drift * top, if fading { AIR_FRICTION } else { s.air_accel });
                         } else {
                             v = approach2(v, Vec2::ZERO, AIR_FRICTION);
                         }
@@ -1434,6 +1540,11 @@ impl Fighter {
         let mut next = self.pos + self.vel + self.knock;
         if self.grounded {
             next.y = self.pos.y;
+            if matches!(self.action, Action::Sidestep { .. } | Action::Circle { .. }) && self.pos.y < 0.1 {
+                // Round the inside of the edge.
+                let p = flat(next).clamp_length_max(self.arena.radius - 0.15);
+                (next.x, next.z) = (p.x, p.y);
+            }
             if self.knock.y > 0.0 {
                 self.grounded = false;
             } else if !self.arena.supported(next) && !matches!(self.action, Action::JumpSquat { .. }) {
@@ -1443,6 +1554,8 @@ impl Fighter {
                     Action::Attack { .. }
                         | Action::Land { .. }
                         | Action::Shield
+                        | Action::Sidestep { .. }
+                        | Action::Circle { .. }
                         | Action::ShieldStun { .. }
                         | Action::Roll { .. }
                         | Action::GetUp { .. }
@@ -1496,6 +1609,11 @@ impl Fighter {
         if !self.grounded && !self.aloft() && !self.arena.walled {
             self.try_ledge();
         }
+    }
+
+    /// Round the opponent without getting nearer or further.
+    fn orbit(&self, speed: f32) -> Vec2 {
+        self.ahead.perp() * speed + self.ahead * (speed * speed / (2.0 * self.gap.max(0.8)))
     }
 
     fn land(&mut self) {
@@ -1559,7 +1677,7 @@ impl Fighter {
             let f = flat(self.pos - d.at);
             let hands = self.pos.y + self.stats().height - d.at.y;
             // Around platforms there is a fight going on, so there you have to mean it.
-            let meant = d.at == Vec3::ZERO || stick.dot(-f.normalize_or_zero()) > 0.6;
+            let meant = d.at == Vec3::ZERO || stick.dot(-f.normalize_or_zero()) > 0.4;
             meant && (-0.05..0.95).contains(&(f.length() - d.radius)) && (-0.5..0.75).contains(&hands)
         };
         let Some(d) = self.arena.ledges().find(reach) else { return };

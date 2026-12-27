@@ -169,14 +169,14 @@ fn over(
     let Some(m) = m.filter(|m| m.over > 130) else { return };
     let f = &m.fight.fighters[0];
     r.walker = Walker::new(f.pos.with_y(0.02), f.facing);
-    r.orbit = Orbit::behind(f.facing);
+    r.orbit = Orbit::from(&eye);
     r.last = pad.peek();
     let won = m.fight.winner == Some(0);
     r.note(if won { "won" } else { "lost" });
     if let Some(ring) = r.ring.take().filter(|_| won) {
         places.live_mut().won(ring);
     }
-    eye.cut();
+    eye.swing();
     commands.remove_resource::<Match>();
     huds.iter().for_each(|e| commands.entity(e).despawn());
 }
@@ -205,6 +205,7 @@ fn go(
         return;
     }
     let mut input = pad.take();
+    let look = pad.looked();
     if let Some(t) = &mut r.tour {
         input = t.lead(&mut r.walker, r.clock);
     }
@@ -249,6 +250,7 @@ fn go(
                 // Fights are always in the middle of the world, so bring the ring there.
                 let by = places.centre(at);
                 r.walker.pos += by;
+                eye.shift(by);
                 if let Some(t) = &mut r.tour {
                     t.stops.iter_mut().for_each(|s| *s += by);
                 }
@@ -260,9 +262,11 @@ fn go(
                 );
                 m.as_player = true;
                 m.record = false;
+                m.fight.meet(r.walker.pos.xz(), eye.forward);
+                m.settle = 40;
                 commands.insert_resource(m);
                 hud::spawn(&mut commands, &art, Screen::Roam);
-                eye.cut();
+                eye.swing();
                 eye.hold = false;
                 return;
             }
@@ -278,7 +282,7 @@ fn go(
     you.f.hitlag = 0;
     cast.actors = vec![you];
     cast.time = r.clock;
-    r.orbit.follow(&mut eye, w, places.level(), input);
+    r.orbit.follow(&mut eye, w, places.level(), input, look);
 }
 
 impl Tour {

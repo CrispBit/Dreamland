@@ -28,9 +28,6 @@ pub enum Act {
     SmashDown,
     SmashLeft,
     SmashRight,
-    /// Turn the way you go a little, to its left or right: see `controls::veer`.
-    VeerLeft,
-    VeerRight,
     /// Part of the way, whichever way.
     Walk,
     /// A smash to where the mouse points.
@@ -38,7 +35,7 @@ pub enum Act {
 }
 
 impl Act {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 17] = [
         Self::Up,
         Self::Down,
         Self::Left,
@@ -56,8 +53,6 @@ impl Act {
         Self::SmashRight,
         Self::Smash,
         Self::Walk,
-        Self::VeerLeft,
-        Self::VeerRight,
     ];
 
     /// What the list on the controls page calls it.
@@ -78,8 +73,6 @@ impl Act {
             Self::SmashDown => "Smash down",
             Self::SmashLeft => "Smash left",
             Self::SmashRight => "Smash right",
-            Self::VeerLeft => "Veer left",
-            Self::VeerRight => "Veer right",
             Self::Walk => "Walk",
             Self::Smash => "Smash, aimed",
         }
@@ -111,7 +104,7 @@ impl Act {
             Self::Grab => Color::srgb(0.80, 0.62, 0.12),
             Self::Drop => Color::srgb(0.16, 0.56, 0.58),
             Self::SmashUp | Self::SmashDown | Self::SmashLeft | Self::SmashRight | Self::Smash => Color::srgb(0.80, 0.28, 0.56),
-            Self::VeerLeft | Self::VeerRight | Self::Walk => Color::srgb(0.52, 0.56, 0.64),
+            Self::Walk => Color::srgb(0.52, 0.56, 0.64),
         }
     }
 }
@@ -129,7 +122,7 @@ struct Desk {
 pub struct Binds {
     desks: [BTreeMap<Act, Desk>; 2],
     pads: [BTreeMap<Act, Vec<GamepadButton>>; 2],
-    /// Keyboard only, with veering for the angles. Otherwise the mouse aims.
+    /// Keyboard only. Otherwise the mouse aims.
     pub alone: bool,
     /// The controller is laid out as a GameCube's, with jump on Z.
     pub cube: bool,
@@ -177,9 +170,9 @@ const MOUSE: [Of<MouseButton>; 5] = {
 };
 
 /// The right hand has what it has in b0xx-ahk. The left one moves with four keys of its own, as up is
-/// a way to run here, and on a B0XX it is by the right thumb. Its own thumb veers. The attack upward is
+/// a way to run here, and on a B0XX it is by the right thumb. The attack upward is
 /// next to the C buttons.
-const BOX: [Of<KeyCode>; 18] = {
+const BOX: [Of<KeyCode>; 16] = {
     use KeyCode as K;
     [
         (Act::Up, &[K::KeyW]),
@@ -192,13 +185,11 @@ const BOX: [Of<KeyCode>; 18] = {
         (Act::Jump, &[K::KeyP, K::Digit0]),
         (Act::Shield, &[K::KeyQ, K::Digit9]),
         (Act::Grab, &[K::BracketLeft]),
-        (Act::Drop, &[K::KeyF, K::ControlLeft]),
+        (Act::Drop, &[K::KeyC, K::ControlLeft]),
         (Act::SmashUp, &[K::KeyK]),
         (Act::SmashDown, &[K::Space]),
         (Act::SmashLeft, &[K::KeyN]),
         (Act::SmashRight, &[K::Comma]),
-        (Act::VeerLeft, &[K::KeyC]),
-        (Act::VeerRight, &[K::KeyV]),
         (Act::Walk, &[K::ShiftLeft]),
     ]
 };
@@ -313,15 +304,10 @@ impl Binds {
         )
     }
 
-    /// Everything there is to do with the keyboard in use: only one of them has the mouse to aim with,
-    /// and the other veers.
+    /// Everything there is to do with the keyboard in use: only one of them has the mouse to aim a smash.
     pub fn acts(&self) -> impl Iterator<Item = Act> + use<> {
-        let not: &[Act] = if self.alone {
-            &[Act::Smash]
-        } else {
-            &[Act::VeerLeft, Act::VeerRight]
-        };
-        Act::ALL.into_iter().filter(move |a| !not.contains(a))
+        let alone = self.alone;
+        Act::ALL.into_iter().filter(move |a| !alone || *a != Act::Smash)
     }
 
     pub fn keys(&self, a: Act) -> &[KeyCode] {
@@ -403,8 +389,6 @@ impl Binds {
             Act::Upward => format!("{smash}\u{2191}\u{bd} {}", self.mark(Act::Attack, true)),
             // A stick needs no modifier: it goes part of the way.
             Act::Walk => "\u{bd}".into(),
-            Act::VeerLeft => "\u{2039}".into(),
-            Act::VeerRight => "\u{203a}".into(),
             _ => "?".into(),
         }
     }
@@ -436,7 +420,11 @@ impl Binds {
             "{look}",
             &format!(
                 "{} / {right} stick",
-                four([Act::SmashUp, Act::SmashLeft, Act::SmashDown, Act::SmashRight])
+                if self.alone {
+                    four([Act::SmashUp, Act::SmashLeft, Act::SmashDown, Act::SmashRight])
+                } else {
+                    "Mouse".into()
+                }
             ),
         )
     }

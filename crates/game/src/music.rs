@@ -37,8 +37,6 @@ fn load(mut commands: Commands, assets: Res<AssetServer>) {
     commands.insert_resource(Records(
         ["main-menu", "fight", "lab", "jungle"]
             .iter()
-            // The web page has no levels.
-            .take(if cfg!(target_arch = "wasm32") { 2 } else { 4 })
             .map(|n| (n.to_string(), assets.load(format!("music/{n}.ogg"))))
             .collect(),
     ));

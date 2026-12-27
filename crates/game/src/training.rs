@@ -199,7 +199,6 @@ fn drive(mut t: ResMut<Training>, mut m: ResMut<Match>, eye: Res<Eye>, c: Res<Co
         m.lead = Some(input);
     }
     m.puppet = Some(if t.back > 0 { Input::default() } else { l.puppet(&m.fight) });
-    m.hold = l.still;
 }
 
 /// After it: what came of it.
@@ -670,6 +669,8 @@ fn symbol(p: &mut ChildSpawnerCommands, pen: Pen, binds: &Binds, pad: bool, x: S
                     }
                     Way::To => drop(p.spawn(pen.text(arrow(to), 21.0, white))),
                     Way::Away => drop(p.spawn(pen.text(arrow(opposite(to)), 21.0, white))),
+                    Way::Up => drop(p.spawn(pen.text(arrow(Act::Up), 21.0, white))),
+                    Way::Down => drop(p.spawn(pen.text(arrow(Act::Down), 21.0, white))),
                 }
                 if held {
                     bar(p);
@@ -719,6 +720,8 @@ fn symbol(p: &mut ChildSpawnerCommands, pen: Pen, binds: &Binds, pad: bool, x: S
                     ))),
                     Way::To => drop(p.spawn(pen.text(binds.mark(to, true), 21.0, white))),
                     Way::Away => drop(p.spawn(pen.text(binds.mark(opposite(to), true), 21.0, white))),
+                    Way::Up => drop(p.spawn(pen.text(binds.mark(Act::Up, true), 21.0, white))),
+                    Way::Down => drop(p.spawn(pen.text(binds.mark(Act::Down, true), 21.0, white))),
                 }
             });
         }

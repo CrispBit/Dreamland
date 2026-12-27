@@ -1,7 +1,10 @@
-"""Copies a model for the page, with its pictures half as wide and high. A tab has far less room than
+"""Copies a model, a level or a picture for the page, with its pictures half as wide and high. A tab has far less room than
 the game has on a computer, and nobody waits for a page to load. Usage: smaller.py FROM.glb TO.glb"""
 import io, json, struct, sys
-from PIL import Image
+from PIL import Image, ImageFile
+
+# Otherwise it gives up on big pictures with a lot in them.
+ImageFile.MAXBLOCK = 1 << 26
 
 LEAST = 512
 
@@ -19,6 +22,9 @@ def smaller(data, mime):
 
 def main(src, dst):
     d = open(src, "rb").read()
+    if src.endswith(".jpg"):
+        open(dst, "wb").write(smaller(d, "image/jpeg"))
+        return
     assert d[:4] == b"glTF", src
     n = struct.unpack("<I", d[12:16])[0]
     j = json.loads(d[20 : 20 + n])

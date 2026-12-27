@@ -4,6 +4,7 @@
 use super::hull::Hull;
 use super::part::{self, Door, Ground, Ring};
 use super::{Level, Light, LightKind, Shape, Solid, Spot, Terrain, Thing};
+use bevy::asset::AssetServer;
 use bevy::math::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles};
 use bevy::reflect::TypePath;
 use serde_json::{Map, Value};
@@ -19,6 +20,89 @@ pub fn assets() -> PathBuf {
 /// Where a level's file is, from the assets folder.
 pub fn file(name: &str, retro: bool) -> String {
     format!("levels/{}{name}.glb", if retro { "retro/" } else { "" })
+}
+
+/// Whether a level has its plain look for retro mode. One that somebody still works on may not.
+pub fn plain(name: &str) -> bool {
+    // On the page they all do, and it cannot look.
+    cfg!(target_arch = "wasm32") || assets().join(file(name, true)).exists()
+}
+
+/// Makes sure that a level can be read: at once from a disk, while a page has to fetch it first. Ask again
+/// until it says true. After a mistake, asking again tries again.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn fetch(_: &str, _: &AssetServer) -> Result<bool, String> {
+    Ok(true)
+}
+
+/// Has the browser get a file already, so that it is quickly there when it is needed.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn warm(_: &str, _: &AssetServer) {}
+
+#[cfg(target_arch = "wasm32")]
+pub use page::{fetch, warm};
+
+/// Levels on the web page. What there is to walk on is kept, the rest is left to Bevy, which asks for
+/// the same file once more and gets it from the browser's own store.
+#[cfg(target_arch = "wasm32")]
+mod page {
+    use super::*;
+    use bevy::asset::io::Reader;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    thread_local! {
+        /// Nothing yet while it is on its way.
+        static HERE: RefCell<HashMap<String, Option<Result<Level, String>>>> = RefCell::default();
+    }
+
+    async fn get(path: &str, assets: &AssetServer) -> Result<Vec<u8>, String> {
+        let source = assets
+            .get_source(bevy::asset::io::AssetSourceId::Default)
+            .map_err(|e| e.to_string())?;
+        let mut from = source.reader().read(Path::new(path)).await.map_err(|e| e.to_string())?;
+        let mut data = vec![];
+        from.read_to_end(&mut data).await.map_err(|e| e.to_string())?;
+        Ok(data)
+    }
+
+    pub fn fetch(name: &str, assets: &AssetServer) -> Result<bool, String> {
+        let is = HERE.with_borrow(|h| {
+            h.get(name)
+                .map(|l| l.as_ref().map(|r| r.as_ref().map(|_| ()).map_err(String::clone)))
+        });
+        match is {
+            Some(None) => Ok(false),
+            Some(Some(Ok(()))) => Ok(true),
+            Some(Some(Err(e))) => {
+                HERE.with_borrow_mut(|h| h.remove(name));
+                Err(e)
+            }
+            None => {
+                HERE.with_borrow_mut(|h| h.insert(name.into(), None));
+                let (name, assets) = (name.to_string(), assets.clone());
+                bevy::tasks::IoTaskPool::get()
+                    .spawn(async move {
+                        let level = get(&file(&name, false), &assets).await.and_then(|d| Level::from_glb(&name, &d));
+                        HERE.with_borrow_mut(|h| h.insert(name, Some(level)));
+                    })
+                    .detach();
+                Ok(false)
+            }
+        }
+    }
+
+    pub fn warm(path: &str, assets: &AssetServer) {
+        let (path, assets) = (path.to_string(), assets.clone());
+        bevy::tasks::IoTaskPool::get()
+            .spawn(async move { drop(get(&path, &assets).await) })
+            .detach();
+    }
+
+    pub fn read(name: &str) -> Result<Level, String> {
+        HERE.with_borrow(|h| h.get(name).cloned().flatten())
+            .unwrap_or_else(|| Err(format!("{name} has not arrived yet")))
+    }
 }
 
 /// Every level there is a file for.
@@ -162,6 +246,12 @@ fn reach(lumens: f32) -> f32 {
 }
 
 impl Level {
+    #[cfg(target_arch = "wasm32")]
+    pub fn read(name: &str) -> Result<Self, String> {
+        page::read(name)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn read(name: &str) -> Result<Self, String> {
         let path = assets().join(file(name, false));
         let data = std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;

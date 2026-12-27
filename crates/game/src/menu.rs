@@ -1,6 +1,7 @@
 use crate::arena::{Stages, enter};
 use crate::hud::{self, Art, text};
 use crate::pads::Pads;
+use crate::save::{READY, Slots};
 use crate::sound::Play;
 use crate::training::Training;
 use crate::{Match, Screen, Setup, View};
@@ -15,7 +16,11 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                navigate.run_if(in_state(Screen::Menu).and_then(not(resource_exists::<Pads>))),
+                navigate.run_if(
+                    in_state(Screen::Menu)
+                        .and_then(not(resource_exists::<Pads>))
+                        .and_then(not(resource_exists::<Slots>)),
+                ),
                 in_fight.run_if(
                     resource_exists::<Match>
                         .and_then(in_state(Screen::Fight))
@@ -40,10 +45,10 @@ struct Bar(usize);
 const WORDS: [&str; 12] = [
     "Story", "Training", "Fight", "Opponent", "Level", "Stage", "Watch", "Camera", "Look", "Music", "Controls", "Quit",
 ];
-/// On the web page there is only the fight, one on one.
+/// Nothing to quit on the web page: it has a tab for that.
 #[cfg(target_arch = "wasm32")]
-const WORDS: [&str; 9] = [
-    "Fight", "Training", "Opponent", "Level", "Watch", "Camera", "Look", "Music", "Controls",
+const WORDS: [&str; 11] = [
+    "Story", "Training", "Fight", "Opponent", "Level", "Stage", "Watch", "Camera", "Look", "Music", "Controls",
 ];
 const LINES: usize = WORDS.len();
 
@@ -159,12 +164,13 @@ fn navigate(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
     mut cursor: ResMut<Cursor>,
-    (mut setup, mut retro, mut places, stages, binds): (
+    (mut setup, mut retro, mut places, stages, binds, assets): (
         ResMut<Setup>,
         ResMut<Retro>,
         ResMut<Places>,
         Res<Stages>,
         Res<crate::binds::Binds>,
+        Res<AssetServer>,
     ),
     mut commands: Commands,
     mut next: ResMut<NextState<Screen>>,
@@ -174,6 +180,8 @@ fn navigate(
     mut sounds: MessageWriter<Play>,
     mut exit: MessageWriter<AppExit>,
     mut stick: Local<bool>,
+    // Pressed, but its stage is still on its way.
+    mut coming: Local<bool>,
 ) {
     let (mut x, mut y, go, _, start) = pressed(&keys, &pads);
     // The stick moves one line per push.
@@ -189,12 +197,13 @@ fn navigate(
     cursor.0 = (cursor.0 as i32 + y).rem_euclid(LINES as i32) as usize;
     let step = if x != 0 { x } else { go as i32 };
     if y != 0 {
+        *coming = false;
         sounds.write(Play::new("menu_move"));
     } else if go || (x != 0 && matches!(WORDS[cursor.0], "Opponent" | "Level" | "Stage" | "Camera" | "Look" | "Music")) {
         sounds.write(Play::new(if go { "menu_ok" } else { "menu_move" }));
     }
     match WORDS[cursor.0] {
-        "Story" if go => next.set(Screen::Story),
+        "Story" if go => commands.insert_resource(Slots::default()),
         "Training" if go => {
             if let Err(e) = enter(&mut places, "floating") {
                 error!("{e}");
@@ -204,7 +213,11 @@ fn navigate(
             commands.insert_resource(t);
             next.set(Screen::Fight);
         }
-        word @ ("Fight" | "Watch") if go => {
+        "Fight" | "Watch" if (go || *coming) && !matches!(crate::arena::fetch(&stages.0[setup.stage], &assets), Ok(true)) => {
+            *coming = true;
+        }
+        word @ ("Fight" | "Watch") if go || *coming => {
+            *coming = false;
             setup.watch = word == "Watch";
             match enter(&mut places, &stages.0[setup.stage]) {
                 Ok(arena) => {
@@ -250,6 +263,8 @@ fn navigate(
     }
     for (v, mut t) in &mut values {
         let s = match WORDS[v.0] {
+            "Story" => format!("{READY}% ready"),
+            "Fight" | "Watch" if *coming && v.0 == cursor.0 => "Loading".into(),
             "Opponent" => FOES.iter().find(|(k, _)| *k == setup.foe).map_or("", |f| f.1).to_string(),
             "Level" if setup.level == Level::Dummy => "Stands still".into(),
             "Level" => format!("{:?}", setup.level),
@@ -261,7 +276,7 @@ fn navigate(
             "Music" => LOUD.iter().find(|(l, _)| *l == setup.music).map_or("", |l| l.1).into(),
             _ => String::new(),
         };
-        let s = if s.is_empty() || v.0 != cursor.0 {
+        let s = if s.is_empty() || v.0 != cursor.0 || matches!(WORDS[v.0], "Story" | "Fight" | "Watch") {
             s
         } else {
             format!("\u{2039}  {s}  \u{203a}")

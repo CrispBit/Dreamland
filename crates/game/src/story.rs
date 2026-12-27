@@ -4,10 +4,12 @@ use crate::camera::{Eye, Orbit};
 use crate::controls::Controls;
 use crate::hud::{self, text};
 use crate::rig::{Actor, Cast, Look};
+use crate::save::{READY, Reached, Saves};
 use crate::sound::Play;
 use crate::{Happened, Match, Screen, walk};
 use bevy::prelude::*;
 use dreamland_engine::level::live::News;
+use dreamland_engine::level::load;
 use dreamland_engine::level::walk::Walker;
 use dreamland_engine::place::{Feet, Place, Places};
 use dreamland_engine::view::Retro;
@@ -16,10 +18,15 @@ use dreamland_fight::pose::Manner;
 use dreamland_fight::{Action, Arena, Event, Fighter, Input, Kind, Move, button as b};
 use std::collections::VecDeque;
 
+/// Levels come over the network, and there is one thread for everything.
+const WEB: bool = cfg!(target_arch = "wasm32");
+
 pub fn plugin(app: &mut App) {
-    app.add_systems(OnEnter(Screen::Story), begin)
+    app.add_systems(OnEnter(Screen::Story), curtain)
+        .add_systems(Update, begin.run_if(resource_exists::<Coming>))
         .add_systems(OnExit(Screen::Story), end)
         .add_systems(FixedUpdate, direct.run_if(resource_exists::<Story>).before(crate::tick))
+        .add_systems(FixedUpdate, keep.run_if(resource_exists::<Story>).after(direct))
         .add_systems(Update, ((show, slate).chain(), pause).run_if(resource_exists::<Story>));
 }
 
@@ -49,8 +56,8 @@ pub struct Story {
     pub t: u32,
     pub clock: u32,
     pub walker: Walker,
-    /// Where the second half happens.
-    outside: Place,
+    /// Where the second half happens, once it is there.
+    outside: Option<Place>,
     pub key: bool,
     lines: VecDeque<&'static str>,
     line_age: u32,
@@ -60,6 +67,9 @@ pub struct Story {
     fade: f32,
     fade_to: f32,
     pub paused: bool,
+    /// Seconds played before, and ticks left to say that it was saved.
+    before: u64,
+    saved: u32,
     /// How long the dark has gone on for the sake of loading.
     wait: u32,
     last: Input,
@@ -91,12 +101,12 @@ pub const YARD: f32 = 10.5;
 const SECOND_AT: Vec3 = Vec3::new(-5.2, 0.0, -11.9);
 
 impl Story {
-    fn new(auto: bool, places: &Places, outside: Place) -> Self {
+    fn new(auto: bool, walker: Walker, outside: Option<Place>) -> Self {
         Self {
             beat: Beat::Wake,
             t: 0,
             clock: 0,
-            walker: Walker::new(places.level().spot("machine"), OUT),
+            walker,
             outside,
             key: false,
             lines: default(),
@@ -106,6 +116,8 @@ impl Story {
             fade: 1.0,
             fade_to: 0.0,
             paused: false,
+            before: 0,
+            saved: 0,
             wait: 0,
             last: default(),
             side: None,
@@ -128,6 +140,33 @@ impl Story {
     /// How far the screen has gone black.
     pub fn dark(&self) -> f32 {
         self.fade
+    }
+
+    /// Begin where a save left off.
+    fn resume(&mut self, at: Reached, places: &mut Places, commands: &mut Commands, art: &hud::Art) {
+        places.keep(&[places.here()]);
+        self.orbit = Orbit::behind(Vec2::NEG_Y);
+        let (beat, foe) = match at {
+            Reached::Lab | Reached::Outside => (Beat::Outside, None),
+            Reached::Lessons => (Beat::Intro, Some((Kind::Robot, None))),
+            Reached::Robot => (Beat::Walker, Some((Kind::Robot, Some(Skill::Easy)))),
+            // After the last of it there is only the last of it again.
+            Reached::Flyer | Reached::Done => (Beat::Flyer, Some((Kind::Flyer, Some(Skill::Easy)))),
+        };
+        self.go(beat);
+        if beat == Beat::Intro {
+            self.fade_to = 1.0;
+        }
+        if let Some((kind, skill)) = foe {
+            let mut m = yard(kind, skill, 1);
+            // Until the place is there.
+            m.paused = true;
+            m.settle = 40;
+            commands.insert_resource(m);
+            if skill.is_some() {
+                hud::spawn(commands, art, Screen::Story);
+            }
+        }
     }
 
     fn go(&mut self, beat: Beat) {
@@ -160,28 +199,89 @@ impl Story {
     }
 }
 
+/// The story is about to begin, but its first place may still be on its way. Counts frames.
+#[derive(Resource, Default)]
+struct Coming(u32);
+
+/// `--auto`, or `?auto` on the page: the story plays itself, to see whether it can be finished there.
+fn by_itself() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .is_some_and(|s| s.contains("auto"));
+    #[cfg(not(target_arch = "wasm32"))]
+    std::env::args().any(|a| a == "--auto")
+}
+
+/// Everyone who comes later.
+fn others(assets: &AssetServer, retro: bool) -> Vec<Handle<bevy::world_serialization::WorldAsset>> {
+    ["second", "robot", "flyer"]
+        .map(|n| assets.load(GltfAssetLabel::Scene(0).from_asset(dreamland_engine::retro::model(n, retro))))
+        .into()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn begin(
+    mut coming: ResMut<Coming>,
     mut commands: Commands,
     auto: Option<Res<crate::shoot::Plan>>,
     mut places: ResMut<Places>,
     assets: Res<AssetServer>,
     retro: Res<Retro>,
     mut next: ResMut<NextState<Screen>>,
+    saves: Res<Saves>,
+    art: Res<hud::Art>,
+    mut eye: ResMut<Eye>,
+    keys: Res<ButtonInput<KeyCode>>,
+    pads: Query<&Gamepad>,
+    mut said: Single<&mut Text, With<Said>>,
 ) {
-    let (lab, outside) = match (places.open("lab"), places.open("outside")) {
-        (Ok(a), Ok(b)) => (a, b),
-        (Err(e), _) | (_, Err(e)) => {
+    let save = saves.current().filter(|s| s.at != Reached::Lab);
+    let (first, spot, look) = match save {
+        None => ("lab", "machine", OUT),
+        Some(_) => ("outside", "start", Vec2::NEG_Y),
+    };
+    let ready = load::fetch(first, &assets);
+    if ready == Ok(false) {
+        coming.0 += 1;
+        said.set_if_neq(Text(if coming.0 > 30 { "Loading" } else { "" }.into()));
+        if crate::menu::pressed(&keys, &pads).4 {
+            next.set(Screen::Menu);
+        }
+        return;
+    }
+    commands.remove_resource::<Coming>();
+    // With a disk, both at once: then going outside takes no time.
+    let later = if save.is_none() && !WEB { Some("outside") } else { None };
+    let open = ready
+        .and_then(|_| places.open(first))
+        .and_then(|a| Ok((a, later.map(|n| places.open(n)).transpose()?)));
+    let (here, outside) = match open {
+        Ok(p) => p,
+        Err(e) => {
             error!("no story without its levels: {e}");
             next.set(Screen::Menu);
             return;
         }
     };
-    places.go(lab);
-    let mut story = Story::new(auto.is_some(), &places, outside);
-    story.cast = ["second", "robot", "flyer"]
-        .map(|n| assets.load(GltfAssetLabel::Scene(0).from_asset(dreamland_engine::retro::model(n, retro.0))))
-        .into();
+    places.go(here);
+    let walker = Walker::new(places.level().spot(spot), look);
+    let mut story = Story::new(auto.is_some() || by_itself(), walker, outside);
+    if !WEB || save.is_some() {
+        story.cast = others(&assets, retro.0);
+    }
+    if let Some(save) = save {
+        story.before = save.played;
+        story.resume(save.at, &mut places, &mut commands, &art);
+    }
+    eye.cut();
+    eye.hold = false;
     commands.insert_resource(story);
+}
+
+/// The dark, and room for words.
+fn curtain(mut commands: Commands) {
+    commands.insert_resource(Coming::default());
     commands.insert_resource(Cast::default());
     let layer = |z| (DespawnOnExit(Screen::Story), GlobalZIndex(z));
     commands.spawn((
@@ -246,6 +346,33 @@ fn begin(
             },
         ))
         .with_child((Centre, text("", 7.0, Color::WHITE), TextLayout::justify(Justify::Center)));
+    commands
+        .spawn((
+            layer(7),
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(100),
+                top: percent(52),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+        ))
+        .with_child((
+            Below,
+            text("", 3.0, Color::srgb(0.7, 0.86, 1.0)),
+            TextLayout::justify(Justify::Center),
+        ));
+    commands
+        .spawn((
+            layer(7),
+            Node {
+                position_type: PositionType::Absolute,
+                right: vh(4),
+                top: vh(4),
+                ..default()
+            },
+        ))
+        .with_child((Kept, plate(), text("", 2.2, Color::srgb(0.7, 0.86, 1.0))));
 }
 
 /// Words in the story stand on a dark patch: the yard behind them can be any brightness.
@@ -271,6 +398,7 @@ fn slate(mut q: Query<(&Text, &mut BackgroundColor), With<Slate>>) {
 
 fn end(mut commands: Commands, mut places: ResMut<Places>, mut feet: ResMut<Feet>) {
     commands.remove_resource::<Story>();
+    commands.remove_resource::<Coming>();
     commands.insert_resource(Cast::default());
     feet.0.clear();
     places.keep(&[]);
@@ -288,6 +416,11 @@ struct Prompt;
 struct Goal;
 #[derive(Component)]
 struct Centre;
+/// Under it, smaller.
+#[derive(Component)]
+struct Below;
+#[derive(Component)]
+struct Kept;
 
 fn second(at: Vec3, look: Vec2) -> Actor {
     Actor::calm(Look::Second, Fighter::new(Kind::Third, at, look))
@@ -372,7 +505,8 @@ fn direct(
     mut cast: ResMut<Cast>,
     mut places: ResMut<Places>,
     mut feet: ResMut<Feet>,
-    m: Option<ResMut<Match>>,
+    mut m: Option<ResMut<Match>>,
+    (assets, retro): (Res<AssetServer>, Res<Retro>),
     mut commands: Commands,
     mut next: ResMut<NextState<Screen>>,
     mut happened: MessageReader<Happened>,
@@ -392,11 +526,32 @@ fn direct(
     }
     cast.still = false;
     s.wait += 1;
-    if s.beat == Beat::Wake && !places.loaded() {
-        return; // still loading
+    // On a page the way outside is fetched while they look round the lab, and opened in the dark: that
+    // stops everything for a moment.
+    if WEB && s.outside.is_none() && matches!(s.beat, Beat::Wake | Beat::Lab | Beat::Recording | Beat::LabOpen) {
+        if s.clock == 1 && s.wait == 1 {
+            load::warm(&dreamland_engine::retro::model("second", retro.0), &assets);
+        }
+        let dark = s.fade >= 1.0 && s.fade_to == 1.0;
+        // Now and then, also to try again.
+        let ask = if dark { s.wait % 30 == 1 } else { s.clock % 60 == 1 };
+        let ready = ask && load::fetch("outside", &assets) == Ok(true);
+        if dark {
+            if ready {
+                s.outside = places.open("outside").inspect_err(|e| error!("{e}")).ok();
+                s.cast = others(&assets, retro.0);
+            }
+            return;
+        }
     }
-    if s.fade >= 1.0 && s.fade_to == 0.0 && s.t > 3 && !places.drawn() {
-        return; // stay dark until the place can be drawn whole
+    let met = |all: &[Handle<_>]| !all.iter().any(|h| assets.recursive_dependency_load_state(h).is_loading());
+    // Stay dark while it loads, and until the place can be drawn whole.
+    if (s.clock == 0 && !places.loaded()) || (s.fade >= 1.0 && s.fade_to == 0.0 && s.t > 3 && !(places.drawn() && met(&s.cast))) {
+        // Nobody fights in the dark.
+        if let Some(m) = &mut m {
+            m.paused = true;
+        }
+        return;
     }
     s.wait = 0;
     if s.auto {
@@ -406,6 +561,7 @@ fn direct(
     s.t += 1;
     s.clock += 1;
     let input = pad.peek();
+    let look = pad.looked();
     let hit = |bit: u8, s: &Story| input.held(bit) && !s.last.held(bit);
     let (act, jump) = (hit(b::ATTACK, s), hit(b::JUMP, s));
     s.last = input;
@@ -468,7 +624,7 @@ fn direct(
         cast.actors = actors;
         cast.time = s.clock;
         if free {
-            s.orbit.follow(&mut eye, &s.walker, places.level(), input);
+            s.orbit.follow(&mut eye, &s.walker, places.level(), input, look);
         }
     }
 
@@ -528,8 +684,9 @@ fn direct(
                 s.fade_to = 1.0;
             }
             if s.fade_to == 1.0 && s.fade >= 1.0 {
-                places.go(s.outside);
-                places.keep(&[s.outside]);
+                let Some(outside) = s.outside else { return };
+                places.go(outside);
+                places.keep(&[outside]);
                 s.walker = Walker::new(places.level().spot("start"), Vec2::NEG_Y);
                 s.orbit = Orbit::behind(Vec2::NEG_Y);
                 eye.cut();
@@ -763,11 +920,34 @@ fn direct(
         }
         Beat::End => {
             s.fade_to = 1.0;
-            if s.t > 330 {
+            // Long enough to read, and then whenever they like.
+            if s.t > if s.auto { 330 } else { 1200 } || (s.t > 150 && (act || jump)) {
                 next.set(Screen::Menu);
             }
         }
         _ => {}
+    }
+}
+
+/// Save by itself wherever a new part begins.
+fn keep(mut s: ResMut<Story>, mut saves: ResMut<Saves>, mut was: Local<Option<Beat>>) {
+    s.saved = s.saved.saturating_sub(1);
+    // The dark at the start is not worth a save, nor is being nowhere yet.
+    if s.auto || s.clock == 0 || was.replace(s.beat) == Some(s.beat) {
+        return;
+    }
+    let at = match s.beat {
+        Beat::Lab => Reached::Lab,
+        Beat::Outside => Reached::Outside,
+        Beat::Intro => Reached::Lessons,
+        Beat::Walker => Reached::Robot,
+        Beat::Flyer => Reached::Flyer,
+        Beat::End => Reached::Done,
+        _ => return,
+    };
+    let played = s.before + s.clock as u64 / 60;
+    if saves.keep(at, played) {
+        s.saved = 150;
     }
 }
 
@@ -781,7 +961,10 @@ fn show(
         Single<&mut Text, With<Prompt>>,
         Single<&mut Text, With<Goal>>,
         Single<&mut Text, With<Centre>>,
+        Single<&mut Text, With<Below>>,
+        Single<&mut Text, With<Kept>>,
     )>,
+    saves: Res<Saves>,
 ) {
     black.set_if_neq(BackgroundColor(Color::srgba(0.0, 0.0, 0.0, s.fade)));
     let loading = if s.wait > 45 { "Loading" } else { "" };
@@ -794,17 +977,29 @@ fn show(
         _ => "",
     };
     texts.p3().set_if_neq(Text(centre.into()));
+    let below = match saves.slot {
+        _ if s.paused || s.beat != Beat::End || s.t <= 60 => String::new(),
+        Some(i) if saves.current().is_some_and(|x| x.at == Reached::Done) => {
+            format!("More coming soon\n\n{READY}% of the full story is ready\nSaved to slot {}", i + 1)
+        }
+        _ => format!("More coming soon\n\n{READY}% of the full story is ready"),
+    };
+    texts.p4().set_if_neq(Text(below));
+    let kept = if s.saved > 0 && s.beat != Beat::End { "Saved" } else { "" };
+    texts.p5().set_if_neq(Text(kept.into()));
 }
 
 fn pause(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
+    mut pad: ResMut<Controls>,
     mut s: ResMut<Story>,
     m: Option<ResMut<Match>>,
     mut next: ResMut<NextState<Screen>>,
 ) {
     let (.., back, start) = crate::menu::pressed(&keys, &pads);
-    if start {
+    // A browser keeps the Esc for itself that lets go of the mouse, so take that for one.
+    if start || (std::mem::take(&mut pad.freed) && !s.paused) {
         s.paused = !s.paused;
         if let Some(mut m) = m {
             m.paused = s.paused;

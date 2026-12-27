@@ -23,4 +23,4 @@ bevy = { version = "0.20.1", features = ["file_watcher", "bevy_remote"] }
 # All of one release, which has to be that of `wasm-bindgen-cli` in flake.nix.
 wasm-bindgen = "=0.2.130"
 js-sys = "=0.3.107"
-web-sys = { version = "=0.3.107", features = ["Window", "Storage"] }
+web-sys = { version = "=0.3.107", features = ["Window", "Storage", "Document", "Element", "Location"] }

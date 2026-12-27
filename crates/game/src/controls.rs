@@ -1,8 +1,8 @@
 //! Keyboard and controller to one [`Input`] per tick.
 //!
-//! A keyboard has eight directions, all the way or not at all. The rest comes from the mouse, which says
-//! where things go ([`aimed`]), or for the keyboard alone from veering ([`veer`]). Either way the keys
-//! turn with the fight, so that one always points straight at the opponent ([`target`]).
+//! A fight is a flat picture: left and right go along the line between the two, up and down go round the
+//! other (`World::steer`), so keys lose nothing against a stick. The mouse picks what an attack is by
+//! where it points in that picture ([`aimed`]).
 
 use crate::Match;
 use crate::binds::{Act, Binds, Press};
@@ -10,13 +10,11 @@ use crate::camera::Eye;
 use bevy::input::gamepad::{AxisSettings, GamepadSettings};
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
-use bevy::window::PrimaryWindow;
-use dreamland_fight::fighter::flat;
+use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use dreamland_fight::{Action, Fighter, Input, Move, button as b};
-use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<Controls>().add_systems(Update, (plug, read).chain());
+    app.init_resource::<Controls>().add_systems(Update, (plug, read, catch).chain());
 }
 
 #[derive(Resource, Default)]
@@ -33,6 +31,10 @@ pub struct Controls {
     pub screen: Vec2,
     /// Where the mouse points from the fighter, on the screen, if it is in use.
     pub aim: Option<Vec2>,
+    /// How far the mouse has turned the view on foot, in radians, since it was last asked.
+    look: Vec2,
+    /// The browser has just let go of the mouse: somebody pressed Esc.
+    pub freed: bool,
 }
 
 impl Controls {
@@ -50,6 +52,10 @@ impl Controls {
             tapped: 0,
             ..default()
         };
+    }
+
+    pub fn looked(&mut self) -> Vec2 {
+        std::mem::take(&mut self.look)
     }
 
     pub fn take(&mut self) -> Input {
@@ -77,46 +83,81 @@ const POINT: f32 = 0.78;
 /// Seconds after a press that it still counts, as long as the fight remembers one.
 const RECENT: f32 = 0.1;
 
-/// The stick with the mouse to aim it. The keys say whether there is a direction at all, so a jab stays
-/// a jab, and the mouse says which. A smash always has one. `now` is just after a press, and `steer`
-/// for as long as what was started can be turned.
-fn aimed(held: Held, stick: Vec2, aim: Option<Vec2>, now: bool, steer: bool) -> Vec2 {
-    match aim {
-        Some(a) if held.has(Act::Smash) => a * POINT,
-        Some(a) if steer => a * stick.length(),
-        Some(a) if now => a * stick.length().min(POINT),
-        _ => stick,
+/// Where the mouse points from the fighter, in the picture.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Where {
+    /// Along the line of the fight: 1 is right.
+    Side(f32),
+    Up,
+    Down,
+}
+
+impl Where {
+    fn of(aim: Vec2) -> Self {
+        // Somebody's feet are still to the side, so down has to be meant.
+        match aim {
+            a if a.y > a.x.abs() * 1.1 => Self::Up,
+            a if a.y < -a.x.abs() * 1.5 => Self::Down,
+            a => Self::Side(if a.x < 0.0 { -1.0 } else { 1.0 }),
+        }
     }
 }
 
-/// The rise is bent by the stick on its way up, and a hold waits for the way to throw.
-pub fn steers(f: &Fighter) -> bool {
-    matches!(f.action, Action::Attack { m: Move::Rise, .. } | Action::Holding { .. })
+/// What was started and can still be turned.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Steer {
+    No,
+    /// By the stick: the rise on its way up, and being hit while a button of the mouse is down.
+    Bend,
+    /// A hold waits for the way to throw.
+    Throw,
+}
+
+pub fn steers(f: &Fighter) -> Steer {
+    match f.action {
+        Action::Attack { m: Move::Rise, .. } => Steer::Bend,
+        Action::Holding { .. } => Steer::Throw,
+        _ => Steer::No,
+    }
+}
+
+/// The sticks and buttons with the mouse to aim them. The keys say whether there is a direction at all, so
+/// a jab stays a jab, and the mouse says which: up for what goes up, down for what goes low, and to
+/// either side along the line. A smash always has one. `now` is what was pressed just before.
+fn aimed(now: Held, i: (Vec2, Vec2, u8), aim: Option<Vec2>, steer: Steer) -> (Vec2, Vec2, u8) {
+    let (stick, c, buttons) = i;
+    let Some(a) = aim else { return i };
+    let to = Where::of(a);
+    let far = stick.length();
+    if now.has(Act::Smash) {
+        return match to {
+            Where::Side(s) => (Vec2::X * s * POINT, Vec2::X, buttons),
+            Where::Up => (Vec2::ZERO, Vec2::Y, buttons),
+            Where::Down => (Vec2::ZERO, Vec2::NEG_Y, buttons),
+        };
+    }
+    if far < 0.1 {
+        return i;
+    }
+    match (steer, to) {
+        (Steer::Bend, _) => return (Vec2::X * a.x * far, c, buttons),
+        (Steer::Throw, Where::Up) => return (Vec2::ZERO, Vec2::Y, buttons),
+        (Steer::Throw, Where::Down) => return (Vec2::ZERO, Vec2::NEG_Y, buttons),
+        (Steer::Throw, Where::Side(s)) => return (Vec2::X * s * far, c, buttons),
+        _ => {}
+    }
+    let (attack, special) = (now.has(Act::Attack), now.has(Act::Special));
+    match to {
+        Where::Side(s) if attack || special || now.has(Act::Grab) => (Vec2::X * s * far.min(POINT), c, buttons),
+        Where::Up if attack => (Vec2::ZERO, Vec2::Y * 0.5, buttons),
+        Where::Up if special => (Vec2::X * a.x * POINT, c, buttons | b::JUMP),
+        Where::Down if attack || special => (Vec2::ZERO, c, buttons | b::DOWN),
+        _ => i,
+    }
 }
 
 /// How far a walk is from a run.
 const WALK: f32 = 0.6;
-
-/// How far a veer turns the way you go. Half of what is between two directions, so with it there are
-/// sixteen, all as far apart.
-const VEER: f32 = PI / 8.0;
-
-/// The stick the direction keys mean, `keys` being -1 to 1 each way. A veer turns it to its own left or
-/// right, whichever way it goes, and never slows it down.
-fn veer(keys: Vec2, left: bool, right: bool) -> Vec2 {
-    Vec2::from_angle((left as i8 - right as i8) as f32 * VEER).rotate(keys.normalize_or_zero())
-}
-
-/// How far to turn the direction keys so that one of them points straight at the opponent, who is `to`
-/// from here on the screen. The camera leaves them up to 22 degrees off, and a stick simply points
-/// there. Bots held to what keys can do lose much more often without this, and no more often with it.
-/// Halfway between two keys neither is the one, so there it lets go.
-fn target(to: Vec2) -> f32 {
-    const SURE: f32 = 0.5;
-    let off = to.to_angle();
-    let off = off - (off / FRAC_PI_2).round() * FRAC_PI_2;
-    off * ((FRAC_PI_4 - off.abs()) / (FRAC_PI_4 - SURE)).clamp(0.0, 1.0)
-}
 
 /// From the ground to the screen, where up is away from the camera.
 pub fn seen(way: Vec2, forward: Vec2) -> Vec2 {
@@ -174,6 +215,11 @@ impl Held {
         all.iter().fold(Self::default(), |h, a| h.with(*a))
     }
 
+    /// Only the smash, which goes on for as long as it is held.
+    fn smash(self) -> Self {
+        Self(self.0 & 1 << Act::Smash as u32)
+    }
+
     fn buttons(self) -> u8 {
         BUTTONS.iter().filter(|(a, _)| self.has(*a)).fold(0, |all, (_, bit)| all | bit)
     }
@@ -190,7 +236,7 @@ impl Held {
         let way = Vec2::new(later(Act::Left, Act::Right, past.way.x), later(Act::Down, Act::Up, past.way.y));
         (past.held, past.way) = (self, way);
         let mut cstick = Vec2::new(axis(Act::SmashLeft, Act::SmashRight), axis(Act::SmashDown, Act::SmashUp));
-        let mut stick = veer(way, self.has(Act::VeerLeft), self.has(Act::VeerRight));
+        let mut stick = way.normalize_or_zero();
         if self.has(Act::Walk) {
             stick *= WALK;
         }
@@ -205,13 +251,10 @@ impl Held {
     }
 
     /// What the fight would see, and the stick before the camera turned it.
-    pub fn input(self, forward: Vec2, past: &mut Past, aim: Option<Vec2>, steer: bool) -> (Input, Vec2) {
+    pub fn input(self, forward: Vec2, past: &mut Past, aim: Option<Vec2>, steer: Steer) -> (Input, Vec2) {
         let (stick, cstick) = self.sticks(past);
-        let stick = aimed(self, stick, aim, AIMED.iter().any(|a| self.has(*a)), steer);
-        (
-            Input::new(turned(stick, forward), cstick.clamp_length_max(1.0), self.buttons()),
-            stick,
-        )
+        let (stick, cstick, buttons) = aimed(self, (stick, cstick, self.buttons()), aim, steer);
+        (Input::new(turned(stick, forward), cstick.clamp_length_max(1.0), buttons), stick)
     }
 }
 
@@ -234,15 +277,54 @@ fn turned(stick: Vec2, forward: Vec2) -> Vec2 {
     (right * stick.x + forward * stick.y).clamp_length_max(1.0)
 }
 
-/// The way from the fighter to the mouse on the screen, as if seen from straight above, so that pointing
-/// at somebody's feet points at them.
+/// Where a hand that is not there holds the mouse, for films: see `shoot::typing`.
+#[derive(Resource)]
+pub struct Hand(pub Vec2);
+
+/// Radians for each step of the mouse.
+const LOOK: f32 = 0.0028;
+
+/// On foot the mouse turns the view, so it must not run into the edge of the screen. In a fight and in
+/// the menus it points again.
+fn catch(
+    eye: Res<Eye>,
+    binds: Res<Binds>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut c: ResMut<Controls>,
+    mut had: Local<bool>,
+    mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
+) {
+    for (w, mut o) in &mut windows {
+        let on = eye.walk && !binds.alone && w.focused;
+        // A page may be refused the mouse, and loses it again on Esc. A click asks once more.
+        let has = held_by_page();
+        let lost = on && has == Some(false);
+        c.freed |= lost && std::mem::take(&mut *had);
+        *had |= has == Some(true);
+        *had &= on;
+        if lost && mouse.get_just_pressed().next().is_some() && o.grab_mode != CursorGrabMode::None {
+            o.grab_mode = CursorGrabMode::None;
+        } else if o.visible == on || (on && o.grab_mode == CursorGrabMode::None) {
+            o.visible = !on;
+            o.grab_mode = if on { CursorGrabMode::Locked } else { CursorGrabMode::None };
+        }
+    }
+}
+
+/// Whether the page has the mouse to itself. Nothing where that is not a question.
+fn held_by_page() -> Option<bool> {
+    #[cfg(target_arch = "wasm32")]
+    return Some(web_sys::window()?.document()?.pointer_lock_element().is_some());
+    #[cfg(not(target_arch = "wasm32"))]
+    None
+}
+
+/// The way from the fighter to the mouse, in the picture.
 fn pointing(window: &Window, cam: &Camera, at: &GlobalTransform, f: &Fighter) -> Option<Vec2> {
     let size = window.size();
     let mouse = window.cursor_position()? / size * Vec2::new(2.0, -2.0) + Vec2::new(-1.0, 1.0);
-    let feet = cam.world_to_ndc(at, f.pos)?.truncate();
-    let mut d = (mouse - feet) * Vec2::new(size.x / size.y, 1.0);
-    // The lower the camera, the flatter the ground looks.
-    d.y /= (-at.forward().y).clamp(0.3, 1.0);
+    let chest = cam.world_to_ndc(at, f.pos + Vec3::Y)?.truncate();
+    let d = (mouse - chest) * Vec2::new(size.x / size.y, 1.0);
     (d.length() > 0.04).then(|| d.normalize())
 }
 
@@ -259,10 +341,10 @@ fn read(
     pads: Query<&Gamepad>,
     binds: Res<Binds>,
     eye: Res<Eye>,
+    film: Option<Res<Hand>>,
     mut past: Local<Past>,
     // Whether the hand is on the mouse, and when it was last used for something.
-    mut hand: Local<(bool, f32)>,
-    mut turn: Local<f32>,
+    mut hand: Local<(bool, f32, Held)>,
 ) {
     let now = time.elapsed_secs();
     hand.0 |= moved.delta.length() > 2.0 || mouse.get_just_pressed().next().is_some();
@@ -284,32 +366,27 @@ fn read(
                     hand.0 = false;
                 }
                 if AIMED.contains(&a) {
-                    hand.1 = now;
+                    (hand.1, hand.2) = (now, Held::of(&[a]));
                 }
             }
         }
     }
     let me = m.as_ref().and_then(|m| m.human().map(|i| &m.fight.fighters[i]));
     let aim = me
-        .filter(|_| hand.0 && !binds.alone)
+        .filter(|_| film.is_none() && hand.0 && !binds.alone)
         .and_then(|f| pointing(window.single().ok()?, cam.iter().next()?.0, cam.iter().next()?.1, f));
+    let aim = film.map(|h| h.0).or(aim);
     let (mut stick, mut cstick) = held.sticks(&mut past);
-    match m.as_ref().filter(|m| !m.hold && me.is_some()) {
-        Some(m) => {
-            let [a, c] = &m.fight.fighters;
-            let to = flat(c.pos - a.pos);
-            // Right on top of each other it could be anywhere, so it stays as it was.
-            if to.length() > 1.2 && [a, c].iter().all(|f| f.action != Action::Out) {
-                *turn = target(seen(to, eye.forward));
-            }
-        }
-        None => *turn = 0.0,
-    }
-    stick = Vec2::from_angle(*turn).rotate(stick);
     // While being hit it is the keys that count, unless a button of the mouse says otherwise.
     let holds = AIMED.iter().any(|a| binds.mouse(*a).iter().any(|m| mouse.pressed(*m)));
-    let steer = me.is_some_and(|f| steers(f) || holds && matches!(f.action, Action::Hurt { .. }));
-    stick = aimed(held.and(new), stick, aim, now - hand.1 < RECENT, steer);
+    let steer = match me {
+        Some(f) if holds && matches!(f.action, Action::Hurt { .. }) => Steer::Bend,
+        Some(f) => steers(f),
+        None => Steer::No,
+    };
+    let recent = if now - hand.1 < RECENT { hand.2 } else { Held::default() };
+    let buttons;
+    (stick, cstick, buttons) = aimed(recent.and(held.smash()), (stick, cstick, held.buttons()), aim, steer);
     for pad in &pads {
         let (mut left, mut right) = (tilt(pad.left_stick()), tilt(pad.right_stick()));
         if binds.swap {
@@ -331,7 +408,12 @@ fn read(
     }
     c.cstick = cstick;
     c.aim = aim;
-    c.held = held.buttons();
+    c.look = if eye.walk && !binds.alone {
+        c.look + moved.delta * LOOK
+    } else {
+        Vec2::ZERO
+    };
+    c.held = buttons;
     c.tapped |= new.buttons();
 }
 
@@ -435,7 +517,6 @@ mod tests {
         assert_eq!((i.stick().length() > 0.98, i.cstick()), (true, Vec2::ZERO));
     }
 
-    /// The same with the keyboard that has the modifiers.
     fn alone() -> App {
         let (mut app, _) = plugged();
         app.world_mut().resource_mut::<Binds>().alone = true;
@@ -453,65 +534,15 @@ mod tests {
     }
 
     #[test]
-    fn veering_makes_sixteen_even_ways_all_at_a_run() {
+    fn a_walk_is_a_walk_any_way() {
         use KeyCode::*;
         let mut app = alone();
-        app.world_mut().resource_mut::<Eye>().forward = Vec2::NEG_Y;
-        let (up, down, left, right) = (KeyW, KeyS, KeyA, KeyD);
-        let mut found = vec![];
-        for way in [
-            vec![right],
-            vec![right, up],
-            vec![up],
-            vec![up, left],
-            vec![left],
-            vec![left, down],
-            vec![down],
-            vec![down, right],
-        ] {
-            let mut of = |more: &[KeyCode]| {
-                hold(&mut app, &[]);
-                let s = hold(&mut app, &[&way[..], more].concat()).stick();
-                assert!(s.length() > 0.98, "{way:?} {more:?}");
-                Vec2::new(s.x, -s.y)
-            };
-            let (plain, l, r) = (of(&[]), of(&[KeyC]), of(&[KeyV]));
-            // Always to the same side, whichever way that is.
-            assert!((plain.angle_to(l).to_degrees() - 22.5).abs() < 0.6, "{way:?}");
-            assert!((plain.angle_to(r).to_degrees() + 22.5).abs() < 0.6, "{way:?}");
-            assert_eq!(of(&[KeyC, KeyV]), plain);
-            found.extend([plain, l].map(|v| v.to_angle().to_degrees().rem_euclid(360.0).round() % 360.0));
-        }
-        found.sort_by(f32::total_cmp);
-        assert_eq!(found.len(), 16);
-        assert!(found.windows(2).all(|w| (w[1] - w[0] - 22.5).abs() < 1.1), "{found:?}");
-    }
-
-    #[test]
-    fn a_walk_is_a_walk_any_way_and_with_a_veer() {
-        use KeyCode::*;
-        let mut app = alone();
-        for keys in [vec![KeyD], vec![KeyD, KeyS], vec![KeyD, KeyC]] {
+        for keys in [vec![KeyD], vec![KeyD, KeyS], vec![KeyW]] {
             let i = hold(&mut app, &[&keys[..], &[ShiftLeft]].concat());
             assert!((i.stick().length() - WALK).abs() < 0.01, "{keys:?} {}", i.stick());
         }
         // And a smash is a smash.
-        assert_eq!(hold(&mut app, &[KeyD, KeyC, KeyK]).cstick(), Vec2::Y);
-    }
-
-    #[test]
-    fn one_key_points_straight_at_them() {
-        for deg in 0..360 {
-            let way = Vec2::from_angle((deg as f32).to_radians());
-            let off = (deg as f32 + 45.0) % 90.0 - 45.0;
-            let miss = (0..4)
-                .map(|k| Vec2::from_angle(target(way) + k as f32 * FRAC_PI_2).angle_to(way).abs())
-                .fold(9.0, f32::min);
-            assert!(off.abs() > 28.0 || miss < 1e-3, "{deg}: {miss}");
-            // It never jumps as they go round each other.
-            let next = Vec2::from_angle((deg as f32 + 1.0).to_radians());
-            assert!((target(next) - target(way)).abs() < 0.05, "{deg}");
-        }
+        assert_eq!(hold(&mut app, &[KeyD, KeyK]).cstick(), Vec2::Y);
     }
 
     #[test]
@@ -548,21 +579,49 @@ mod tests {
 
     #[test]
     fn the_mouse_aims_what_the_keys_ask_for() {
-        let (right, up) = (Vec2::X, Some(Vec2::from_angle(1.0)));
-        let of = |acts: &[Act], stick: Vec2, now: bool, steer: bool| aimed(Held::of(acts), stick, up, now, steer);
+        let of = |acts: &[Act], stick: Vec2, aim: Vec2, steer: Steer| {
+            let h = Held::of(acts);
+            aimed(h, (stick, Vec2::ZERO, h.buttons()), Some(aim.normalize()), steer)
+        };
+        let (x, up, down) = (Vec2::X, Vec2::new(0.3, 1.0), Vec2::new(0.2, -1.0));
         // Walking about has nothing to do with the mouse, and a jab stays a jab.
-        assert_eq!(of(&[Act::Right], right, false, false), right);
-        assert_eq!(of(&[Act::Attack], Vec2::ZERO, true, false), Vec2::ZERO);
-        // Aimed, but short of what would be a dash or a smash.
-        let s = of(&[Act::Right, Act::Special], right, true, false);
-        assert!(
-            s.angle_to(Vec2::from_angle(1.0)).abs() < 1e-3 && (0.6..0.8).contains(&s.length()),
-            "{s}"
+        assert_eq!(of(&[Act::Right], x, up, Steer::No).0, x);
+        assert_eq!(of(&[Act::Attack], Vec2::ZERO, up, Steer::No), (Vec2::ZERO, Vec2::ZERO, b::ATTACK));
+        // To the side, but short of what would be a dash or a smash. The feet of somebody near count too.
+        for aim in [Vec2::NEG_X, Vec2::new(-1.0, -1.2)] {
+            assert_eq!(of(&[Act::Special], x, aim, Steer::No).0, Vec2::NEG_X * POINT);
+        }
+        // Up and down pick what goes there.
+        assert_eq!(of(&[Act::Attack], x, up, Steer::No), (Vec2::ZERO, Vec2::Y * 0.5, b::ATTACK));
+        assert_eq!(
+            of(&[Act::Attack], x, down, Steer::No),
+            (Vec2::ZERO, Vec2::ZERO, b::ATTACK | b::DOWN)
         );
-        // A smash always has a way to go, and a rise is steered all the way.
-        assert!(of(&[Act::Smash], Vec2::ZERO, true, false).length() > 0.6);
-        assert!((of(&[Act::Right], right, false, true).length() - 1.0).abs() < 1e-3);
-        assert_eq!(aimed(Held::of(&[Act::Special]), right, None, true, true), right);
+        assert_eq!(of(&[Act::Special], x, up, Steer::No).2, b::SPECIAL | b::JUMP);
+        assert_eq!(of(&[Act::Special], x, down, Steer::No).2, b::SPECIAL | b::DOWN);
+        // A smash always has a way to go.
+        assert_eq!(of(&[Act::Smash], Vec2::ZERO, up, Steer::No).1, Vec2::Y);
+        assert_eq!(of(&[Act::Smash], Vec2::ZERO, Vec2::NEG_X, Steer::No).0, Vec2::NEG_X * POINT);
+        // The rise bends, and a hold throws.
+        assert!(of(&[Act::Right], x, Vec2::NEG_ONE, Steer::Bend).0.x < -0.6);
+        assert_eq!(of(&[Act::Right], x, up, Steer::Throw).1, Vec2::Y);
+        assert_eq!(of(&[], Vec2::ZERO, up, Steer::Throw).1, Vec2::ZERO);
+    }
+
+    #[test]
+    fn the_mouse_turns_the_view_only_on_foot() {
+        for (walk, alone) in [(true, false), (false, false), (true, true)] {
+            let (mut app, _) = plugged();
+            app.world_mut().resource_mut::<Eye>().walk = walk;
+            app.world_mut().resource_mut::<Binds>().alone = alone;
+            app.add_systems(
+                PreUpdate,
+                (|mut m: ResMut<AccumulatedMouseMotion>| m.delta = Vec2::X * 100.0).after(bevy::input::InputSystems),
+            );
+            app.update();
+            let look = app.world_mut().resource_mut::<Controls>().looked();
+            assert_eq!(look.x > 0.1, walk && !alone, "{walk} {alone}");
+        }
     }
 
     /// Every button of the mouse does what it says.

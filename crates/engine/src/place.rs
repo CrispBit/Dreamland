@@ -293,8 +293,7 @@ fn raise(mut places: ResMut<Places>, retro: Res<Retro>, assets: Res<AssetServer>
             continue;
         }
         let place = Place(i);
-        // A level somebody is still working on may not have its other look yet.
-        let old = retro.0 && load::assets().join(load::file(&e.name, true)).exists();
+        let old = retro.0 && load::plain(&e.name);
         let path = GltfAssetLabel::Scene(0).from_asset(load::file(&e.name, old));
         // The lights are made below, with ranges and shadows.
         e.scene = assets
@@ -327,9 +326,10 @@ fn raise(mut places: ResMut<Places>, retro: Res<Retro>, assets: Res<AssetServer>
                         ..default()
                     },
                     CascadeShadowConfigBuilder {
-                        num_cascades: 4,
+                        // WebGL has one, so there it covers what is near.
+                        num_cascades: if crate::WEBGL { 1 } else { 4 },
                         first_cascade_far_bound: 8.0,
-                        maximum_distance: 80.0,
+                        maximum_distance: if crate::WEBGL { 40.0 } else { 80.0 },
                         ..default()
                     }
                     .build(),

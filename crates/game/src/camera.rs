@@ -32,8 +32,17 @@ pub struct Eye {
     pub wide: bool,
     /// How much wider the lens is where there is no room to back away.
     zoom: f32,
+    /// From the side: the middle of the picture, how far off, and how much from above.
+    view: (Vec3, f32, f32),
     /// The story is moving the camera.
     pub hold: bool,
+    /// On foot, where the mouse turns the view.
+    pub walk: bool,
+    /// Ticks left of coming over from another view without a cut.
+    swing: u32,
+    /// Where that began.
+    from: (Vec3, Vec3),
+    lens: f32,
 }
 
 impl Default for Eye {
@@ -49,7 +58,12 @@ impl Default for Eye {
             fresh: true,
             wide: false,
             zoom: 1.0,
+            view: (at, 12.0, 0.17),
             hold: false,
+            walk: false,
+            swing: 0,
+            from: (pos, at),
+            lens: LENS,
         }
     }
 }
@@ -58,8 +72,17 @@ impl Eye {
     /// Move toward a view: 1 jumps there.
     pub fn aim(&mut self, pos: Vec3, at: Vec3, k: f32) {
         self.wide = true;
-        let k = if std::mem::take(&mut self.fresh) { 1.0 } else { k };
+        self.walk = false;
+        let cut = std::mem::take(&mut self.fresh);
+        let k = if cut { 1.0 } else { k };
+        self.zoom_to(cut);
         self.last = (self.pos, self.at);
+        if cut {
+            self.swing = 0;
+        } else if let Some(v) = self.between(pos, at) {
+            (self.pos, self.at) = v;
+            return;
+        }
         self.pos = self.pos.lerp(pos, k);
         self.at = self.at.lerp(at, (k * 1.3).min(1.0));
         if k == 1.0 && (self.pos - self.last.0).length() > 1.0 {
@@ -84,13 +107,53 @@ impl Eye {
         }
     }
 
+    /// Come over to the next view in one move.
+    pub fn swing(&mut self) {
+        self.swing = SWING;
+        self.from = (self.pos, self.at);
+    }
+
+    /// While it comes over: the place on the way to that view. It goes round what it looks at, as straight
+    /// across would lose the fighters on the way.
+    fn between(&mut self, pos: Vec3, at: Vec3) -> Option<(Vec3, Vec3)> {
+        self.swing = self.swing.checked_sub(1)?;
+        let k = smooth(1.0 - self.swing as f32 / SWING as f32);
+        let (a, b) = (self.from.0 - self.from.1, pos - at);
+        let (from, to) = (a.xz().normalize_or(b.xz()), b.xz().normalize_or(a.xz()));
+        let way = Vec2::from_angle(from.angle_to(to) * k).rotate(from);
+        let mix = |a: f32, b: f32| a + (b - a) * k;
+        let (out, up) = (mix(a.xz().length(), b.xz().length()), mix(a.y, b.y));
+        let at = self.from.1.lerp(at, k);
+        Some((at + Vec3::new(way.x * out, up, way.y * out), at))
+    }
+
+    fn zoom_to(&mut self, cut: bool) {
+        let to = self.wanted();
+        self.lens += (to - self.lens) * if cut || self.swing == 0 { 1.0 } else { 0.08 };
+    }
+
+    /// The world was moved under it.
+    pub fn shift(&mut self, by: Vec3) {
+        for p in [
+            &mut self.pos,
+            &mut self.at,
+            &mut self.last.0,
+            &mut self.last.1,
+            &mut self.from.0,
+            &mut self.from.1,
+        ] {
+            *p += by;
+        }
+    }
+
     /// Stop dead while paused.
     pub fn still(&mut self) {
+        self.walk = false;
         self.last = (self.pos, self.at);
     }
 
     /// The story and the walk use a wider view than the fight.
-    fn lens(&self) -> f32 {
+    fn wanted(&self) -> f32 {
         if self.wide {
             0.85
         } else {
@@ -100,7 +163,9 @@ impl Eye {
 
     pub fn look(&mut self, pos: Vec3, at: Vec3) {
         self.wide = true;
+        self.walk = false;
         (self.pos, self.at, self.last) = (pos, at, (pos, at));
+        self.zoom_to(true);
     }
 }
 
@@ -113,6 +178,10 @@ fn spawn(mut commands: Commands, target: Option<Res<Target>>) {
         Transform::default(),
         IsDefaultUiCamera,
     ));
+    if dreamland_engine::WEBGL {
+        // It has room for only so many lamps in so many parts of the picture, and ours are few.
+        e.insert(bevy::light::cluster::ClusterConfig::Single);
+    }
     if let Some(t) = target {
         e.insert(bevy::camera::RenderTarget::Image(t.0.clone().into()));
     }
@@ -120,16 +189,29 @@ fn spawn(mut commands: Commands, target: Option<Res<Target>>) {
 
 /// How the screen is filled: narrow, like a long lens, so depth does not distort the fighters.
 const LENS: f32 = 0.62;
+/// Ticks from one kind of view to the other.
+const SWING: u32 = 60;
+
+fn smooth(k: f32) -> f32 {
+    k * k * (3.0 - 2.0 * k)
+}
 const WIDE: f32 = 16.0 / 9.0;
 /// Share of the picture, from the bottom, that the fighters stay out of.
 const PANELS: f32 = 0.2;
 
-fn follow(m: Res<Match>, setup: Res<Setup>, places: Res<Places>, mut eye: ResMut<Eye>, mut happened: MessageReader<Happened>) {
+fn follow(
+    m: Res<Match>,
+    lesson: Option<Res<crate::training::Training>>,
+    setup: Res<Setup>,
+    places: Res<Places>,
+    mut eye: ResMut<Eye>,
+    mut happened: MessageReader<Happened>,
+) {
     if eye.hold {
         happened.clear();
         return;
     }
-    eye.wide = false;
+    (eye.wide, eye.walk) = (false, false);
     let f = &m.fight.fighters;
     let me = m.human().unwrap_or(0);
     let (a, c) = (&f[me], &f[1 - me]);
@@ -145,13 +227,13 @@ fn follow(m: Res<Match>, setup: Res<Setup>, places: Res<Places>, mut eye: ResMut
     };
     // Whoever is out for good is nowhere: stay with the other.
     let pa = if matches!(a.action, Action::Out) { soon(c) } else { soon(a) };
-    let behind = m.human().is_some() && setup.view == View::Behind;
+    let behind = m.human().is_some() && setup.view == View::Behind && lesson.is_none();
     let pc = if matches!(c.action, Action::Out) { pa } else { soon(c) };
     let to = Vec2::new(pc.x - pa.x, pc.z - pa.z);
     let (pos, at) = if behind {
         over_shoulder(&mut eye, pa, pc, to)
     } else {
-        across(&mut eye, &a.arena, [pa, pc], to)
+        across(&mut eye, &a.arena, [pa, pc], m.fight.line)
     };
     let mut pos = pos;
     let wanted = (pos - at).length();
@@ -181,7 +263,14 @@ fn follow(m: Res<Match>, setup: Res<Setup>, places: Res<Places>, mut eye: ResMut
     }
     eye.shake.0 *= 0.87;
     let (mut pos, mut at) = (pos, at);
-    let mut k = if std::mem::take(&mut eye.fresh) { 1.0 } else { 0.11 };
+    let cut = std::mem::take(&mut eye.fresh);
+    eye.zoom_to(cut);
+    let mut k = match cut {
+        true => 1.0,
+        // The view from the side is smooth by itself.
+        _ if !behind => 0.5,
+        _ => 0.11,
+    };
     if eye.punch.1 > 0.0 {
         eye.punch.1 -= 1.0;
         let (spot, _, power) = eye.punch;
@@ -194,26 +283,22 @@ fn follow(m: Res<Match>, setup: Res<Setup>, places: Res<Places>, mut eye: ResMut
     if k < 0.2 && near(pos, at) > near(eye.pos, eye.at) + 0.5 {
         k = 0.2;
     }
+    if cut {
+        eye.swing = 0;
+    } else if let Some(v) = eye.between(pos, at) {
+        eye.last = (eye.pos, eye.at);
+        (eye.pos, eye.at) = v;
+        return;
+    }
     eye.last = if k == 1.0 { (pos, at) } else { (eye.pos, eye.at) };
     eye.pos = eye.pos.lerp(pos, k);
     eye.at = eye.at.lerp(at, k);
 }
 
-/// From the side, wide enough for both.
-fn across(eye: &mut Eye, arena: &Arena, p: [Vec3; 2], to: Vec2) -> (Vec3, Vec3) {
-    let across = Vec2::new(-eye.forward.y, eye.forward.x);
-    if to.length() > 1.2 {
-        // Come round until they stand across the picture. Nothing happens while they nearly do, so
-        // left stays left, and passing someone never spins the view.
-        let line = to.normalize();
-        let line = if line.dot(across) < 0.0 { -line } else { line };
-        let off = across.angle_to(line);
-        let slack = 0.38;
-        if off.abs() > slack {
-            let turn = (off - slack * off.signum()) * 0.055 * (to.length() / 4.0).min(1.0);
-            eye.forward = Vec2::from_angle(turn.clamp(-0.035, 0.035)).rotate(eye.forward).normalize();
-        }
-    }
+/// From the side, wide enough for both, and always square to the line they fight on. So what goes along it
+/// goes straight across the picture, and one step round the other turns the view with it.
+fn across(eye: &mut Eye, arena: &Arena, p: [Vec3; 2], line: Vec2) -> (Vec3, Vec3) {
+    eye.forward = dreamland_fight::world::up(line);
     let fwd = Vec3::new(eye.forward.x, 0.0, eye.forward.y);
     let right = Vec3::new(-fwd.z, 0.0, fwd.x);
     let mid = (p[0] + p[1]) * 0.5 + Vec3::Y * 1.0;
@@ -229,6 +314,13 @@ fn across(eye: &mut Eye, arena: &Arena, p: [Vec3; 2], to: Vec2) -> (Vec3, Vec3) 
     // Drift with the action but keep some of the stage in view.
     let at = if !arena.walled { mid * Vec3::new(0.94, 1.0, 0.94) } else { mid };
     let at = at - Vec3::Y * (far * tan * PANELS * 0.75);
+    // Each eases by itself. Easing the camera's place instead would cut the corner whenever it comes round.
+    let v = &mut eye.view;
+    let k = if eye.fresh || eye.swing > 0 { 1.0 } else { 0.13 };
+    // Quick to back away, slow to close in, so nobody leaves the picture.
+    let back = if eye.fresh || eye.swing > 0 || far <= v.1 { k } else { 0.22 };
+    *v = (v.0.lerp(at, k), v.1 + (far - v.1) * back, v.2 + (tilt - v.2) * k);
+    let (at, far, tilt) = *v;
     (at - fwd * far * tilt.cos() + Vec3::Y * far * tilt.sin(), at)
 }
 
@@ -258,7 +350,8 @@ fn idle(time: Res<Time>, mut eye: ResMut<Eye>) {
     eye.forward = Vec2::NEG_Y;
     eye.fresh = true;
     eye.hold = false;
-    eye.wide = true;
+    (eye.wide, eye.walk, eye.swing) = (true, false, 0);
+    eye.zoom_to(true);
 }
 
 fn place(eye: Res<Eye>, fixed: Res<Time<Fixed>>, time: Res<Time>, mut cam: Single<(&mut Transform, &mut Projection), With<Camera3d>>) {
@@ -270,13 +363,13 @@ fn place(eye: Res<Eye>, fixed: Res<Time<Fixed>>, time: Res<Time>, mut cam: Singl
     let jolt = (along * (t * 1.9).sin() + Vec3::new((t * 1.7).sin(), (t * 2.3).cos(), (t * 1.1).sin()) * 0.35) * size;
     *cam.0 = Transform::from_translation(pos + jolt).looking_at(at + jolt * 0.8, Vec3::Y);
     if let Projection::Perspective(p) = &mut *cam.1
-        && p.fov != eye.lens()
+        && p.fov != eye.lens
     {
-        p.fov = eye.lens();
+        p.fov = eye.lens;
     }
 }
 
-/// On foot: behind you, turned by the right stick, and never inside a wall.
+/// On foot: behind you, turned by the right stick or the mouse, and never inside a wall.
 #[derive(Default)]
 pub struct Orbit {
     pub yaw: f32,
@@ -285,9 +378,16 @@ pub struct Orbit {
     pub show: (f32, u32),
     /// Which way it is coming round a corner.
     pub round: f32,
+    /// Ticks left in which it stays the way the player turned it.
+    pub kept: u32,
 }
 
 impl Orbit {
+    /// The way the camera looks already.
+    pub fn from(eye: &Eye) -> Self {
+        Self::behind(eye.forward)
+    }
+
     pub fn behind(facing: Vec2) -> Self {
         Self {
             yaw: heading(facing),
@@ -301,13 +401,18 @@ impl Orbit {
         self.show = (heading(way), 80);
     }
 
-    pub fn follow(&mut self, eye: &mut Eye, w: &Walker, level: &Level, input: Input) {
+    pub fn follow(&mut self, eye: &mut Eye, w: &Walker, level: &Level, input: Input, look: Vec2) {
         let c = input.cstick();
-        self.yaw += c.x * 0.045;
-        self.pitch = (self.pitch - c.y * 0.03).clamp(-0.35, 1.0);
+        self.yaw += c.x * 0.045 + look.x;
+        self.pitch = (self.pitch - c.y * 0.03 + look.y).clamp(-0.35, 1.0);
+        self.kept = if c != Vec2::ZERO || look != Vec2::ZERO {
+            45
+        } else {
+            self.kept.saturating_sub(1)
+        };
         let v = w.vel.xz();
         let ahead = Vec2::new(self.yaw.sin(), -self.yaw.cos());
-        if c != Vec2::ZERO {
+        if self.kept > 0 {
             self.show.1 = 0;
         } else if self.show.1 > 0 {
             self.show.1 -= 1;
@@ -344,7 +449,7 @@ impl Orbit {
         let room = back(self.yaw, self.pitch + 0.2).0;
         // While he faces the other way, what is in front of him matters more.
         let toward = w.facing.dot(ahead) < 0.3;
-        if room < ROOM && toward && c == Vec2::ZERO {
+        if room < ROOM && toward && self.kept == 0 {
             // Come round to where there is more, the same way as before if that will do.
             let worth = |off: f32| {
                 let same = if off * self.round > 0.0 { 0.2 } else { 0.0 };
@@ -369,9 +474,35 @@ impl Orbit {
             head + Vec3::new(ahead.x, 0.0, ahead.y) * 0.8 * k,
             0.22,
         );
+        eye.walk = true;
     }
 }
 
 fn heading(way: Vec2) -> f32 {
     way.x.atan2(-way.y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// From behind him to the side of the fight: both of them are in the picture all the way.
+    #[test]
+    fn the_swing_into_a_fight_keeps_them_in_the_picture() {
+        let (you, foe) = (Vec3::new(0.0, 1.0, 4.0), Vec3::new(0.0, 1.0, -4.0));
+        let mut eye = Eye::default();
+        eye.aim(you + Vec3::new(0.0, 0.9, 4.2), you - Vec3::Z * 0.8, 1.0);
+        eye.swing();
+        for side in 0..SWING {
+            let (pos, at) = eye.between(Vec3::new(-14.0, 2.6, 0.0), Vec3::new(0.0, 0.4, 0.0)).unwrap();
+            let look = Transform::from_translation(pos).looking_at(at, Vec3::Y).to_matrix().inverse();
+            let shown = |p: Vec3| {
+                let p = look.transform_point3(p);
+                p.z < -1.0 && (p.x / p.z).abs() < (LENS * 0.5).tan() * WIDE
+            };
+            assert!(shown(you), "{side}");
+            assert!(shown(foe), "{side}");
+        }
+        assert_eq!(eye.between(Vec3::ONE, Vec3::ZERO), None);
+    }
 }

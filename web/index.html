@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dreamland</title>
-<meta name="description" content="A 3D fighter, one on one, in the browser.">
+<meta name="description" content="A 3D fighter with a story, in the browser.">
 <style>
   @font-face { font-family: Heavy; src: url(assets/fonts/SourceSans3-BlackIt.ttf); }
   html, body { margin: 0; height: 100%; background: #04060d; color: #dfe9fa; overflow: hidden; font: 17px/1.5 system-ui, sans-serif; }
@@ -104,7 +104,7 @@
 
   load().then((start) => {
     front.classList.add("done");
-    say.textContent = "One on one";
+    say.textContent = "Story, training and one on one";
     play.disabled = false;
     play.focus();
     play.onclick = () => {
