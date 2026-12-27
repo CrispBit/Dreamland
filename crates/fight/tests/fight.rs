@@ -2001,3 +2001,59 @@ fn feet_stay_where_they_are_put() {
         assert!(slid < 0.12 || m == DownSmash, "{m:?} slides {slid}");
     }
 }
+
+/// Hands stay where somebody could hold them: in front of the chest or beside it, never flung out behind his
+/// back, and they do not flap to and fro. Discharge throws both arms open, so it may go a little further.
+#[test]
+fn arms_are_not_flung_behind() {
+    use Move::*;
+    use dreamland_fight::data::Spot;
+    use dreamland_fight::skeleton::Bone;
+    let ground = [
+        Jab1,
+        Jab2,
+        Jab3,
+        ForwardTilt,
+        UpTilt,
+        DownTilt,
+        ForwardSmash,
+        UpSmash,
+        DownSmash,
+        DashAttack,
+        Bolt,
+        Discharge,
+    ];
+    let air = [Nair, Fair, Bair, Uair, Dair];
+    for (m, high) in ground.map(|m| (m, false)).into_iter().chain(air.map(|m| (m, true))) {
+        let mut w = open([Kind::Third; 2]);
+        w.fighters[1].pos = Vec3::new(0.0, 0.0, 900.0);
+        let f = &mut w.fighters[0];
+        if high {
+            (f.pos.y, f.grounded, f.action) = (20.0, false, Action::Air);
+        }
+        for _ in 0..30 {
+            w.step([NONE; 2]);
+        }
+        let f = &mut w.fighters[0];
+        (f.action, f.frame, f.hit_groups) = (Action::Attack { m, air: high }, 0, 0);
+        let (mut last, mut speed, mut turns) = ([Vec3::ZERO; 2], [Vec3::ZERO; 2], [0; 2]);
+        for i in 0..50 {
+            w.step([NONE; 2]);
+            let f = &w.fighters[0];
+            let at = |s| f.body.spot(s, f.pos, false).0;
+            let chest = at(Spot::On(Bone::Spine3));
+            let [right, up, ahead] = [Vec3::X, Vec3::Y, Vec3::Z].map(|a| (at(Spot::Near(Bone::Spine3, a)) - chest).normalize());
+            for (s, bone) in [Bone::HandL, Bone::HandR].into_iter().enumerate() {
+                let d = at(Spot::On(bone)) - chest;
+                let hand = Vec3::new(d.dot(right), d.dot(up), d.dot(ahead));
+                assert!(hand.z > if m == Discharge { -0.2 } else { -0.12 }, "{m:?} {} {hand}", f.frame);
+                let v = hand - last[s];
+                if i > 1 && v.length() > 0.02 && speed[s].length() > 0.02 && v.dot(speed[s]) < 0.0 {
+                    turns[s] += 1;
+                }
+                (last[s], speed[s]) = (hand, v);
+            }
+        }
+        assert!(turns.iter().all(|t| *t <= 3), "{m:?} {turns:?}");
+    }
+}

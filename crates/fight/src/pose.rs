@@ -12,6 +12,7 @@ use crate::fighter::flat;
 use crate::num::Trig;
 use crate::skeleton::{BONES, Extra, Posed, model, solve, tilt};
 use crate::{Action, Fighter, Kind, Move, Vec3};
+use glam::Quat;
 use serde::Serialize;
 use std::f32::consts::{PI, TAU};
 
@@ -97,9 +98,9 @@ const N: usize = 39;
 /// carry on longest: a body is moved from its middle, and nothing about it starts or stops all at once.
 const HIPS: (f32, f32) = (1.30, 0.95);
 const TRUNK: (f32, f32) = (1.15, 0.90);
-const CHEST: (f32, f32) = (1.0, 0.78);
-const HEAD: (f32, f32) = (0.80, 0.80);
-const HAND: (f32, f32) = (0.85, 0.68);
+const CHEST: (f32, f32) = (1.0, 0.85);
+const HEAD: (f32, f32) = (0.85, 0.88);
+const HAND: (f32, f32) = (0.95, 0.94);
 const FOOT: (f32, f32) = (1.10, 1.0);
 const REST: (f32, f32) = (1.0, 1.0);
 
@@ -173,7 +174,7 @@ impl Pose {
 
     /// One tick toward `goal`, each part with a weight and a speed of its own, which `speed` keeps.
     pub fn follow(&mut self, speed: &mut Pose, goal: &Pose, rate: f32) {
-        let (mut x, mut v, to) = (self.numbers(), speed.numbers(), goal.numbers());
+        let (mut x, mut v, to) = (self.held().numbers(), speed.numbers(), goal.held().numbers());
         // As long on the way as going `rate` of what is left each tick, but with a start and an end.
         let rate = rate.min(0.75);
         let pull = 2.0 * rate / (1.0 - rate);
@@ -183,15 +184,45 @@ impl Pose {
             v[i] = (v[i] + w * w * (to[i] - x[i])) / (1.0 + 2.0 * damp * w + w * w);
             x[i] += v[i];
         }
-        (*self, *speed) = (Self::of(x), Self::of(v));
+        (*self, *speed) = (Self::of(x).let_go(), Self::of(v));
     }
 
     /// Straight toward `goal`, for what has to be somewhere on time. It is left with the speed of that.
     pub fn snap(&mut self, speed: &mut Pose, goal: &Pose, rate: f32) {
-        let was = self.numbers();
-        *self = self.lerp(goal, rate);
-        let now = self.numbers();
-        *speed = Self::of(std::array::from_fn(|i| now[i] - was[i]));
+        let was = self.held();
+        let now = was.lerp(&goal.held(), rate);
+        let (a, b) = (was.numbers(), now.numbers());
+        *speed = Self::of(std::array::from_fn(|i| b[i] - a[i]));
+        *self = now.let_go();
+    }
+
+    /// Where the chest is and how it is turned, the way `skeleton::solve` does it, before the lean.
+    fn torso(&self) -> (Vec3, Quat) {
+        let hips = if self.lean.x.abs() > 1.0 {
+            Vec3::ZERO
+        } else {
+            tilt(self.lean).inverse() * model(self.hips)
+        };
+        let turn = tilt(self.pelvis + v(0.0, self.chest.y * 0.35, 0.0)) * tilt(self.chest * v(1.0, 0.65, 1.0));
+        (hips + v(0.0, HIP, 0.0), turn)
+    }
+
+    /// The same with the hands as the chest sees them. Between two poses they go with the chest: arms that
+    /// went by themselves would be dragged along behind a body that turns, like a doll's.
+    fn held(&self) -> Self {
+        let (at, turn) = self.torso();
+        Self {
+            hands: self.hands.map(|h| turn.inverse() * (model(h) - at)),
+            ..*self
+        }
+    }
+
+    fn let_go(&self) -> Self {
+        let (at, turn) = self.torso();
+        Self {
+            hands: self.hands.map(|h| model(at + turn * h)),
+            ..*self
+        }
     }
 }
 
@@ -322,8 +353,8 @@ fn airborne(kind: Kind, vy: f32) -> Pose {
     p.chest = mix(v(0.16, 0.05, 0.0), v(0.04, -0.28, 0.0));
     p.head = mix(v(0.12, 0.0, 0.0), v(-0.16, 0.15, 0.0));
     p.hands = [
-        mix(v(-0.56, 1.42, 0.06), v(-0.36, 1.62, 0.34)),
-        mix(v(0.56, 1.36, -0.04), v(0.42, 1.02, -0.24)),
+        mix(v(-0.44, 1.28, 0.22), v(-0.32, 1.58, 0.36)),
+        mix(v(0.44, 1.22, 0.18), v(0.38, 1.02, 0.0)),
     ];
     p.feet = [
         mix(v(-0.15, 0.30, 0.22), v(-0.12, 0.10, -0.26)),
@@ -333,7 +364,7 @@ fn airborne(kind: Kind, vy: f32) -> Pose {
         mix(v(0.25, 0.0, 0.0), v(1.0, 0.0, 0.0)).x,
         mix(v(0.6, 0.0, 0.0), v(0.45, 0.0, 0.0)).x,
     ];
-    p.fist = 0.3;
+    p.fist = 0.6;
     p
 }
 
@@ -379,7 +410,7 @@ const JUMP_AHEAD: [Moment; 3] = [
         lean: 0.26,
         chest: v(0.06, -0.34, 0.0),
         head: -0.26,
-        hands: [v(-0.30, 1.60, 0.46), v(0.44, 1.02, -0.34)],
+        hands: [v(-0.28, 1.54, 0.46), v(0.38, 1.00, -0.10)],
         feet: [v(-0.12, 0.12, -0.46), v(0.13, 0.62, 0.36)],
         toes: [1.1, 0.35],
     },
@@ -387,7 +418,7 @@ const JUMP_AHEAD: [Moment; 3] = [
         lean: 0.20,
         chest: v(0.26, 0.0, 0.0),
         head: -0.14,
-        hands: [v(-0.50, 1.34, 0.20), v(0.52, 1.30, 0.08)],
+        hands: [v(-0.42, 1.28, 0.28), v(0.42, 1.20, 0.18)],
         feet: [v(-0.13, 0.50, -0.16), v(0.14, 0.56, 0.18)],
         toes: [0.9, 0.5],
     },
@@ -395,7 +426,7 @@ const JUMP_AHEAD: [Moment; 3] = [
         lean: 0.06,
         chest: v(0.20, 0.18, 0.0),
         head: 0.10,
-        hands: [v(-0.56, 1.46, 0.02), v(0.54, 1.40, 0.10)],
+        hands: [v(-0.46, 1.32, 0.20), v(0.46, 1.26, 0.22)],
         feet: [v(-0.14, 0.16, 0.30), v(0.16, 0.34, -0.22)],
         toes: [0.1, 0.7],
     },
@@ -424,7 +455,7 @@ const JUMP_BACK: [Moment; 3] = [
         lean: -0.02,
         chest: v(0.30, 0.10, 0.0),
         head: 0.02,
-        hands: [v(-0.54, 1.44, 0.24), v(0.56, 1.38, 0.18)],
+        hands: [v(-0.44, 1.32, 0.30), v(0.46, 1.26, 0.24)],
         feet: [v(-0.15, 0.26, 0.20), v(0.17, 0.16, -0.18)],
         toes: [0.2, 0.6],
     },
@@ -683,7 +714,7 @@ fn rolling(rest: &Pose, frame: f32, start: f32, way: Vec3) -> (Pose, Vec3) {
         p.head = rest.head * up + v(-0.60, 0.25, 0.0) * low;
         // The front knee over its foot, and the other leg long behind.
         let feet = [v(-0.17, 0.09, 0.36), v(0.20, 0.12, -0.62)];
-        let hands = [v(-0.30, 0.10, 0.62), v(0.62, 0.95, -0.42)];
+        let hands = [v(-0.30, 0.10, 0.62), v(0.40, 0.92, 0.10)];
         for i in 0..2 {
             p.feet[i] = feet[i].lerp(rest.feet[i], up);
             p.hands[i] = hands[i].lerp(rest.hands[i], up);
@@ -782,11 +813,11 @@ fn travel(speed: f32, phase: f32, burst: f32) -> Pose {
         }
         // From the shoulder, opposite the leg. The elbow closes in front and opens behind.
         let swing = -wave(u + lead);
-        // Setting off, both trail behind.
-        let arm = g.arms * (swing * 0.78 - 0.16 * g.drive) * (1.0 - 0.45 * burst) - burst * 0.42;
+        // Setting off they pump, the elbows bent all the way: a straight arm behind him would only flap.
+        let arm = g.arms * (swing * 0.78 - 0.16 * g.drive) * (1.0 - 0.15 * burst) - burst * 0.06;
         // Walking, the arm all but straightens on its way back.
-        let bend = g.elbow * (1.0 - 0.65 * burst) * (1.0 + (0.55 * swing - 0.25) * (1.0 - g.drive));
-        let elbow = arm + bend + 0.32 * swing * g.drive;
+        let bend = g.elbow * (1.0 - 0.10 * burst) * (1.0 + (0.55 * swing - 0.25) * (1.0 - g.drive));
+        let elbow = (arm + bend + 0.32 * swing * g.drive).min(2.5 - 0.5 * burst);
         p.hands[i] = v(
             side * (0.27 - 0.10 * g.drive * swing.max(0.0)),
             1.5 - 0.279 * arm.cosine() - 0.288 * elbow.cosine(),
@@ -794,7 +825,7 @@ fn travel(speed: f32, phase: f32, burst: f32) -> Pose {
         );
     }
     p.elbows = 1.0;
-    p.fist = 0.35 + 0.4 * g.drive;
+    p.fist = 0.35 + 0.5 * g.drive;
     keep_feet(&mut p, HIP);
     p
 }
@@ -879,14 +910,14 @@ fn dash_attack(f: &Fighter, d: &MoveData, t: f32) -> Goal {
         coil.lean.x = 0.34;
         coil.chest = v(0.30, 0.95, 0.0);
         coil.head = v(-0.35, -0.55, 0.0);
-        coil.hands = [v(-0.12, 1.20, 0.46), v(0.40, 0.92, -0.30)];
+        coil.hands = [v(-0.12, 1.22, 0.44), v(0.34, 1.00, -0.12)];
         coil.feet = [v(-0.12, 0.30, 0.30), v(0.15, 0.14, -0.50)];
         coil.toes = [-0.2, 0.9];
         hit.hips = v(0.0, -0.30, 0.16);
         hit.lean.x = 0.30;
         hit.chest = v(0.28, -0.85, 0.10);
         hit.head = v(-0.35, 0.45, 0.0);
-        hit.hands = [v(-0.42, 1.05, -0.22), v(0.02, 1.26, 0.86)];
+        hit.hands = [v(-0.26, 1.16, 0.00), v(0.02, 1.26, 0.86)];
         hit.feet = [v(-0.12, 0.08, 0.18 + ahead), v(0.17, 0.10, -0.52)];
         hit.toes = [0.0, 1.0];
         hit.fists = [1.0, 1.25];
@@ -894,7 +925,7 @@ fn dash_attack(f: &Fighter, d: &MoveData, t: f32) -> Goal {
         past.hips = v(0.0, -0.20, 0.16);
         past.lean.x = 0.16;
         past.chest = v(0.12, -1.10, 0.05);
-        past.hands = [v(-0.46, 1.00, -0.16), v(-0.16, 1.62, 0.62)];
+        past.hands = [v(-0.26, 1.14, 0.02), v(-0.16, 1.62, 0.62)];
         past.feet[1] = v(0.17, 0.10, -0.46);
         past.fists = [1.0; 2];
         up.hips = v(0.0, -0.15, 0.04);
@@ -1022,7 +1053,7 @@ fn settling(base: &Pose, hit: &Pose, grounded: bool) -> Pose {
     p.chest.y = base.chest.y + (hit.chest.y - base.chest.y) * 0.22;
     for i in 0..2 {
         let far = (hit.hands[i] - base.hands[i]).length().min(1.0);
-        p.hands[i] = base.hands[i].lerp(hit.hands[i], 0.22) - v(0.0, 0.20 * far, 0.02);
+        p.hands[i] = base.hands[i].lerp(hit.hands[i], 0.22) - v(0.0, 0.08 * far, 0.0);
         if (hit.feet[i] - base.feet[i]).length() > 0.3 && hit.feet[i].y > 0.15 {
             p.feet[i] = base.feet[i].lerp(hit.feet[i], 0.35);
             p.feet[i].y = p.feet[i].y.max(0.30);
@@ -1070,7 +1101,7 @@ fn spent(kind: Kind, m: Move, hit: &Pose) -> Option<Pose> {
         }
         Jab3 | Fair => {
             // The arms are flung apart by it.
-            p.hands = [v(-0.40, 1.02, 0.70), v(0.40, 0.98, 0.70)];
+            p.hands = [v(-0.30, 1.10, 0.72), v(0.30, 1.06, 0.72)];
             p.chest.x = 0.48;
             p.head.x = -0.22;
             if m == Fair {
@@ -1085,14 +1116,14 @@ fn spent(kind: Kind, m: Move, hit: &Pose) -> Option<Pose> {
             p.toes[1] = 0.75;
             p.lean = v(-0.12, 0.0, -0.08);
             p.chest = v(0.24, 0.05, 0.0);
-            p.hands = [v(-0.24, 1.22, 0.38), v(0.50, 1.18, -0.14)];
+            p.hands = [v(-0.18, 1.32, 0.40), v(0.34, 1.18, 0.14)];
         }
         UpTilt => {
             p.feet[1] = v(0.09, 1.16, 0.78);
             p.lean = v(-0.36, 0.0, -0.06);
             p.hips.y = -0.08;
             p.chest = v(0.30, 0.10, 0.0);
-            p.hands = [v(-0.50, 1.30, 0.16), v(0.48, 1.16, -0.10)];
+            p.hands = [v(-0.24, 1.34, 0.34), v(0.34, 1.20, 0.16)];
             p.toes[1] = 0.9;
         }
         DownTilt => {
@@ -1100,17 +1131,17 @@ fn spent(kind: Kind, m: Move, hit: &Pose) -> Option<Pose> {
             p.feet[1] = v(-0.20, 0.14, 0.76);
             p.chest = v(0.42, -0.06, 0.0);
             p.hips.y = -0.44;
-            p.hands = [v(-0.46, 0.86, -0.06), v(0.38, 0.90, 0.30)];
+            p.hands = [v(-0.28, 0.98, 0.28), v(0.32, 0.92, 0.30)];
         }
         DownSmash => {
             p.feet[1] = v(0.14, 0.13, 0.64);
             p.hips.y = -0.44;
             p.chest = v(0.34, -0.30, 0.0);
-            p.hands = [v(-0.56, 0.84, 0.06), v(0.52, 0.96, -0.16)];
+            p.hands = [v(-0.34, 0.96, 0.24), v(0.36, 0.94, 0.14)];
         }
         ForwardSmash => {
             // All the way round behind the fist, which ends low across him, the back heel up.
-            p.hands = [v(-0.48, 1.10, -0.36), v(-0.24, 1.02, 0.96)];
+            p.hands = [v(-0.18, 1.10, 0.36), v(-0.18, 1.04, 0.94)];
             p.chest = v(0.46, -1.38, 0.06);
             p.head = v(-0.36, 1.00, 0.0);
             p.hips = v(0.0, -0.36, 0.40);
@@ -1119,7 +1150,7 @@ fn spent(kind: Kind, m: Move, hit: &Pose) -> Option<Pose> {
             p.fists[1] = 1.0;
         }
         UpSmash => {
-            p.hands = [v(-0.46, 1.10, 0.06), v(0.02, 1.86, -0.38)];
+            p.hands = [v(-0.20, 1.16, 0.26), v(-0.04, 1.72, 0.46)];
             p.chest = v(-0.30, -0.78, 0.0);
             p.hips = v(0.0, 0.0, 0.12);
             p.feet = [v(-0.13, 0.08, 0.16), v(0.17, 0.09, -0.26)];
@@ -1128,7 +1159,7 @@ fn spent(kind: Kind, m: Move, hit: &Pose) -> Option<Pose> {
         Nair => {
             p.feet = [v(-0.08, 0.50, 0.62), v(0.15, 0.38, -0.16)];
             p.lean.x = -0.10;
-            p.hands = [v(-0.52, 1.46, 0.08), v(0.52, 1.42, 0.04)];
+            p.hands = [v(-0.34, 1.34, 0.30), v(0.36, 1.22, 0.20)];
         }
         Bair => {
             p.feet = [v(-0.10, 0.24, -0.52), v(0.13, 0.50, 0.06)];
@@ -1139,11 +1170,11 @@ fn spent(kind: Kind, m: Move, hit: &Pose) -> Option<Pose> {
         Uair => {
             p.feet = [v(-0.11, 0.36, 0.26), v(0.13, 0.46, 0.22)];
             p.chest.x = 0.35;
-            p.hands = [v(-0.46, 1.10, 0.18), v(0.46, 1.10, 0.18)];
+            p.hands = [v(-0.36, 1.16, 0.28), v(0.36, 1.14, 0.26)];
         }
         Dair => {
             p.feet = [v(-0.09, 0.26, 0.16), v(0.11, 0.34, 0.04)];
-            p.hands = [v(-0.60, 1.50, -0.02), v(0.60, 1.50, -0.02)];
+            p.hands = [v(-0.48, 1.42, 0.16), v(0.48, 1.42, 0.16)];
             p.chest.x = 0.26;
         }
         Bolt => {
@@ -1258,14 +1289,14 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, t: f32) -> Goal {
                 hit.chest = v(0.14, 0.62, 0.0);
             }
             Jab2 => {
-                wind.hands[1] = v(0.24, 1.32, 0.05);
+                wind.hands[1] = v(0.24, 1.32, 0.10);
                 hit.hands[1] = v(0.04, 1.45, 0.92);
                 hit.chest = v(0.2, -0.55, 0.0);
                 hit.hips.z = 0.06;
             }
             Jab3 | Fair => {
                 // Both palms, driven by electricity.
-                wind.hands = [v(-0.2, 1.1, 0.0), v(0.2, 1.1, 0.0)];
+                wind.hands = [v(-0.2, 1.12, 0.10), v(0.2, 1.12, 0.10)];
                 wind.chest = v(-0.1, 0.0, 0.0);
                 let up = if m == Fair { 1.05 } else { 1.2 };
                 hit.hands = [v(-0.09, up + 0.12, 0.98), v(0.09, up + 0.08, 0.98)];
@@ -1282,7 +1313,7 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, t: f32) -> Goal {
                 hit.feet[1] = v(0.0, 1.1, 1.0);
                 hit.lean = v(-0.3, 0.0, -0.18);
                 hit.chest = v(0.2, -0.3, 0.0);
-                hit.hands = [v(-0.35, 1.3, 0.28), v(0.45, 1.05, -0.1)];
+                hit.hands = [v(-0.18, 1.36, 0.38), v(0.36, 1.08, 0.10)];
                 hit.toes = [0.0, 0.3];
             }
             UpTilt => {
@@ -1293,7 +1324,7 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, t: f32) -> Goal {
                 hit.hips = v(0.0, -0.02, -0.08);
                 hit.feet[1] = v(0.06, 1.72, 0.66);
                 hit.chest = v(0.25, 0.3, 0.0);
-                hit.hands = [v(-0.45, 1.15, 0.1), v(0.42, 1.0, -0.2)];
+                hit.hands = [v(-0.26, 1.32, 0.30), v(0.36, 1.10, 0.10)];
                 hit.toes = [0.0, 0.7];
             }
             UpSmash => {
@@ -1302,7 +1333,7 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, t: f32) -> Goal {
                 wind.chest = v(0.35, 0.5, 0.0);
                 let over = ((frame - first) / (last - first)).clamp(0.0, 1.0);
                 hit.hands[1] = v(0.08, 2.15, 0.45 - over * 0.55);
-                hit.hands[0] = v(-0.36, 0.95, -0.1);
+                hit.hands[0] = v(-0.22, 1.16, 0.22);
                 hit.chest = v(-0.38, -0.5, 0.0);
                 hit.head = v(-0.5, 0.0, 0.0);
                 hit.hips = v(0.0, 0.05, 0.06);
@@ -1314,13 +1345,13 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, t: f32) -> Goal {
                 hit.hips = v(0.0, -0.48, -0.05);
                 hit.chest = v(0.35, 0.3, 0.0);
                 hit.feet[1] = v(0.05, 0.2, 0.95);
-                hit.hands = [v(-0.35, 0.75, -0.1), v(0.3, 0.95, 0.2)];
+                hit.hands = [v(-0.24, 1.00, 0.30), v(0.32, 0.92, 0.24)];
             }
             DownSmash => {
                 wind.hips.y = -0.4;
                 hit.hips.y = -0.5;
                 hit.feet[1] = v(0.05, 0.16, 0.88);
-                hit.hands = [v(-0.42, 0.6, -0.2), v(0.4, 0.85, 0.1)];
+                hit.hands = [v(-0.32, 0.92, 0.22), v(0.36, 0.88, 0.16)];
                 // Round on the ball of the other foot, right under him.
                 hit.feet[0] = v(0.0, 0.12, -0.12);
                 hit.toes[0] = 0.3;
@@ -1333,13 +1364,13 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, t: f32) -> Goal {
                 wind.lean.x = -0.14;
                 wind.chest = v(0.05, 1.3, 0.0);
                 wind.head = v(0.0, -1.0, 0.0);
-                wind.hands = [v(-0.12, 1.4, 0.55), v(0.5, 1.12, -0.5)];
+                wind.hands = [v(-0.06, 1.36, 0.52), v(0.42, 1.24, -0.24)];
                 wind.feet = [v(-0.16, 0.14, 0.34), v(0.22, 0.08, -0.42)];
                 hit.hips = v(0.0, -0.3, 0.34);
                 hit.lean.x = 0.2;
                 hit.chest = v(0.3, -1.1, 0.0);
                 hit.head = v(-0.3, 0.75, 0.0);
-                hit.hands = [v(-0.42, 1.0, -0.3), v(0.0, 1.3, 1.3)];
+                hit.hands = [v(-0.18, 1.14, 0.32), v(0.0, 1.3, 1.3)];
                 hit.fists[1] = 1.4;
                 hit.feet = [v(-0.16, 0.08, 0.72), v(0.2, 0.09, -0.50)];
                 hit.toes[1] = 0.7;
@@ -1352,12 +1383,15 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, t: f32) -> Goal {
                 hit.toes = [0.2, 0.9];
                 hit.chest = v(0.22, 0.20, 0.0);
                 hit.lean.x = -0.25;
-                hit.hands = [v(-0.4, 1.35, 0.15), v(0.4, 1.3, 0.0)];
+                hit.hands = [v(-0.26, 1.38, 0.34), v(0.38, 1.14, 0.12)];
+                hit.fist = 0.9;
             }
             Bair => {
                 wind.feet = [v(-0.12, 0.6, 0.3), v(0.12, 0.6, 0.3)];
                 hit.feet = [v(-0.09, 0.95, -0.85), v(0.12, 0.6, 0.0)];
                 hit.lean.x = 0.75;
+                hit.hands = [v(-0.30, 1.26, 0.30), v(0.34, 1.18, 0.26)];
+                hit.fist = 0.9;
                 hit.chest = v(0.1, 0.5, 0.0);
                 hit.head = v(-0.2, 0.8, 0.0);
                 // The target is given before the lean, so straighten it out again.
@@ -1368,17 +1402,19 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, t: f32) -> Goal {
                 spin.x = -turn(0.0, 15.0);
                 wind.feet = [v(-0.12, 0.55, 0.3), v(0.12, 0.55, 0.3)];
                 hit.feet = [v(-0.08, 0.0, 0.12), v(0.1, 0.25, 0.2)];
-                hit.hands = [v(-0.5, 1.2, 0.0), v(0.5, 1.2, 0.0)];
+                hit.hands = [v(-0.36, 1.16, 0.22), v(0.36, 1.16, 0.22)];
+                hit.fist = 0.9;
             }
             Dair => {
                 wind.feet = [v(-0.1, 0.62, 0.25), v(0.1, 0.62, 0.25)];
-                wind.hands = [v(-0.45, 1.7, 0.0), v(0.45, 1.7, 0.0)];
+                wind.hands = [v(-0.40, 1.56, 0.18), v(0.40, 1.56, 0.18)];
                 hit.feet = [v(-0.05, 0.02, 0.1), v(0.07, 0.05, 0.05)];
-                hit.hands = [v(-0.4, 1.75, -0.1), v(0.4, 1.75, -0.1)];
+                hit.hands = [v(-0.44, 1.52, 0.14), v(0.44, 1.52, 0.14)];
+                hit.fist = 0.9;
                 hit.toes = [0.9, 0.9];
             }
             Bolt => {
-                wind.hands[1] = v(0.35, 1.15, -0.15);
+                wind.hands[1] = v(0.32, 1.18, 0.04);
                 wind.chest.y = 0.8;
                 hit.hands[1] = v(0.05, 1.42, 0.9);
                 hit.chest = v(0.08, -0.45, 0.0);
@@ -1587,7 +1623,7 @@ fn figure(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
                 p.head = v(0.0, -0.5, 0.0);
                 p.feet = [v(-0.15, 0.09, 0.02), v(0.13, 0.10, 0.54)];
                 p.toes = [0.05, -0.2];
-                p.hands = [v(-0.42, 1.0, -0.2), v(0.44, 1.15, 0.34)];
+                p.hands = [v(-0.36, 1.02, 0.04), v(0.38, 1.16, 0.34)];
                 keep_feet(&mut p, HIP);
             }
             (p, 0.45)
@@ -1615,7 +1651,7 @@ fn figure(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
             p.head = v(0.0, 0.1, 0.0);
             p.feet = [v(-0.12, 0.10, 0.52), v(0.15, 0.09, 0.06)];
             p.toes = [-0.22, 0.08];
-            p.hands = [v(-0.46, 1.12, 0.26), v(0.48, 1.2, -0.12)];
+            p.hands = [v(-0.40, 1.14, 0.30), v(0.42, 1.12, 0.14)];
             p.fist = 0.4;
             keep_feet(&mut p, HIP);
             (p, 0.4)
@@ -1636,7 +1672,7 @@ fn figure(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
             p.chest = v(0.52 - 0.48 * up, 0.12, 0.0);
             p.head = v(-0.38 + 0.16 * up, -0.08, 0.0);
             let (back, front) = (
-                [v(-0.36, 0.98, -0.40), v(0.38, 0.95, -0.42)],
+                [v(-0.36, 0.98, -0.12), v(0.38, 0.95, -0.14)],
                 [v(-0.30, 1.28, 0.42), v(0.32, 1.24, 0.38)],
             );
             p.hands = [back[0].lerp(front[0], up), back[1].lerp(front[1], up)];
@@ -1652,7 +1688,7 @@ fn figure(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
             p.chest.x += 0.3;
             if !robot {
                 // Arms still coming down after the body.
-                p.hands = [v(-0.50, 1.12, 0.14), v(0.50, 1.08, 0.04)];
+                p.hands = [v(-0.38, 1.10, 0.28), v(0.40, 1.02, 0.22)];
             }
             (p, 0.55)
         }
@@ -1708,7 +1744,7 @@ fn figure(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
             p.head.x -= 0.55 * low;
             if !robot {
                 p.feet = [v(-0.2, 0.09, 0.12), v(0.24, 0.10, -0.38 * low)];
-                p.hands = [p.hands[0].lerp(v(-0.26, 0.12, 0.5), low), p.hands[1].lerp(v(0.5, 1.0, -0.35), low)];
+                p.hands = [p.hands[0].lerp(v(-0.26, 0.12, 0.5), low), p.hands[1].lerp(v(0.38, 0.95, 0.10), low)];
                 keep_feet(&mut p, HIP);
             }
             (p, 0.5)
@@ -1762,7 +1798,7 @@ fn figure(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
             let mut p = rest;
             p.hips = v(0.0, -0.16, 0.1);
             p.chest = v(0.12, 0.65, 0.0);
-            p.hands = [v(-0.12, 1.5, if robot { 0.8 } else { 0.72 }), v(0.4, 1.0, -0.25)];
+            p.hands = [v(-0.12, 1.5, if robot { 0.8 } else { 0.72 }), v(0.34, 1.12, 0.10)];
             p.feet = [v(-0.16, 0.08, 0.34), v(0.18, 0.08, -0.3)];
             p.head = v(-0.05, -0.4, 0.0);
             p.fist = 0.15;
@@ -1831,12 +1867,15 @@ fn figure(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
             p.head = v(if from_behind { -0.55 } else { 0.35 }, -0.2, 0.15);
             p.hands = if robot {
                 [v(-0.8, 1.35, 0.3), v(0.8, 1.2, 0.3)]
+            } else if from_behind {
+                [v(-0.44, 1.30, -0.02), v(0.46, 1.12, 0.06)]
             } else {
-                [v(-0.5, 1.45, 0.5 * k), v(0.46, 1.15, 0.6 * k)]
+                // The guard is knocked open: one arm still half up, the other down at his side.
+                [v(-0.34, 1.38, 0.32), v(0.44, 1.04, 0.14)]
             };
             p.feet = [v(-0.18, 0.28, 0.48 * k), v(0.2, 0.42, 0.22 * k)];
             p.toes = [0.5, 0.7];
-            p.fist = 0.2;
+            p.fist = 0.45;
             if tumble && !f.grounded {
                 // Laid out along the launch while stunned, then turning over and over.
                 p.lean.x = -k * (1.0 - rising * 0.5);

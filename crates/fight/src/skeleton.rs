@@ -63,7 +63,8 @@ impl Bone {
             Neck => Role::Head(0.4),
             Head => Role::Head(0.6),
             Rotor => Role::Rotor,
-            ClavicleL | ClavicleR => Role::Follow,
+            ClavicleL => Role::Shoulder(0),
+            ClavicleR => Role::Shoulder(1),
             UpperArmL => Role::Upper(0),
             UpperArmR => Role::Upper(1),
             LowerArmL => Role::Fore(0),
@@ -88,6 +89,8 @@ pub enum Role {
     Spine(f32),
     Head(f32),
     Rotor,
+    /// Goes some of the way with its arm, forward and up.
+    Shoulder(usize),
     Upper(usize),
     Fore(usize),
     Hand(usize),
@@ -214,6 +217,7 @@ pub fn solve(bones: &[Rest], hips: Vec3, p: &Pose, x: &Extra, out: &mut [Posed])
     // A robot's spikes point wherever it wants.
     let human = bones.iter().any(|b| matches!(b.role, Role::Fore(_)));
     let mut middle = [[Vec3::ZERO; 2]; 2];
+    let mut hands = p.hands.map(place);
     for (i, b) in bones.iter().enumerate() {
         let up = b.parent.map_or(Posed::REST, |q| out[q]);
         let from = b.parent.map_or(Vec3::ZERO, |q| bones[q].pos);
@@ -237,14 +241,31 @@ pub fn solve(bones: &[Rest], hips: Vec3, p: &Pose, x: &Extra, out: &mut [Posed])
                 let bob = libm::sinf(x.phase * 2.0) * 0.08 - p.lean.x * 0.15;
                 pt * Quat::from_rotation_y(x.rotor) * tilt(Vec3::new(bob, 0.0, 0.0))
             }
+            Role::Shoulder(s) if human => {
+                let side = if s == 0 { -1.0 } else { 1.0 };
+                let to = pt.inverse() * (hands[s] - pos) / 0.7;
+                pt * Quat::from_rotation_y(side * (-to.z).clamp(-0.4, 1.0) * 0.28)
+                    * Quat::from_rotation_z(side * to.y.clamp(0.0, 1.0) * 0.40)
+            }
             Role::Upper(s) => {
                 let side = if s == 0 { -1.0 } else { 1.0 };
-                let pole = lean * Vec3::new(side * 0.7, -1.0, 0.35).lerp(Vec3::new(side * 0.35, -1.0, 0.75), p.elbows);
+                // An arm belongs to the chest: it goes only so far behind it, and the less the higher it is.
+                let chest = bones[i].parent.and_then(|q| bones[q].parent).map_or(pt, |q| out[q].turn);
+                let mut to = chest.inverse() * (hands[s] - pos);
+                let high = (to.y / (b.len + b.next)).clamp(-1.0, 1.0);
+                let most = 0.26 - 0.20 * (1.0 + high).min(1.0);
+                if human && to.z > most {
+                    to.z = most + (to.z - most) * 0.12;
+                    hands[s] = pos + chest * to;
+                }
+                // The elbow hangs down and out. Under a raised hand it points out and ahead.
+                let hang = Vec3::new(side * 0.7, -1.0, 0.35).lerp(Vec3::new(side * 0.35, -1.0, 0.75), p.elbows);
+                let pole = chest * hang.lerp(Vec3::new(side, -0.15, -0.45), high.max(0.0));
                 size *= 1.0 - 0.92 * p.tuck;
-                middle[0][s] = joint(pos, place(p.hands[s]), b.len, b.next, pole);
+                middle[0][s] = joint(pos, hands[s], b.len, b.next, pole);
                 aim(middle[0][s] - pos)
             }
-            Role::Fore(s) => aim(place(p.hands[s]) - pos),
+            Role::Fore(s) => aim(hands[s] - pos),
             Role::Hand(s) => {
                 size *= p.fists[s];
                 pt
@@ -273,7 +294,7 @@ pub fn solve(bones: &[Rest], hips: Vec3, p: &Pose, x: &Extra, out: &mut [Posed])
                 }
             }
             Role::Finger(axis, amount) => pt * Quat::from_axis_angle(axis, amount * p.fist),
-            Role::Follow => pt,
+            Role::Follow | Role::Shoulder(_) => pt,
         };
         out[i] = Posed {
             pos,
