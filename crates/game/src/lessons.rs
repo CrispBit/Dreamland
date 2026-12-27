@@ -774,9 +774,9 @@ fn every() -> Vec<Lesson> {
                         |l, _| if winding(l).is_some() { keys(&[Act::Shield]) } else { NONE },
                     ),
                     step(
-                        "Shield grab",
+                        "Out of the shield",
                         "Shield_ > HIT Attack",
-                        |l, _| matches!(l.me().action, Action::Holding { .. }),
+                        |l, _| l.hit(Move::SpinKick),
                         |l, _| match l.me().action {
                             Action::ShieldStun { .. } => keys(&[Act::Shield]).and(l.tap(Act::Attack)),
                             _ if winding(l).is_some_and(|f| f < 40) => keys(&[Act::Shield]),

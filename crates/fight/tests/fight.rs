@@ -97,7 +97,7 @@ fn spot_dodge_beats_grab() {
 }
 
 #[test]
-fn robot_heavy_can_be_shielded_and_punished_with_a_shield_grab() {
+fn robot_heavy_can_be_shielded_and_punished_with_the_spin_kick() {
     let mut w = close([Kind::Third, Kind::Robot]);
     let smash = Input::new(Vec2::ZERO, w.side(-flat(w.fighters[1].pos)), 0);
     let mut blocked = false;
@@ -106,7 +106,7 @@ fn robot_heavy_can_be_shielded_and_punished_with_a_shield_grab() {
         let p1 = if blocked && i % 2 == 0 { b::SHIELD | b::ATTACK } else { b::SHIELD };
         w.step([press(p1), if i == 0 { smash } else { NONE }]);
         blocked |= w.events.iter().any(|e| matches!(e, Event::Block { who: 0, .. }));
-        punished |= w.events.iter().any(|e| matches!(e, Event::Grab { by: 0, .. }));
+        punished |= hit(&w.events, 1);
     }
     assert!(blocked && punished);
     assert!(matches!(w.fighters[0].percent, 0.0));
@@ -244,33 +244,56 @@ fn a_shield_out_of_a_run_faces_the_way_the_stick_is_held() {
 }
 
 #[test]
-fn shield_and_attack_is_a_grab() {
-    // One after the other, both at once, and out of a run.
-    for (run_up, first) in [(0, b::SHIELD), (0, b::SHIELD | b::ATTACK), (8, b::SHIELD | b::ATTACK)] {
-        let mut w = close(T2);
-        w.fighters[1].pos = w.fighters[0].pos + (w.fighters[1].pos - w.fighters[0].pos).normalize() * if run_up > 0 { 3.0 } else { 1.0 };
-        let to = Input::new(flat(w.fighters[1].pos - w.fighters[0].pos).normalize(), Vec2::ZERO, 0);
-        let ev = run(&mut w, run_up + 30, |i| {
-            let p = match i {
-                _ if i < run_up => to,
-                _ if i == run_up => press(first),
-                _ if i == run_up + 1 => press(b::SHIELD | b::ATTACK),
-                _ => press(b::SHIELD),
-            };
-            [p, NONE]
-        });
-        assert!(
-            ev.iter().any(|e| matches!(e, Event::Grab { by: 0, .. })),
-            "{run_up} {first}: {ev:?}"
-        );
-        assert!(!hit(&ev, 1), "{run_up} {first}");
+fn out_of_a_shield_attack_is_the_counter_and_grab_a_grab() {
+    // Standing, and out of a run that the shield stops.
+    for run_up in [0, 8] {
+        for (button, kicks) in [(b::ATTACK, true), (b::GRAB, false)] {
+            let mut w = close(T2);
+            let gap = w.fighters[1].pos - w.fighters[0].pos;
+            w.fighters[1].pos = w.fighters[0].pos + gap.normalize() * if run_up > 0 { 3.0 } else { 1.0 };
+            let to = Input::new(flat(gap).normalize(), Vec2::ZERO, 0);
+            let mut kicked = false;
+            let mut ev = vec![];
+            for i in 0..run_up + 30 {
+                let p = match i {
+                    _ if i < run_up => to,
+                    _ if i == run_up + 1 => press(b::SHIELD | button),
+                    _ => press(b::SHIELD),
+                };
+                w.step([p, NONE]);
+                ev.extend(w.events.iter().copied());
+                kicked |= matches!(w.fighters[0].action, Action::Attack { m: Move::SpinKick, .. });
+            }
+            let grabbed = ev.iter().any(|e| matches!(e, Event::Grab { by: 0, .. }));
+            assert_eq!((kicked, hit(&ev, 1), grabbed), (kicks, kicks, !kicks), "{run_up}: {ev:?}");
+        }
     }
-    // The robot has no hands to grab with, and kicks.
-    let mut w = close([Kind::Robot, Kind::Third]);
-    let ev = run(&mut w, 30, |i| {
-        [press(if i == 5 { b::SHIELD | b::ATTACK } else { b::SHIELD }), NONE]
-    });
-    assert!(!ev.iter().any(|e| matches!(e, Event::Grab { .. })) && hit(&ev, 1), "{ev:?}");
+}
+
+#[test]
+fn a_dash_attack_digs_in() {
+    for kind in [Kind::Third, Kind::Robot] {
+        // Nobody in the way: it lunges about a body's length, and stands before it is over.
+        let mut w = close([kind, Kind::Robot]);
+        w.fighters[0].pos = Vec3::new(0.0, 0.0, 6.0);
+        w.fighters[1].pos = Vec3::new(0.0, 0.0, -6.0);
+        let to = Input::new(Vec2::NEG_Y, Vec2::ZERO, 0);
+        let mut start = None;
+        for i in 0..60 {
+            w.step([if i < 14 { to } else { press(if i == 14 { b::ATTACK } else { 0 }) }, NONE]);
+            let f = &w.fighters[0];
+            if matches!(f.action, Action::Attack { m: Move::DashAttack, .. }) {
+                start.get_or_insert(f.pos.z);
+                assert!(
+                    f.frame < 24 || flat(f.vel).length() < 1e-4,
+                    "{kind:?} still slides on frame {}",
+                    f.frame
+                );
+            }
+        }
+        let far = start.expect("a dash attack") - w.fighters[0].pos.z;
+        assert!((1.2..2.4).contains(&far), "{kind:?} went {far} m");
+    }
 }
 
 #[test]

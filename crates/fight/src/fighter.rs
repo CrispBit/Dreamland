@@ -812,10 +812,8 @@ impl Fighter {
                     self.events.push(Cue::WornOut);
                     return self.break_shield();
                 }
-                // Attack grabs too, as in Melee. Whoever has no hands for it kicks.
-                if s.can_grab && (self.buffered(b::GRAB) || self.buffered(b::ATTACK)) {
+                if s.can_grab && self.buffered(b::GRAB) {
                     self.eat(b::GRAB);
-                    self.eat(b::ATTACK);
                     self.set(Action::Grab);
                 } else if self.buffered(b::ATTACK) {
                     self.eat(b::ATTACK);
@@ -1262,6 +1260,9 @@ impl Fighter {
             (self.vel.x, self.vel.z) = (v.x, v.y);
             self.vel.y += up * U;
         }
+        if d.plant.is_some_and(|p| p.0 == self.frame) && self.grounded {
+            self.events.push(Cue::Brake);
+        }
         match m {
             Move::Jab1 | Move::Jab2 => {
                 if self.combo && self.frame >= 7 && self.frame + 6 >= d.iasa.min(16) {
@@ -1496,6 +1497,10 @@ impl Fighter {
                 Action::Shield if self.frame < 8 => slide(v, BRAKE),
                 Action::Skid | Action::Shield | Action::JumpSquat { .. } => slide(v, 1.3),
                 Action::Attack { m: Move::Rush, .. } => v,
+                Action::Attack { m, .. } => {
+                    let plant = move_data(self.kind, m).and_then(|d| d.plant);
+                    slide(v, plant.filter(|p| self.frame >= p.0).map_or(1.0, |p| p.1))
+                }
                 _ => slide(v, 1.0),
             };
             self.vel = Vec3::new(v.x, 0.0, v.y);

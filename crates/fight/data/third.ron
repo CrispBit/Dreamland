@@ -63,10 +63,10 @@
             ],
         ),
         DashAttack: (
-            total: 34, iasa: 28, after_hit: 23, push: (3, 2.0, 0),
+            total: 34, iasa: 28, after_hit: 23, push: (3, 2.1, 0), plant: (6, 3.2),
             hits: [
-                (frames: (6, 9), a: On(spine_02), b: On(hand_r), radius: 0.42, damage: 9, angle: 76, base: 60, growth: 50),
-                (frames: (10, 16), a: On(spine_02), b: On(hand_r), radius: 0.34, damage: 6, angle: 80, base: 46, growth: 46),
+                (frames: (6, 9), a: On(spine_02), b: On(hand_r), radius: 0.42, damage: 9, angle: 76, base: 60, growth: 50, freeze: 5),
+                (frames: (10, 16), a: On(spine_02), b: On(hand_r), radius: 0.34, damage: 6, angle: 80, base: 46, growth: 46, freeze: 2),
             ],
         ),
         ForwardTilt: (

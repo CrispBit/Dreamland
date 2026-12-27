@@ -50,9 +50,9 @@
         ),
         // Runs a foot in under them and lifts.
         DashAttack: (
-            total: 34, iasa: 29, after_hit: 25, push: (4, 2.0, 0),
+            total: 34, iasa: 29, after_hit: 25, push: (4, 2.0, 0), plant: (8, 3.4),
             hits: [
-                (frames: (8, 14), a: On(foot_r), b: Near(foot_r, (0, -0.04, 0.3)), radius: 0.4, damage: 10, angle: 74, base: 60, growth: 54),
+                (frames: (8, 14), a: On(foot_r), b: Near(foot_r, (0, -0.04, 0.3)), radius: 0.4, damage: 10, angle: 74, base: 60, growth: 54, freeze: 6),
             ],
         ),
         // Both feet at once. Slow and committed: this is the one to shield and punish.

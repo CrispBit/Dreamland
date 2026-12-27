@@ -6,6 +6,7 @@
 //!   dreamland --shoot DIR film 990,1330 third seed=2568    the same from another match: any seed plays out its own way
 //!   dreamland --shoot DIR moves third          one image per action, at the moment it hits (or robot, flyer)
 //!   dreamland --shoot DIR gait [robot]           the main character walking, running, dashing and stopping, side on
+//!   dreamland --shoot DIR charge 190,240 robot one dash attack after another, by the robot (or `third`, `flyer`)
 //!   dreamland --shoot DIR tour 150,560         dashing, turning, jumping, falling and a combo, every other tick
 //!   dreamland --shoot DIR sky 150,700          the electric moves: out of flight, and the rise
 //!   dreamland --shoot DIR ledge 150,460        hanging from the stage, a ledgedash, and climbing a platform
@@ -115,7 +116,7 @@ impl Plan {
             ),
             Some("storyfilm") => Show::Story(spans(&ticks())),
             Some("hits") => Show::Hits(vec![1, 6, 14, 24]),
-            Some("film" | "keys" | "tour" | "sky" | "ledge") => Show::Fight(spans(&ticks()), true),
+            Some("film" | "keys" | "tour" | "sky" | "ledge" | "charge") => Show::Fight(spans(&ticks()), true),
             // As a player would see it.
             Some("play") => Show::Fight(ticks(), true),
             _ => Show::Fight(ticks(), false),
@@ -135,6 +136,7 @@ impl Plan {
                 Some("tour") => Some(tour),
                 Some("sky") => Some(sky),
                 Some("ledge") => Some(ledge),
+                Some("charge") => Some(charge),
                 _ => None,
             },
             foe: match args.get(4).map(String::as_str) {
@@ -555,6 +557,22 @@ fn sky(w: &World) -> Input {
     }
 }
 
+/// One dash attack after another, from a run.
+fn charge(w: &World) -> Input {
+    let (f, o) = (&w.fighters[0], &w.fighters[1]);
+    let Some(t) = w.time.checked_sub(150) else {
+        return Input::default();
+    };
+    let to = flat(o.pos - f.pos);
+    let go = |stick: Vec2, buttons: u8| Input::new(stick, Vec2::ZERO, buttons);
+    match f.action {
+        Action::Dash | Action::Run if to.length() < 2.5 && f.frame > 3 && t % 150 > 40 => go(to.normalize(), b::ATTACK),
+        _ if t % 150 < 40 && to.length() < 5.0 => go(-to.normalize(), 0),
+        _ if (40..70).contains(&(t % 150)) && o.grounded => go(to.normalize(), 0),
+        _ => Input::default(),
+    }
+}
+
 /// Off the edge and back over it, then up onto a platform by its edge.
 fn ledge(w: &World) -> Input {
     let f = &w.fighters[0];
@@ -800,7 +818,13 @@ fn run(
             if frame == WARMUP {
                 let mine = Bot::new(Level::Hard, plan.seed);
                 let level = if plan.tour.is_some() { Level::Dummy } else { Level::Normal };
-                let mut m = Match::new([Kind::Third, plan.foe], [Some(mine), Some(Bot::new(level, 5))]);
+                let charging = std::env::args().nth(3).is_some_and(|a| a == "charge");
+                let kinds = match plan.foe {
+                    Kind::Third if charging => [Kind::Third, Kind::Robot],
+                    k if charging => [k, Kind::Third],
+                    k => [Kind::Third, k],
+                };
+                let mut m = Match::new(kinds, [Some(mine), Some(Bot::new(level, 5))]);
                 m.as_player = *play;
                 if std::env::args().nth(3).is_some_and(|a| a == "keys") {
                     plan.typist = m.bots[0].take().map(|bot| Typist {

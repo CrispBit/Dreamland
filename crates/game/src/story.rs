@@ -828,7 +828,7 @@ fn direct(
             if events.iter().any(|e| matches!(e, Event::Block { who: 0, .. })) {
                 s.blocked = 90;
             }
-            // Attack with the shield still up takes hold of it. That counts once it is thrown.
+            // A grab out of the shield counts once it is thrown.
             if s.blocked > 0 && matches!(m.fight.fighters[0].action, Action::Holding { .. } | Action::Throwing { .. }) {
                 s.blocked = 90;
                 s.goal = "Throw it: {move}".into();

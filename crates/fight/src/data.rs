@@ -275,6 +275,9 @@ pub struct Hit {
     /// Frames its target cannot act for on top of what the launch gives.
     #[serde(default)]
     pub stun: u16,
+    /// Frames both freeze for on top of what the damage gives, for blows that should feel heavy. Not on a shield.
+    #[serde(default)]
+    pub freeze: u16,
     /// Not a launch: holds the target near for the move's next hit, for this many frames. `World::pull`
     /// says how to get out.
     #[serde(default)]
@@ -307,6 +310,9 @@ pub struct MoveData {
     /// (frame, forward speed, upward speed) in Melee units.
     #[serde(default)]
     pub push: Option<(u16, f32, f32)>,
+    /// (frame, grip): a foot comes down and stops the push from here on, at so many times the usual grip.
+    #[serde(default)]
+    pub plant: Option<(u16, f32)>,
     #[serde(default)]
     pub energy: f32,
     #[serde(default, deserialize_with = "forever")]

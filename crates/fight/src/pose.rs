@@ -583,7 +583,97 @@ fn stride(kind: Kind, speed: f32, phase: f32) -> Pose {
     p
 }
 
+/// An attack out of a run. The front foot comes down and stays where it is, and the weight goes over it:
+/// down and back, through, on past the mark, and up again with a step.
+fn dash_attack(f: &Fighter, d: &MoveData, t: f32) -> Goal {
+    let frame = f.frame as f32;
+    let rest = stance(f.kind, t);
+    let (at, grip) = d.plant.unwrap_or((d.hits[0].frames.0, 1.0));
+    // How far he still slides: so far in front the foot is when it lands, and he comes up to it.
+    let speed = flat(f.vel).dot(f.facing).max(0.0);
+    let ahead = (speed * speed / (2.0 * f.stats().traction * grip)).min(0.75);
+    let (mut coil, mut hit, mut up) = (rest, rest, rest);
+    let mut past;
+    if f.kind == Kind::Third {
+        // A fist from the hip, with the whole back behind it, that ends up high.
+        coil.hips = v(0.0, -0.26, -0.06);
+        coil.lean.x = 0.34;
+        coil.chest = v(0.30, 0.95, 0.0);
+        coil.head = v(-0.35, -0.55, 0.0);
+        coil.hands = [v(-0.12, 1.20, 0.46), v(0.40, 0.92, -0.30)];
+        coil.feet = [v(-0.12, 0.30, 0.30), v(0.15, 0.14, -0.50)];
+        coil.toes = [-0.2, 0.9];
+        hit.hips = v(0.0, -0.30, 0.16);
+        hit.lean.x = 0.30;
+        hit.chest = v(0.28, -0.85, 0.10);
+        hit.head = v(-0.35, 0.45, 0.0);
+        hit.hands = [v(-0.42, 1.05, -0.22), v(0.02, 1.26, 0.86)];
+        hit.feet = [v(-0.12, 0.08, 0.18 + ahead), v(0.17, 0.16, -0.62)];
+        hit.toes = [0.0, 1.0];
+        hit.fists = [1.0, 1.25];
+        past = hit;
+        past.hips = v(0.0, -0.20, 0.16);
+        past.lean.x = 0.16;
+        past.chest = v(0.12, -1.10, 0.05);
+        past.hands = [v(-0.46, 1.00, -0.16), v(-0.16, 1.62, 0.62)];
+        past.feet[1] = v(0.17, 0.12, -0.52);
+        past.fists = [1.0; 2];
+        up.hips = v(0.0, -0.15, 0.04);
+        up.chest = v(0.22, -0.25, 0.0);
+        up.hands[1] = v(0.18, 1.30, 0.34);
+        up.feet = [v(-0.13, 0.08, 0.22), v(0.20, 0.24, -0.30)];
+        up.toes = [0.0, 0.5];
+    } else {
+        // Stamps one foot down and swings the other up under them, the shell thrown back against it.
+        coil.hips = v(0.0, -0.20, 0.0);
+        coil.lean.x = 0.36;
+        coil.feet = [v(-0.24, 0.34, 0.34), v(0.26, 0.36, -0.52)];
+        coil.toes = [-0.2, 0.8];
+        hit.hips = v(0.0, -0.14, 0.02);
+        hit.lean.x = -0.16;
+        hit.feet = [v(-0.22, 0.13, 0.02 + ahead), v(0.05, 0.50, 0.72)];
+        hit.toes = [0.0, -0.3];
+        hit.paws = [1.0, 1.2];
+        past = hit;
+        past.hips.y = -0.04;
+        past.lean.x = -0.36;
+        past.feet[1] = v(0.06, 0.98, 0.60);
+        past.paws = [1.0; 2];
+        // And down again with a stamp.
+        up.hips.y = -0.17;
+        up.lean.x = 0.10;
+        up.feet = [v(-0.28, 0.13, -0.06), v(0.28, 0.15, 0.24)];
+    }
+    let (at, gone) = (at as f32, d.hits.iter().map(|h| h.frames.1).max().unwrap_or(16) as f32);
+    let end = d.iasa as f32;
+    let (pose, rate) = if frame < at - 1.0 {
+        (coil, 0.62)
+    } else if frame < at + 3.0 {
+        (hit, 0.85)
+    } else if frame <= gone + 1.0 {
+        // What he struck with goes on, slower and slower.
+        let k = (frame - at - 3.0) / (gone - at - 2.0);
+        (hit.lerp(&past, 1.0 - (1.0 - k) * (1.0 - k)), 0.7)
+    } else {
+        let k = smooth(frame - gone - 1.0, end - gone - 1.0);
+        let (a, b, k) = if k < 0.5 {
+            (&past, &up, k * 2.0)
+        } else {
+            (&up, &rest, k * 2.0 - 1.0)
+        };
+        (a.lerp(b, k), 0.5)
+    };
+    Goal {
+        pose,
+        rate,
+        spin: Vec3::ZERO,
+    }
+}
+
 fn attack(f: &Fighter, m: Move, d: &MoveData, t: f32) -> Goal {
+    if m == Move::DashAttack {
+        return dash_attack(f, d, t);
+    }
     let (frame, kind) = (f.frame as f32, f.kind);
     let base = if f.grounded { stance(kind, t) } else { airborne(kind, f.vel.y) };
     let (mut wind, mut hit) = (base, base);
@@ -610,7 +700,7 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, t: f32) -> Goal {
                 hit.chest = v(-0.14, side * -0.25, 0.0);
                 hit.hips.z = 0.12;
             }
-            ForwardTilt | DashAttack => {
+            ForwardTilt => {
                 wind.feet[1] = v(0.24, 0.5, -0.32);
                 wind.hips = v(0.0, -0.14, -0.1);
                 hit.feet[1] = v(0.02, 0.85, 0.72);
@@ -696,14 +786,6 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, t: f32) -> Goal {
                 if m == Fair {
                     hit.feet = [v(-0.12, 0.3, -0.35), v(0.14, 0.45, -0.2)];
                 }
-            }
-            DashAttack => {
-                wind.lean.x = 0.2;
-                hit.lean.x = 0.3;
-                hit.chest = v(0.3, -0.75, 0.1);
-                hit.hands[1] = v(0.05, 1.05, 0.55);
-                hit.feet = [v(-0.12, 0.08, 0.42), v(0.16, 0.14, -0.55)];
-                hit.hips = v(0.0, -0.2, 0.12);
             }
             ForwardTilt | SpinKick => {
                 wind.feet[1] = v(0.2, 0.7, 0.15);
@@ -880,6 +962,7 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, t: f32) -> Goal {
                 hit.head.x = 0.4;
                 hit.body = v(0.95, 1.08, 0.95);
             }
+            DashAttack => {} // has its own
             Discharge => {
                 wind.hips.y = -0.3;
                 wind.chest.x = 0.6;

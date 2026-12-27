@@ -106,6 +106,7 @@ struct Blow {
     growth: f32,
     electric: bool,
     stun: u16,
+    freeze: u16,
     /// Which move it belongs to, and whether that move has hit already.
     id: u8,
     again: bool,
@@ -425,6 +426,7 @@ impl World {
                 growth: h.growth,
                 electric: h.electric,
                 stun: h.stun,
+                freeze: h.freeze,
                 id: m.id(),
                 again,
             };
@@ -488,6 +490,7 @@ impl World {
             }
             return;
         }
+        let lag = lag + blow.freeze;
         // Whoever was in a hold comes out of it.
         let was = o.action;
         o.hurt(damage, angle, base, growth, away);
@@ -638,6 +641,7 @@ impl World {
                             growth,
                             electric: false,
                             stun: 0,
+                            freeze: 0,
                             id: t.id(),
                             again: false,
                         };
@@ -701,6 +705,7 @@ impl World {
                                 growth: 60.0 + spent * 0.4,
                                 electric: true,
                                 stun: 0,
+                                freeze: 0,
                                 id: Move::Discharge.id(),
                                 again: false,
                             };
@@ -741,6 +746,7 @@ impl World {
                 growth: 45.0,
                 electric: true,
                 stun: 0,
+                freeze: 0,
                 id: Move::Bolt.id(),
                 again: false,
             };
