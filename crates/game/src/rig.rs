@@ -71,6 +71,8 @@ pub struct Cast {
     pub time: u32,
     /// Paused: hold everyone still.
     pub still: bool,
+    /// Frames of a fight online that were just played again.
+    pub back: u32,
 }
 
 fn look_of(kind: Kind, gloves: bool) -> Look {
@@ -103,7 +105,8 @@ fn fill(
             .chain(m.extra.iter().cloned())
             .collect();
         cast.time = m.fight.time;
-        cast.still = m.paused && shoot.is_none();
+        cast.still = m.still() && shoot.is_none();
+        cast.back = m.back();
     } else if !matches!(screen.get(), Screen::Story | Screen::Roam) {
         // In the menu: you, and whoever is picked as the opponent.
         let (you, foe) = (Vec3::new(-0.75, 0.0, 0.0), Vec3::new(0.95, 0.0, -0.9));
@@ -157,6 +160,8 @@ pub struct Rig {
     pos: (Vec3, Vec3),
     /// Not put anywhere yet.
     fresh: bool,
+    /// How far off from where they really are we show them, after a rollback has moved them.
+    slip: Vec3,
     slope: Vec2,
     soft: Soft,
     materials: Vec<Handle<Toon>>,
@@ -324,6 +329,7 @@ fn ready(
             body: Flesh::new(body.kind, Vec2::NEG_Y),
             pos: default(),
             fresh: true,
+            slip: Vec3::ZERO,
             slope: Vec2::ZERO,
             materials,
             joints: vec![],
@@ -353,7 +359,12 @@ fn animate(cast: Res<Cast>, mut rigs: Query<(&Body, &mut Rig)>) {
         } else {
             r.body.tick(f, a.manner);
         }
-        r.pos.1 = f.pos;
+        // If the past has changed, glide over to where they are instead of jumping there.
+        r.slip = 0.75 * if cast.back > 0 { r.pos.0 - f.prev } else { r.slip };
+        if fresh || r.slip.length() > 3.0 {
+            r.slip = Vec3::ZERO;
+        }
+        r.pos.1 = f.pos + r.slip;
         if fresh {
             let (yaw, now) = (yaw_of(f.facing), r.body.now);
             (r.body.last, r.body.yaw) = (now, (yaw, yaw));

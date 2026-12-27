@@ -23,7 +23,7 @@
 
       source = lib.fileset.toSource {
         root = ./.;
-        fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./.cargo ./rustfmt.toml ./crates ./assets/levels ./assets/fonts ./assets/music ];
+        fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./.cargo ./rustfmt.toml ./crates ./web/agree.sh ./assets/levels ./assets/fonts ./assets/music ];
       };
 
       crate = args: rust.buildRustPackage ({
@@ -74,6 +74,21 @@
           checkPhase = "cargo test --offline -p dreamland-fight";
           installPhase = "touch $out";
         };
+        # Two players with a bad connection between them.
+        net = crate {
+          pname = "dreamland-net-tests";
+          buildPhase = "cargo test --offline -p dreamland-net --no-run";
+          checkPhase = "cargo test --offline -p dreamland-net";
+          installPhase = "touch $out";
+        };
+        # The desktop and the web page play the same fight, to the last digit.
+        agree = crate {
+          pname = "dreamland-agree";
+          nativeBuildInputs = with pkgs; [ clang mold nodejs ];
+          buildPhase = "bash web/agree.sh";
+          doCheck = false;
+          installPhase = "touch $out";
+        };
         # The engine, the game, and mistakes in any level.
         game = crate {
           pname = "dreamland-game-tests";
@@ -95,7 +110,7 @@
         # For the web page: ./dev nix develop .#web -c web/build.sh
         # The version of wasm-bindgen has to be the one in crates/game/Cargo.toml.
         web = pkgs.mkShell {
-          nativeBuildInputs = [ toolchain pkgs.pkg-config pkgs.clang pkgs.mold pkgs.wasm-bindgen-cli_0_2_130 pkgs.binaryen (pkgs.python3.withPackages (p: [ p.pillow ])) ];
+          nativeBuildInputs = [ toolchain pkgs.pkg-config pkgs.clang pkgs.mold pkgs.wasm-bindgen-cli_0_2_130 pkgs.binaryen pkgs.nodejs (pkgs.python3.withPackages (p: [ p.pillow ])) ];
         };
         # For remaking the sound effects: ./dev nix develop .#sound -c python art/sound/make.py
         sound = pkgs.mkShell {

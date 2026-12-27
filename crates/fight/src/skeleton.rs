@@ -5,7 +5,7 @@
 
 use crate::pose::Pose;
 use glam::{EulerRot, Quat, Vec2, Vec3};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The bones a box can ride on, by the names they have in the model files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
@@ -156,7 +156,7 @@ pub fn link(bones: &mut [Rest]) -> Vec3 {
 }
 
 /// Where a bone has got to. `turn` is from its place in the model as made.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Posed {
     pub pos: Vec3,
     pub turn: Quat,

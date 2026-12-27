@@ -8,6 +8,7 @@ mod hud;
 mod lessons;
 mod menu;
 mod music;
+mod online;
 mod pace;
 mod pads;
 mod part;
@@ -74,11 +75,38 @@ pub struct Match {
     /// Ticks since somebody won.
     pub over: u32,
     saved: bool,
+    /// Somebody else plays the other fighter, on another machine.
+    pub net: Option<Net>,
     /// Use the player's camera even though a bot is playing. For screenshots.
     pub as_player: bool,
 }
 
+/// What is different when the fight is online. See [`online`].
+#[derive(Clone, Default)]
+pub struct Net {
+    /// Which fighter is played here.
+    pub me: usize,
+    /// How many of the last frames were just played again, and may have changed.
+    pub back: u32,
+    /// The fight did not move on in this tick.
+    pub wait: bool,
+    /// The other side is gone, or the two games came apart.
+    pub ended: bool,
+    /// The last line of the result.
+    pub foot: String,
+}
+
 impl Match {
+    /// Nothing moves in this tick.
+    pub fn still(&self) -> bool {
+        self.paused || self.net.as_ref().is_some_and(|n| n.wait)
+    }
+
+    /// Frames that were just played again.
+    pub fn back(&self) -> u32 {
+        self.net.as_ref().map_or(0, |n| n.back)
+    }
+
     pub fn new(kinds: [Kind; 2], bots: [Option<Bot>; 2]) -> Self {
         Self::at(Arena::floating(), kinds, bots)
     }
@@ -102,12 +130,16 @@ impl Match {
             shocked: [false; 2],
             over: 0,
             saved: false,
+            net: None,
             as_player: false,
         }
     }
 
     /// The fighter the camera follows, if a person is playing.
     pub fn human(&self) -> Option<usize> {
+        if let Some(n) = &self.net {
+            return Some(n.me);
+        }
         self.bots.iter().position(Option::is_none).or(self.as_player.then_some(0))
     }
 }
@@ -181,6 +213,10 @@ pub struct Tick;
 /// The events of the last tick, for effects and the camera.
 #[derive(Message, Clone, Copy)]
 pub struct Happened(pub Event);
+
+/// Online only: this was shown a moment ago, and now it turns out that it never happened.
+#[derive(Message, Clone, Copy)]
+pub struct Undone(pub Event);
 
 #[cfg(not(target_arch = "wasm32"))]
 /// The list of parts for Blender and how each starts out, in the form Skein reads: `--registry tools/level`.
@@ -279,6 +315,7 @@ fn main() {
         .insert_resource(Retro(args.iter().any(|a| a == "--retro")))
         .init_state::<Screen>()
         .add_message::<Happened>()
+        .add_message::<Undone>()
         .configure_sets(FixedUpdate, Tick.run_if(resource_exists::<Match>))
         .add_plugins((
             EnginePlugin,
@@ -298,7 +335,7 @@ fn main() {
             ),
             fx::plugin,
             hud::plugin,
-            menu::plugin,
+            (menu::plugin, online::plugin),
             story::plugin,
             training::plugin,
             roam::plugin,
@@ -408,6 +445,9 @@ fn tick(
     mut clock: ResMut<Time<Virtual>>,
 ) {
     let m = &mut *m;
+    if m.net.is_some() {
+        return; // see `online::fight`
+    }
     let people = [pad.take(), second.0.take()]; // while paused too, or it would all happen on resuming
     if m.paused {
         return;

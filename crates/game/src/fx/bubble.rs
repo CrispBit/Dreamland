@@ -1,6 +1,6 @@
 //! The shield: a shell of light that ripples where it is struck and dims as it wears down.
 
-use crate::{Happened, Match, Tick};
+use crate::{Happened, Match, Tick, Undone};
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::pbr::{Material, MaterialPlugin};
 use bevy::prelude::*;
@@ -67,9 +67,14 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
     }
 }
 
-fn struck(m: Res<Match>, mut hits: ResMut<Hits>, mut happened: MessageReader<Happened>) {
+fn struck(m: Res<Match>, mut hits: ResMut<Hits>, mut happened: MessageReader<Happened>, mut undone: MessageReader<Undone>) {
     for h in &mut hits.0 {
         h.1 += 1.0;
+    }
+    for Undone(e) in undone.read() {
+        if let Event::Block { who, .. } = e {
+            hits.0[*who].1 = 99.0;
+        }
     }
     for Happened(e) in happened.read() {
         if let Event::Block { who, at, .. } = e {

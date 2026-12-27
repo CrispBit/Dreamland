@@ -6,8 +6,9 @@ use crate::pose::Manner;
 use crate::stage::Arena;
 use crate::{Input, button as b, stage};
 use glam::{Vec2, Vec3};
+use serde::Serialize;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Projectile {
     pub owner: usize,
     pub pos: Vec3,
@@ -25,7 +26,7 @@ impl Projectile {
 pub const BOLT_RADIUS: f32 = 0.22;
 pub const BOLT_LENGTH: f32 = 0.4;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub enum Event {
     Fighter {
         who: usize,
@@ -69,7 +70,7 @@ pub enum Event {
     },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct World {
     pub time: u32,
     pub fighters: [Fighter; 2],

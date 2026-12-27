@@ -60,6 +60,11 @@
   addEventListener("keydown", (e) => {
     if (front.style.display === "none" && !e.ctrlKey && !e.metaKey && !["F5", "F11", "F12"].includes(e.code)) e.preventDefault();
   });
+  // Copy and paste, for the codes of an online fight. The game would swallow the keys, and then the browser
+  // neither copies nor pastes. Without them it tells the game itself.
+  addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && ["KeyC", "KeyV"].includes(e.code)) e.stopImmediatePropagation();
+  }, true);
   // The buttons by the thumb would leave the page, and the wheel would start scrolling.
   for (const e of ["mousedown", "mouseup", "auxclick"]) addEventListener(e, (m) => m.button && m.preventDefault());
   addEventListener("contextmenu", (e) => e.target.id === "dreamland" && e.preventDefault());

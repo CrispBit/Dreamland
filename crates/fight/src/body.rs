@@ -8,6 +8,7 @@ use crate::shape::Solid;
 use crate::skeleton::{BONES, Extra, Posed, model, solve};
 use crate::{Action, Fighter, Kind};
 use glam::{Mat3, Quat, Vec2, Vec3};
+use serde::Serialize;
 use std::f32::consts::{PI, TAU};
 
 /// The turn around the vertical that makes a model look along `facing`.
@@ -15,7 +16,7 @@ pub fn yaw_of(facing: Vec2) -> f32 {
     libm::atan2f(-facing.x, -facing.y)
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Body {
     pub now: Pose,
     /// The pose of the last frame, for drawing between two frames.

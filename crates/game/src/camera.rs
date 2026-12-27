@@ -1,6 +1,6 @@
 //! Behind the player and always turned to the opponent. With nobody playing it watches from the side.
 
-use crate::{Happened, Match, Screen, Setup, Tick, View};
+use crate::{Happened, Match, Screen, Setup, Tick, Undone, View};
 use bevy::camera::Hdr;
 use bevy::prelude::*;
 use dreamland_engine::level::Level;
@@ -206,10 +206,17 @@ fn follow(
     places: Res<Places>,
     mut eye: ResMut<Eye>,
     mut happened: MessageReader<Happened>,
+    mut undone: MessageReader<Undone>,
 ) {
     if eye.hold {
         happened.clear();
         return;
+    }
+    if undone
+        .read()
+        .any(|Undone(e)| matches!(e, Event::Hit { .. } | Event::ShieldBreak { .. }))
+    {
+        (eye.shake.0, eye.punch.1) = (0.0, 0.0);
     }
     (eye.wide, eye.walk) = (false, false);
     let f = &m.fight.fighters;

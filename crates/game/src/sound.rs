@@ -2,7 +2,7 @@
 
 use crate::rig::{Body, Cast, Look, Rig};
 use crate::shoot::Plan;
-use crate::{COUNT, Happened, Match, Tick};
+use crate::{COUNT, Happened, Match, Tick, Undone};
 use bevy::audio::Volume;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
@@ -64,7 +64,13 @@ pub struct Play {
     volume: f32,
     /// How much the pitch may wander, so repeats do not sound the same.
     vary: f32,
+    /// What it is the sound of, to stop it if that never happened.
+    of: Option<Event>,
 }
+
+/// A sound of something in the fight.
+#[derive(Component)]
+struct Of(Event);
 
 impl Play {
     pub fn new(name: &'static str) -> Self {
@@ -72,6 +78,7 @@ impl Play {
             name,
             volume: 1.0,
             vary: 0.0,
+            of: None,
         }
     }
 }
@@ -97,7 +104,7 @@ pub fn plugin(app: &mut App) {
             FixedUpdate,
             (fight.in_set(Tick).after(crate::tick), (steps, on_foot).after(crate::tick)),
         )
-        .add_systems(Update, (play, hum));
+        .add_systems(Update, ((hush, play).chain(), hum));
 }
 
 fn load(mut commands: Commands, assets: Res<AssetServer>) {
@@ -135,22 +142,41 @@ fn play(mut commands: Commands, mut asked: MessageReader<Play>, bank: Res<Bank>,
             plan.hear("play", p.name, volume, speed);
             continue;
         }
-        commands.spawn((
+        let mut e = commands.spawn((
             AudioPlayer::new(h.clone()),
             PlaybackSettings::DESPAWN.with_volume(Volume::Linear(volume)).with_speed(speed),
         ));
+        if let Some(of) = p.of {
+            e.insert(Of(of));
+        }
     }
 }
 
-fn fight(m: Res<Match>, mut happened: MessageReader<Happened>, mut out: MessageWriter<Play>, mut was: Local<[(Option<Action>, bool); 2]>) {
+/// Stop the sounds of what never happened.
+fn hush(mut undone: MessageReader<Undone>, q: Query<(Entity, &Of)>, mut commands: Commands) {
+    for Undone(e) in undone.read() {
+        q.iter()
+            .filter(|(_, of)| of.0 == *e)
+            .for_each(|(e, _)| commands.entity(e).despawn());
+    }
+}
+
+/// What each fighter was doing, whether it was close to an end of its bar, and ticks since it last made
+/// each of the sounds that have no event.
+type Heard = (Option<Action>, bool, [u32; 3]);
+
+fn fight(m: Res<Match>, mut happened: MessageReader<Happened>, mut out: MessageWriter<Play>, mut was: Local<[Heard; 2]>) {
     if m.paused {
         return; // the clock stands still, and what goes by it would repeat
     }
+    let of = std::cell::Cell::new(None);
     let mut say = |name, volume, vary| {
-        out.write(Play { name, volume, vary });
+        let of = of.get();
+        out.write(Play { name, volume, vary, of });
     };
+    let moved = !m.still();
     // The count before a match.
-    if m.intro > 0 {
+    if m.intro > 0 && moved {
         match COUNT - m.intro {
             1 | 36 | 71 => say("count", 0.9, 0.0),
             106 => say("go", 0.9, 0.0),
@@ -158,6 +184,7 @@ fn fight(m: Res<Match>, mut happened: MessageReader<Happened>, mut out: MessageW
         }
     }
     for Happened(e) in happened.read() {
+        of.set(Some(*e));
         match *e {
             Event::Hit {
                 who,
@@ -189,24 +216,30 @@ fn fight(m: Res<Match>, mut happened: MessageReader<Happened>, mut out: MessageW
             Event::Fighter { who, cue } => cued(&m.fight.fighters[who], cue, &mut say),
         }
     }
+    of.set(None);
     // Things with no event of their own: listen for the change.
     for (f, was) in m.fight.fighters.iter().zip(&mut *was) {
-        let fresh = |want: fn(&Action) -> bool| want(&f.action) && !was.0.as_ref().is_some_and(want);
-        if fresh(|a| matches!(a, Action::Shield | Action::ShieldStun { .. })) {
+        // Online, one of them may begin again because the past has changed.
+        let mut fresh = |n: usize, want: fn(&Action) -> bool| {
+            was.2[n] += 1;
+            let new = want(&f.action) && !was.0.as_ref().is_some_and(want);
+            new && std::mem::take(&mut was.2[n]) > if m.net.is_some() { 8 } else { 0 }
+        };
+        if fresh(0, |a| matches!(a, Action::Shield | Action::ShieldStun { .. })) {
             say("shield_up", 0.6, 0.04);
         }
-        if fresh(|a| matches!(a, Action::Ledge)) {
+        if fresh(1, |a| matches!(a, Action::Ledge)) {
             say("ledge", 1.0, 0.05);
         }
-        if fresh(|a| matches!(a, Action::Respawn)) {
+        if fresh(2, |a| matches!(a, Action::Respawn)) {
             say("respawn", 0.8, 0.0);
         }
         let tired = f.aloft() && f.lift < 20.0;
         let near = tired || f.uses_energy() && !matches!(f.action, Action::Blackout { .. }) && !(15.0..=85.0).contains(&f.energy);
-        if near && m.fight.winner.is_none() && (!was.1 || m.fight.time.is_multiple_of(45)) {
+        if near && m.fight.winner.is_none() && (!was.1 || moved && m.fight.time.is_multiple_of(45)) {
             say("warning", 0.5, 0.0);
         }
-        *was = (Some(f.action), near);
+        (was.0, was.1) = (Some(f.action), near);
     }
 }
 
@@ -262,6 +295,7 @@ fn steps(cast: Res<Cast>, rigs: Query<(&Body, &Rig)>, mut out: MessageWriter<Pla
             name: if metal { "step_metal" } else { "step" },
             volume: (0.4 + flat(a.f.vel).length() * 3.5).min(0.8),
             vary: 0.16,
+            of: None,
         });
     }
 }
@@ -277,7 +311,14 @@ fn on_foot(cast: Res<Cast>, m: Option<Res<Match>>, mut out: MessageWriter<Play>,
     }
     // Only from one tick to the next: he may have been put somewhere else.
     if let Some((_, w)) = was.as_ref().filter(|(_, w)| w.pos.distance(f.pos) < 1.0) {
-        let mut say = |name, volume| out.write(Play { name, volume, vary: 0.08 });
+        let mut say = |name, volume| {
+            out.write(Play {
+                name,
+                volume,
+                vary: 0.08,
+                of: None,
+            })
+        };
         let up = f.vel.y - w.vel.y;
         if f.action == Action::Ledge && w.action != Action::Ledge {
             say("ledge", 0.8);

@@ -3,6 +3,8 @@
 //! One call to [`World::step`] is one frame at 60 Hz. The same starting seed and the same inputs
 //! always give the same fight, which is what makes replays and agent training possible.
 
+use serde::{Deserialize, Serialize};
+
 pub mod body;
 pub mod bot;
 pub mod data;
@@ -14,6 +16,7 @@ pub mod replay;
 pub mod shape;
 pub mod skeleton;
 pub mod stage;
+pub mod sum;
 pub mod world;
 
 pub use data::{Kind, Move, U};
@@ -38,7 +41,7 @@ pub mod button {
 
 /// What one player does on one frame. `stick` is in world space (x, z), already turned by the
 /// camera, so a replay does not depend on where the camera was.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Input {
     pub stick: [i8; 2],
     /// Right stick: up and down pick high and low attacks, left and right are the sides of the

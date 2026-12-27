@@ -129,6 +129,7 @@ impl Places {
             built: false,
             open: true,
         };
+        self.loaded = false;
         let old = self.all.iter().position(|e| !e.open && e.root.is_none());
         let i = old.unwrap_or(self.all.len());
         if old.is_some() {
@@ -181,6 +182,11 @@ impl Places {
 
     pub fn level(&self) -> &Level {
         &self.live().level
+    }
+
+    /// The level of a place that is not showing yet.
+    pub fn level_of(&self, p: Place) -> &Level {
+        &self.all[p.0].live.level
     }
 
     pub fn air(&self) -> &Air {

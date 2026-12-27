@@ -57,6 +57,16 @@ fn rows(b: &Binds) -> Vec<Row> {
 #[derive(Component)]
 struct Page;
 
+/// Close it from outside.
+pub fn close(commands: &mut Commands) {
+    commands.run_system_cached(leave);
+}
+
+fn leave(mut commands: Commands, page: Query<Entity, With<Page>>) {
+    commands.remove_resource::<Pads>();
+    page.iter().for_each(|e| commands.entity(e).despawn());
+}
+
 #[allow(clippy::too_many_arguments)]
 fn work(
     keys: Res<ButtonInput<KeyCode>>,

@@ -4,11 +4,12 @@
 
 use crate::ecb::Ecb;
 use glam::{Vec2, Vec3};
+use serde::{Serialize, Serializer};
 use std::ops::Deref;
 use std::sync::{Arc, LazyLock};
 
 /// A round platform. The top surface is at `at.y`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Disc {
     pub at: Vec3,
     pub radius: f32,
@@ -23,7 +24,7 @@ impl Disc {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Stage {
     pub radius: f32,
     /// A ring with a wall round it, on the ground. Nobody falls: enough damage ends it.
@@ -45,6 +46,12 @@ impl Deref for Arena {
     type Target = Stage;
     fn deref(&self) -> &Stage {
         &self.0
+    }
+}
+
+impl Serialize for Arena {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.as_ref().serialize(s)
     }
 }
 

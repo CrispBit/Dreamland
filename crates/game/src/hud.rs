@@ -1,7 +1,7 @@
 //! What is on screen during a fight: damage, stocks and energy, the count at the start, the result
 //! at the end, and a marker for anyone out of view.
 
-use crate::{COUNT, Happened, Match, Screen};
+use crate::{COUNT, Happened, Match, Screen, Undone};
 use bevy::prelude::*;
 use bevy::text::FontWeight;
 use dreamland_fight::fighter::STOCKS;
@@ -370,12 +370,17 @@ fn banner(commands: &mut Commands, art: &Art) {
         });
 }
 
-fn struck(m: Res<Match>, mut pop: ResMut<Pop>, mut happened: MessageReader<Happened>) {
+fn struck(m: Res<Match>, mut pop: ResMut<Pop>, mut happened: MessageReader<Happened>, mut undone: MessageReader<Undone>) {
     for p in &mut pop.hit {
         *p *= 0.86;
     }
     for s in &mut pop.string {
         s.2 = s.2.saturating_add(1);
+    }
+    for Undone(e) in undone.read() {
+        if let Event::Hit { who, .. } = e {
+            (pop.hit[*who], pop.string[*who]) = (0.0, (0, 0.0, SHOWN));
+        }
     }
     for Happened(e) in happened.read() {
         if let Event::Hit { who, damage, strung, .. } = e {
@@ -451,9 +456,10 @@ fn plates(
     let f = &m.fight.fighters;
     for (n, mut t) in &mut names {
         let who = name(f[n.0].kind);
-        t.set_if_neq(Text(match m.seats {
-            Some(_) => format!("P{}  {who}", n.0 + 1),
-            None => who.into(),
+        t.set_if_neq(Text(match (m.seats, &m.net) {
+            (Some(_), _) => format!("P{}  {who}", n.0 + 1),
+            (_, Some(net)) if net.me == n.0 => format!("You: {who}"),
+            _ => who.into(),
         }));
     }
     for (n, mut i) in &mut faces {
@@ -589,7 +595,7 @@ fn result(
         match c.0 {
             0 => t.set_if_neq(Text(head.clone())),
             1 => t.set_if_neq(Text(body.clone())),
-            _ => false,
+            _ => m.net.as_ref().is_some_and(|n| t.set_if_neq(Text(n.foot.clone()))),
         };
     }
 }

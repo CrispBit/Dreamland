@@ -4,7 +4,10 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
-glam = { version = "0.33.12", features = ["libm", "serde"] }
+# `scalar-math`: with SSE it adds up a rotation in another order than a web page does, and the last digit
+# differs. Then a desktop and a web player would drift apart.
+glam = { version = "0.33.12", features = ["libm", "scalar-math", "serde"] }
 libm = "0.2.16"
+postcard = { version = "1.2.0", default-features = false }
 ron = "0.12.3"
 serde = { version = "1.0.228", features = ["derive"] }

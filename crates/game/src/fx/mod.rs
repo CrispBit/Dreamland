@@ -4,7 +4,7 @@
 mod bubble;
 
 use crate::rig::{Body, Rig};
-use crate::{Happened, Match, Tick};
+use crate::{Happened, Match, Tick, Undone};
 use bevy::prelude::*;
 use dreamland_engine::fx::batch::{self, Batch};
 use dreamland_engine::fx::sheet::{Cell, puff};
@@ -45,6 +45,8 @@ struct Bit {
     life: f32,
     kind: Kindof,
     toward: f32,
+    /// Which event it came from, see [`Effects::of`].
+    of: u32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -73,6 +75,7 @@ impl Default for Bit {
             life: 12.0,
             kind: Kindof::Light,
             toward: 0.8,
+            of: 0,
         }
     }
 }
@@ -84,6 +87,7 @@ struct Spark {
     age: u32,
     life: u32,
     seed: u32,
+    of: u32,
 }
 
 /// One moment of a swing: tip, middle, and when.
@@ -110,6 +114,12 @@ struct Effects {
     rand: u32,
     /// Fought on soil, not stone.
     earth: bool,
+    /// Counts events, and is 0 in between: whatever starts now belongs to that one.
+    of: u32,
+    /// Online, the last few of them, in case one of them never happened.
+    recent: Vec<(u32, Event)>,
+    /// The action and its frame that [`beats`] saw last.
+    beat: [Option<(Action, u16)>; 2],
 }
 
 const BLUE: LinearRgba = LinearRgba::rgb(0.35, 1.7, 7.0);
@@ -222,7 +232,7 @@ impl Effects {
     }
 
     fn put(&mut self, b: Bit) {
-        self.bits.push(b);
+        self.bits.push(Bit { of: self.of, ..b });
     }
 
     /// The moment of contact. `power` runs from 0 for a poke to 1 for a launch across the stage.
@@ -295,6 +305,7 @@ impl Effects {
                 age: 0,
                 life: lag as u32 + 7,
                 seed: self.tick,
+                of: self.of,
             });
         }
         if power > 0.85 {
@@ -403,6 +414,7 @@ impl Effects {
             age: 0,
             life,
             seed: self.tick,
+            of: self.of,
         });
         self.put(Bit {
             at,
@@ -483,7 +495,7 @@ impl Effects {
     }
 }
 
-fn collect(m: Res<Match>, mut fx: ResMut<Effects>, mut happened: MessageReader<Happened>) {
+fn collect(m: Res<Match>, mut fx: ResMut<Effects>, mut happened: MessageReader<Happened>, mut undone: MessageReader<Undone>) {
     if m.paused {
         happened.clear();
         return;
@@ -492,7 +504,22 @@ fn collect(m: Res<Match>, mut fx: ResMut<Effects>, mut happened: MessageReader<H
     fx.earth = m.fight.fighters[0].arena.walled;
     fx.tick += 1;
     let tick = fx.tick;
+    for Undone(e) in undone.read() {
+        let Some(i) = fx.recent.iter().position(|r| r.1 == *e) else {
+            continue;
+        };
+        let (of, _) = fx.recent.remove(i);
+        fx.bits.retain(|b| b.of != of);
+        fx.sparks.retain(|s| s.of != of);
+        fx.flash.2 = 0.0;
+    }
+    let mut count = fx.recent.last().map_or(0, |r| r.0);
     for Happened(e) in happened.read() {
+        if m.net.is_some() {
+            count += 1;
+            fx.of = count;
+            fx.recent.push((count, *e));
+        }
         match *e {
             Event::Hit {
                 at,
@@ -536,6 +563,9 @@ fn collect(m: Res<Match>, mut fx: ResMut<Effects>, mut happened: MessageReader<H
             _ => {}
         }
     }
+    fx.of = 0;
+    let old = fx.recent.len().saturating_sub(40);
+    fx.recent.drain(..old);
     for b in &mut fx.bits {
         b.age += 1.0;
         b.at += b.vel;
@@ -550,8 +580,12 @@ fn collect(m: Res<Match>, mut fx: ResMut<Effects>, mut happened: MessageReader<H
     });
     fx.flash.2 *= 0.8;
     for (i, f) in m.fight.fighters.iter().enumerate() {
-        if f.hitlag == 0 {
+        if f.hitlag == 0 && !m.still() {
             moving(fx, i, f, tick);
+            for frame in new_frames(fx.beat[i], (f.action, f.frame), m.back()) {
+                beats(fx, f, frame);
+            }
+            fx.beat[i] = Some((f.action, f.frame));
         }
         fx.trails[i].retain(|(_, t)| tick - t < 26);
     }
@@ -645,49 +679,6 @@ fn moving(fx: &mut Effects, i: usize, f: &Fighter, tick: u32) {
         Action::Hurt { .. } if f.grounded && speed > 0.05 && tick.is_multiple_of(2) => {
             fx.dust(f.pos, Vec3::ZERO, 1, 0.8);
         }
-        // Lightning carries him up: a strike where he stood, rings on the way, a burst at the top.
-        Action::Attack { m: Move::Rise, .. } if f.uses_energy() => match f.frame {
-            5 => {
-                fx.burst(f.pos + Vec3::Y * 0.3, 1.3, 16);
-                fx.ring(f.pos + Vec3::Y * 0.08, Vec3::Y, (0.2, 2.2), BLUE, 16.0);
-                fx.glint(f.pos + Vec3::Y * 0.4, 1.4, CORE);
-            }
-            8 | 11 | 14 => fx.ring(f.centre() - f.vel * 2.0, f.vel, (0.35, 1.0), BLUE * 0.7, 12.0),
-            18 => {
-                fx.burst(f.centre(), 2.0, 20);
-                fx.ring(f.centre(), Vec3::Y, (0.3, 2.4), BLUE, 15.0);
-                fx.glint(f.centre(), 1.7, CORE);
-            }
-            _ => {}
-        },
-        Action::Attack { m: Move::SkySpin, .. } if matches!(f.frame, 4 | 10 | 16) => {
-            fx.ring(
-                f.centre() + Vec3::Y * 0.3,
-                Vec3::Y,
-                (0.4, 1.5 + f.frame as f32 * 0.03),
-                BLUE * 0.8,
-                12.0,
-            );
-        }
-        Action::Attack { m: Move::SkyLance, .. } if f.frame == 5 => {
-            fx.ring(f.centre(), f.vel, (0.25, 1.7), BLUE, 14.0);
-            fx.burst(f.centre(), 0.9, 10);
-        }
-        Action::Attack { m: Move::SkyDrop, .. } if f.frame == 9 => {
-            fx.ring(f.centre(), Vec3::Y, (0.25, 1.6), BLUE, 14.0);
-            fx.burst(f.centre(), 0.9, 10);
-        }
-        Action::Run if f.frame % 11 == 5 => {
-            let back = -Vec3::new(f.facing.x, 0.0, f.facing.y);
-            fx.dust(f.pos, back, 2, 0.7);
-        }
-        Action::Skid | Action::RunTurn { .. } if f.frame % 3 == 1 => {
-            let ahead = Vec3::new(f.facing.x, 0.0, f.facing.y);
-            fx.dust(f.pos + ahead * 0.3, ahead, 2, 0.8);
-        }
-        Action::Land { lag } if lag > 9 && f.frame < 7 && flat(f.vel).length() > 0.08 && f.frame.is_multiple_of(2) => {
-            fx.dust(f.pos, Vec3::ZERO, 2, 0.7); // wavedash
-        }
         Action::Attack { m, .. } if charge_glow(f, m) && tick.is_multiple_of(3) => {
             // Drawn in toward the fighter.
             let d = fx.dir();
@@ -715,6 +706,66 @@ fn moving(fx: &mut Effects, i: usize, f: &Fighter, tick: u32) {
     ) && f.uses_energy();
     if electric {
         fx.trails[i].push((f.centre() - Vec3::Y * 0.2, tick));
+    }
+}
+
+/// The frames of an action that were not on screen yet. Mostly this is the one we are on. Online, a
+/// rollback can put us a few frames into something new, or back into what we have seen.
+fn new_frames(seen: Option<(Action, u16)>, now: (Action, u16), back: u32) -> std::ops::RangeInclusive<u16> {
+    let back = back.min(16) as u16;
+    match seen {
+        Some((a, last)) if a == now.0 && back > 0 && last.abs_diff(now.1) <= back + 1 => last + 1..=now.1,
+        _ => now.1.saturating_sub(back)..=now.1,
+    }
+}
+
+/// What comes at a certain frame of an action.
+fn beats(fx: &mut Effects, f: &Fighter, frame: u16) {
+    match f.action {
+        // Lightning carries him up: a strike where he stood, rings on the way, a burst at the top.
+        Action::Attack { m: Move::Rise, .. } if f.uses_energy() => match frame {
+            5 => {
+                fx.burst(f.pos + Vec3::Y * 0.3, 1.3, 16);
+                fx.ring(f.pos + Vec3::Y * 0.08, Vec3::Y, (0.2, 2.2), BLUE, 16.0);
+                fx.glint(f.pos + Vec3::Y * 0.4, 1.4, CORE);
+            }
+            8 | 11 | 14 => fx.ring(f.centre() - f.vel * 2.0, f.vel, (0.35, 1.0), BLUE * 0.7, 12.0),
+            18 => {
+                fx.burst(f.centre(), 2.0, 20);
+                fx.ring(f.centre(), Vec3::Y, (0.3, 2.4), BLUE, 15.0);
+                fx.glint(f.centre(), 1.7, CORE);
+            }
+            _ => {}
+        },
+        Action::Attack { m: Move::SkySpin, .. } if matches!(frame, 4 | 10 | 16) => {
+            fx.ring(
+                f.centre() + Vec3::Y * 0.3,
+                Vec3::Y,
+                (0.4, 1.5 + frame as f32 * 0.03),
+                BLUE * 0.8,
+                12.0,
+            );
+        }
+        Action::Attack { m: Move::SkyLance, .. } if frame == 5 => {
+            fx.ring(f.centre(), f.vel, (0.25, 1.7), BLUE, 14.0);
+            fx.burst(f.centre(), 0.9, 10);
+        }
+        Action::Attack { m: Move::SkyDrop, .. } if frame == 9 => {
+            fx.ring(f.centre(), Vec3::Y, (0.25, 1.6), BLUE, 14.0);
+            fx.burst(f.centre(), 0.9, 10);
+        }
+        Action::Run if frame % 11 == 5 => {
+            let back = -Vec3::new(f.facing.x, 0.0, f.facing.y);
+            fx.dust(f.pos, back, 2, 0.7);
+        }
+        Action::Skid | Action::RunTurn { .. } if frame % 3 == 1 => {
+            let ahead = Vec3::new(f.facing.x, 0.0, f.facing.y);
+            fx.dust(f.pos + ahead * 0.3, ahead, 2, 0.8);
+        }
+        Action::Land { lag } if lag > 9 && frame < 7 && flat(f.vel).length() > 0.08 && frame.is_multiple_of(2) => {
+            fx.dust(f.pos, Vec3::ZERO, 2, 0.7); // wavedash
+        }
+        _ => {}
     }
 }
 

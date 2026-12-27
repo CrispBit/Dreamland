@@ -6,14 +6,14 @@
 
 use crate::skeleton::{BONES, Bone, Rest, link, model};
 use glam::Vec3;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
 /// Metres per Melee unit.
 pub const U: f32 = 0.12;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Kind {
     /// The main character. Flies, and lives or dies by the energy meter.
     Third,
@@ -162,7 +162,7 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Move {
     Jab1,
     Jab2,
@@ -387,7 +387,7 @@ pub const GRAB: [Spot; 2] = [Spot::On(Bone::Spine3), Spot::On(Bone::HandR)];
 pub const GRAB_REACH: f32 = 0.1;
 pub const GRAB_RADIUS: f32 = 0.35;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Throw {
     Forward,
     Back,

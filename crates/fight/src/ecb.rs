@@ -12,10 +12,11 @@ use crate::pose::{self, Manner};
 use crate::skeleton::{BONES, Extra, Posed, Role, solve};
 use crate::{Action, Fighter, Kind};
 use glam::Vec2;
+use serde::Serialize;
 use std::sync::LazyLock;
 
 /// Heights from the fighter's position, and half the width, which is widest in the middle.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Ecb {
     pub low: f32,
     pub high: f32,

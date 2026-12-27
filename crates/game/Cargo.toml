@@ -8,19 +8,20 @@ version.workspace = true
 webgpu = ["bevy/webgpu", "dreamland-engine/webgpu"]
 
 [dependencies]
-bevy = { version = "0.20.1", features = ["jpeg", "serialize"] }
+bevy = { version = "0.20.1", features = ["bevy_clipboard", "jpeg", "serialize"] }
 dreamland-engine = { path = "../engine" }
 dreamland-fight = { path = "../fight" }
+dreamland-net = { path = "../net" }
 ron = "0.12.3"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1"
 
 # Watching files and talking to Blender are for making the game, not for the web page.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-bevy = { version = "0.20.1", features = ["file_watcher", "bevy_remote"] }
+bevy = { version = "0.20.1", features = ["file_watcher", "bevy_remote", "system_clipboard"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # All of one release, which has to be that of `wasm-bindgen-cli` in flake.nix.
 wasm-bindgen = "=0.2.130"
 js-sys = "=0.3.107"
-web-sys = { version = "=0.3.107", features = ["Window", "Storage", "Document", "Element", "Location"] }
+web-sys = { version = "=0.3.107", features = ["ClipboardEvent", "DataTransfer", "Document", "Element", "EventTarget", "Location", "Storage", "UrlSearchParams", "Window"] }

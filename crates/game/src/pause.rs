@@ -1,4 +1,5 @@
 //! What can be done while a fight or the story is paused. Training has its list of lessons for that.
+//! Online, `online::keys` stops the fight for the other player while this is open.
 
 use crate::controls::{Controls, Second};
 use crate::hud::{self, Art, text};
@@ -74,6 +75,11 @@ struct Bar(usize);
 #[derive(Component)]
 struct Value(usize);
 
+/// Close it from outside.
+pub fn close(commands: &mut Commands) {
+    commands.run_system_cached(leave);
+}
+
 fn leave(mut commands: Commands, page: Query<Entity, With<Page>>) {
     commands.remove_resource::<Pause>();
     page.iter().for_each(|e| commands.entity(e).despawn());
@@ -101,9 +107,11 @@ fn stop(
     let human = m.as_ref().is_some_and(|m| m.human().is_some() && m.seats.is_none());
     match (screen.get(), m, s) {
         // Once it is over there are other things to press.
-        (Screen::Fight, Some(mut m), _) if m.over == 0 => {
+        (Screen::Fight, Some(mut m), _) if m.over == 0 && m.net.as_ref().is_none_or(|n| !n.ended) => {
             m.paused = true;
-            lines.push(Line::Restart);
+            if m.net.is_none() {
+                lines.push(Line::Restart);
+            }
         }
         (Screen::Story, m, Some(mut s)) => {
             s.paused = true;
@@ -318,7 +326,7 @@ fn draw(
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::binds::Binds;
     use crate::camera::Eye;
@@ -327,7 +335,7 @@ mod tests {
     use bevy::state::app::StatesPlugin;
     use dreamland_fight::button as b;
 
-    fn paused() -> App {
+    pub fn app() -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, StatesPlugin, InputPlugin, AssetPlugin::default()))
             .init_asset::<Font>()
@@ -343,6 +351,11 @@ mod tests {
             .add_message::<Play>();
         app.world_mut().resource_mut::<NextState<Screen>>().set(Screen::Fight);
         app.update();
+        app
+    }
+
+    fn paused() -> App {
+        let mut app = app();
         let m = app.world().resource::<Setup>().build(dreamland_fight::Arena::floating());
         app.insert_resource(m);
         press(&mut app, KeyCode::Escape);
@@ -362,13 +375,13 @@ mod tests {
         app.update();
     }
 
-    fn press(app: &mut App, k: KeyCode) {
+    pub fn press(app: &mut App, k: KeyCode) {
         key(app, k, true);
         key(app, k, false);
     }
 
-    fn to(app: &mut App, line: Line) {
-        while app.world().resource::<Pause>().lines[app.world().resource::<Pause>().row] != line {
+    pub fn to(app: &mut App, name: &str) {
+        while app.world().resource::<Pause>().lines[app.world().resource::<Pause>().row].name() != name {
             press(app, KeyCode::ArrowDown);
         }
     }
@@ -392,13 +405,13 @@ mod tests {
     #[test]
     fn settings_change_and_the_controls_come_back_here() {
         let mut app = paused();
-        to(&mut app, Line::Look);
+        to(&mut app, Line::Look.name());
         press(&mut app, KeyCode::ArrowRight);
         assert!(app.world().resource::<Retro>().0);
-        to(&mut app, Line::Music);
+        to(&mut app, Line::Music.name());
         press(&mut app, KeyCode::ArrowRight);
         assert!(app.world().resource::<Setup>().music < 1.0);
-        to(&mut app, Line::Controls);
+        to(&mut app, Line::Controls.name());
         press(&mut app, KeyCode::Enter);
         assert!(app.world().contains_resource::<Pads>());
         press(&mut app, KeyCode::Escape);
@@ -425,12 +438,12 @@ mod tests {
     fn it_can_start_over_or_leave() {
         let mut app = paused();
         app.world_mut().resource_mut::<Match>().fight.time = 500;
-        to(&mut app, Line::Restart);
+        to(&mut app, Line::Restart.name());
         press(&mut app, KeyCode::Enter);
         assert!(!open(&app));
         assert_eq!(app.world().resource::<Match>().fight.time, 0);
         press(&mut app, KeyCode::Escape);
-        to(&mut app, Line::Menu);
+        to(&mut app, Line::Menu.name());
         press(&mut app, KeyCode::Enter);
         app.update();
         assert_eq!(*app.world().resource::<State<Screen>>().get(), Screen::Menu);

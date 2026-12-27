@@ -23,7 +23,7 @@ pub enum Device {
     Pad(Entity),
 }
 
-const KINDS: [Kind; 3] = [Kind::Third, Kind::Robot, Kind::Flyer];
+pub const KINDS: [Kind; 3] = [Kind::Third, Kind::Robot, Kind::Flyer];
 const LEVELS: [Level; 4] = [Level::Dummy, Level::Easy, Level::Normal, Level::Hard];
 
 /// The page is open while this is around.
@@ -58,7 +58,7 @@ enum Then {
     Leave,
 }
 
-fn round<T: Copy + PartialEq>(all: &[T], now: T, step: i32) -> T {
+pub fn round<T: Copy + PartialEq>(all: &[T], now: T, step: i32) -> T {
     let i = all.iter().position(|a| *a == now).unwrap_or(0) as i32;
     all[(i + step).rem_euclid(all.len() as i32) as usize]
 }
@@ -268,7 +268,7 @@ fn work(
 }
 
 /// A file name as a heading.
-fn title(name: &str) -> String {
+pub fn title(name: &str) -> String {
     let mut c = name.chars();
     c.next()
         .map_or(String::new(), |a| a.to_uppercase().chain(c).collect())

@@ -9,6 +9,7 @@ use crate::pose::Manner;
 use crate::stage::{Arena, Disc};
 use crate::{Input, button as b};
 use glam::{Quat, Vec2, Vec3};
+use serde::Serialize;
 
 pub const MAX_ENERGY: f32 = 100.0;
 pub const START_ENERGY: f32 = 50.0;
@@ -64,7 +65,7 @@ pub const RISE_STEER: f32 = 0.75;
 /// Speed lost in the air each frame with the stick let go, or beyond top speed.
 const AIR_FRICTION: f32 = 0.02 * U;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub enum Action {
     Idle,
     /// Down held on the ground. Hits taken here launch a third less.
@@ -145,7 +146,7 @@ pub enum Action {
     Out,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Fighter {
     pub kind: Kind,
     pub arena: Arena,
@@ -228,7 +229,7 @@ pub struct Fighter {
 }
 
 /// Things worth a sound or an effect that involve one fighter.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub enum Cue {
     Jump,
     AirJump,

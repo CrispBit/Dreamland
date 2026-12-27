@@ -11,6 +11,7 @@ use crate::fighter::flat;
 use crate::num::Trig;
 use crate::skeleton::{BONES, Extra, Posed, model, solve, tilt};
 use crate::{Action, Fighter, Kind, Move, Vec3};
+use serde::Serialize;
 use std::f32::consts::{PI, TAU};
 
 /// How someone stands when they are doing nothing.
@@ -21,7 +22,7 @@ pub enum Manner {
     Talk,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Pose {
     /// Moves the hips from their normal height.
     pub hips: Vec3,

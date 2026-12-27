@@ -1,5 +1,6 @@
 use crate::arena::enter;
 use crate::hud::{self, Art, text};
+use crate::online::Online;
 use crate::pace::Frames;
 use crate::pads::Pads;
 use crate::save::{READY, Slots};
@@ -20,11 +21,13 @@ pub fn plugin(app: &mut App) {
                     in_state(Screen::Menu)
                         .and_then(not(resource_exists::<Pads>))
                         .and_then(not(resource_exists::<Slots>))
-                        .and_then(not(resource_exists::<Select>)),
+                        .and_then(not(resource_exists::<Select>))
+                        .and_then(not(resource_exists::<Online>)),
                 ),
                 in_fight.run_if(
                     resource_exists::<Match>
                         .and_then(in_state(Screen::Fight))
+                        .and_then(not(resource_exists::<Online>))
                         .and_then(not(resource_exists::<Training>)),
                 ),
             ),
@@ -43,11 +46,12 @@ struct Value(usize);
 #[derive(Component)]
 struct Bar(usize);
 #[cfg(not(target_arch = "wasm32"))]
-const WORDS: [&str; 10] = [
+const WORDS: [&str; 11] = [
     "Story",
     "Training",
     "Fight",
     "Watch",
+    "Online",
     "Camera",
     "Look",
     "Music",
@@ -57,7 +61,9 @@ const WORDS: [&str; 10] = [
 ];
 /// Nothing to quit on the web page: it has a tab for that. And it goes with the screen.
 #[cfg(target_arch = "wasm32")]
-const WORDS: [&str; 8] = ["Story", "Training", "Fight", "Watch", "Camera", "Look", "Music", "Controls"];
+const WORDS: [&str; 9] = [
+    "Story", "Training", "Fight", "Watch", "Online", "Camera", "Look", "Music", "Controls",
+];
 const LINES: usize = WORDS.len();
 
 fn build(mut commands: Commands, art: Res<Art>) {
@@ -240,6 +246,7 @@ fn navigate(
             }
             commands.insert_resource(Select::default());
         }
+        "Online" if go => commands.insert_resource(Online::default()),
         word @ ("Camera" | "Look" | "Music" | "Frame limit") if step != 0 => turn(word, step, &mut setup, &mut retro),
         "Controls" if go => commands.insert_resource(Pads::default()),
         "Quit" if go => {
