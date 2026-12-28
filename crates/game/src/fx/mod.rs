@@ -2,6 +2,7 @@
 //! fixed tick moves them, and each frame they are drawn into the [`batch`].
 
 mod bubble;
+mod hole;
 
 use crate::rig::{Body, Rig};
 use crate::{Happened, Match, Tick, Undone};
@@ -13,7 +14,7 @@ use dreamland_fight::{Action, Event, Fighter, Kind, Move};
 use std::f32::consts::TAU;
 
 pub fn plugin(app: &mut App) {
-    app.add_plugins(bubble::plugin)
+    app.add_plugins((bubble::plugin, hole::plugin))
         .init_resource::<Effects>()
         .add_systems(Startup, setup)
         .add_systems(FixedUpdate, collect.in_set(Tick).after(crate::tick))
@@ -636,6 +637,24 @@ fn cued(fx: &mut Effects, f: &Fighter, cue: Cue) {
             let c = if blue { BLUE * 0.8 } else { PALE };
             fx.ring(f.pos + Vec3::Y * 0.1, Vec3::Y, (0.15, 1.2), c, 14.0);
             fx.ring(f.pos - Vec3::Y * 0.1, Vec3::Y, (0.1, 0.7), c * 0.6, 18.0);
+            // One of those that take energy.
+            if f.kind == Kind::Ball && f.air_jumps + 2 < f.stats().air_jumps {
+                fx.burst(f.pos + Vec3::Y * 0.15, 0.7, 9);
+                fx.ring(f.pos + Vec3::Y * 0.05, Vec3::Y, (0.2, 1.6), BLUE, 14.0);
+            }
+        }
+        Cue::Warp => {
+            let at = f.local(Vec3::new(0.0, 0.85, 1.0), f.pos);
+            fx.ring(at, ahead, (1.3, 0.2), BLUE, 12.0);
+            fx.glint(at, 1.3, CORE);
+        }
+        // Down like a hammer.
+        Cue::Slam => {
+            let at = f.pos + Vec3::Y * 0.1;
+            fx.burst(at, 1.6, 18);
+            fx.ring(at, Vec3::Y, (0.3, 2.6), BLUE, 16.0);
+            fx.ring(at, Vec3::Y, (0.2, 1.7), PALE, 20.0);
+            fx.dust(f.pos, Vec3::ZERO, 14, 1.7);
         }
         // Slipped out of a long move: a pale ring left where it had hold of him.
         Cue::Slip => {
@@ -644,11 +663,6 @@ fn cued(fx: &mut Effects, f: &Fighter, cue: Cue) {
         }
         Cue::FastFall => fx.glint(f.centre(), 0.55, PALE * 2.0),
         Cue::Dodge if f.grounded => fx.dust(f.pos, Vec3::ZERO, 4, 0.7),
-        Cue::Fire if f.kind == Kind::Ball => {
-            fx.burst(f.centre(), 1.2, 14);
-            fx.ring(f.centre(), f.vel, (0.3, 2.0), BLUE, 15.0);
-            fx.dust(f.pos, -ahead, 6, 1.2);
-        }
         // The aerial finds nothing.
         Cue::NoSignal => {
             let top = f.pos + Vec3::Y * 1.45;
@@ -689,6 +703,12 @@ fn moving(fx: &mut Effects, i: usize, f: &Fighter, tick: u32) {
         Action::Hurt { .. } if f.grounded && speed > 0.05 && tick.is_multiple_of(2) => {
             fx.dust(f.pos, Vec3::ZERO, 1, 0.8);
         }
+        // The floor gives up its dust to the wormhole.
+        Action::Attack { m: Move::Bolt, .. } if f.grounded && tick.is_multiple_of(4) && dreamland_fight::ball::mouth(f).is_some() => {
+            let ahead = Vec3::new(f.facing.x, 0.0, f.facing.y);
+            let far = 1.8 + 2.0 * fx.dir().x.abs();
+            fx.dust(f.pos + ahead * far, -ahead, 1, 1.0);
+        }
         Action::Attack { m, .. } if charge_glow(f, m) && tick.is_multiple_of(3) => {
             // Drawn in toward the fighter.
             let d = fx.dir();
@@ -714,7 +734,6 @@ fn moving(fx: &mut Effects, i: usize, f: &Fighter, tick: u32) {
                 ..
             }
     ) && f.uses_energy()
-        || f.kind == Kind::Ball && matches!(f.action, Action::Attack { m: Move::Bolt, .. }) && (15..=34).contains(&f.frame)
         || f.kind == Kind::Ball && matches!(f.action, Action::Attack { m: Move::Discharge, .. }) && f.frame > 9;
     if electric {
         fx.trails[i].push((f.centre() - Vec3::Y * 0.2, tick));
@@ -734,6 +753,17 @@ fn new_frames(seen: Option<(Action, u16)>, now: (Action, u16), back: u32) -> std
 /// What comes at a certain frame of an action.
 fn beats(fx: &mut Effects, f: &Fighter, frame: u16) {
     match f.action {
+        Action::Attack { m: Move::Rise, .. } if f.kind == Kind::Ball => match frame {
+            6 => {
+                fx.burst(f.pos + Vec3::Y * 0.3, 1.3, 16);
+                fx.ring(f.pos + Vec3::Y * 0.08, Vec3::Y, (0.2, 2.2), BLUE, 16.0);
+            }
+            9 | 12 | 15 => fx.ring(f.centre() - f.vel * 2.0, f.vel, (0.4, 1.2), BLUE * 0.7, 12.0),
+            // The moment it hangs up there says what is coming.
+            dreamland_fight::ball::TOP => fx.glint(f.centre(), 1.8, CORE),
+            dreamland_fight::ball::DROPS => fx.ring(f.centre(), Vec3::Y, (0.5, 1.9), BLUE, 13.0),
+            _ => {}
+        },
         // Lightning carries him up: a strike where he stood, rings on the way, a burst at the top.
         Action::Attack { m: Move::Rise, .. } if f.uses_energy() => match frame {
             5 => {
@@ -1016,9 +1046,18 @@ fn draw(m: Res<Match>, fx: Res<Effects>, between: Res<crate::pace::Between>, rig
             }
         }
     }
+    for (i, f) in m.fight.fighters.iter().enumerate() {
+        if let Some((at, open, way)) = hole::inward(f, k - 1.0) {
+            draught(b, at, way, open, fx.tick as f32 + k, i as u32);
+        }
+    }
     for p in &m.fight.bolts {
         let mut r = Rand::new(beat, 5);
         let at = p.pos + p.vel * k;
+        if p.wave {
+            wave(b, &mut r, at, p.vel, (p.life as f32 / 6.0).min(1.0));
+            continue;
+        }
         let back = -p.vel.normalize_or_zero();
         b.streak(Cell::Streak, at + back * 2.4, at - back * 1.2, 0.34, NONE, BLUE);
         b.sprite(Cell::Glow, at, 0.95, 0.0, BLUE * 0.7, 0.1);
@@ -1028,6 +1067,58 @@ fn draw(m: Res<Match>, fx: Res<Effects>, between: Res<crate::pace::Between>, rig
             let d = (r.dir() + back * 0.8) * 0.75;
             arc(b, &mut r, at, at + d, 0.28, 0.9);
         }
+    }
+}
+
+/// Air on its way into a wormhole: thin streaks from all over in front of it, faster the closer.
+fn draught(b: &mut Batch, at: Vec3, way: Vec3, open: f32, tick: f32, seed: u32) {
+    const LINES: u32 = 16;
+    const LONG: f32 = 26.0;
+    let side = way.cross(Vec3::Y).normalize_or(Vec3::X);
+    for n in 0..LINES {
+        let age = tick / LONG + n as f32 / LINES as f32;
+        let mut r = Rand::new(age.floor() as u32, seed * 100 + n);
+        let (far, turn, wide) = (2.0 + 2.4 * r.f(), r.f() * std::f32::consts::TAU, 0.25 + 1.1 * r.f());
+        let along = |t: f32| {
+            let left = 1.0 - t * t;
+            let turn = turn + 2.6 * t * t;
+            at + way * (far * left) + (side * turn.cos() + Vec3::Y * turn.sin()) * (wide * left.max(0.12))
+        };
+        let t = age.fract();
+        let bright = open * (t * 4.0).min(1.0) * (0.25 + 0.75 * t);
+        b.streak(
+            Cell::Streak,
+            along((t - 0.13).max(0.0)),
+            along(t),
+            0.04,
+            NONE,
+            PALE.mix(&BLUE, t) * (1.3 * bright),
+        );
+    }
+    let mut r = Rand::new(tick as u32 / 3, 70 + seed);
+    for _ in 0..3 {
+        let turn = r.f() * std::f32::consts::TAU;
+        let on = |turn: f32, wide: f32| at + (side * turn.cos() + Vec3::Y * turn.sin()) * wide * open;
+        let (from, to) = (on(turn, 0.55), on(turn + 0.9, 0.8 + 0.4 * r.f()));
+        arc(b, &mut r, from, to, 0.25, 0.9);
+    }
+}
+
+/// A crest of lightning that runs along the floor.
+fn wave(b: &mut Batch, r: &mut Rand, at: Vec3, vel: Vec3, left: f32) {
+    let ahead = vel.normalize_or(Vec3::X);
+    let side = ahead.cross(Vec3::Y);
+    let floor = at - Vec3::Y * 0.3;
+    b.flat(Cell::Glow, floor, Vec3::Y, 1.5, 0.0, BLUE * (0.7 * left));
+    b.sprite(Cell::Glow, at, 0.8, 0.0, BLUE * (0.6 * left), 0.1);
+    b.streak(Cell::Streak, floor - ahead * 2.2, floor + ahead * 0.5, 0.3, NONE, BLUE * left);
+    for n in 0..5 {
+        let foot = floor + side * (n as f32 - 2.0) * 0.26 - ahead * (0.12 * (n as f32 - 2.0).abs());
+        // It leans the way it runs, like water about to break.
+        let top = foot + (Vec3::Y * (0.75 + 0.35 * r.f()) + ahead * 0.35 + r.dir() * 0.12) * (0.4 + 0.6 * left);
+        arc(b, r, foot, top, 0.22, 1.2 * left);
+        let tail = foot - ahead * (0.4 + 0.5 * r.f());
+        arc(b, r, foot, tail, 0.2, 0.7 * left);
     }
 }
 

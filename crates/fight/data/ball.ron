@@ -146,10 +146,7 @@
         ),
         // Draws itself together, and goes for them wherever they are.
         Bolt: (
-            total: 48, iasa: 46, landing_lag: 8, energy: 10,
-            hits: [
-                (frames: (15, 34), a: On(spine_02), b: On(spine_02), radius: 0.54, damage: 8, angle: 78, base: 50, growth: 56, electric: true, freeze: 2),
-            ],
+            total: 36, iasa: 33, landing_lag: 8, energy: 6,
         ),
         // Rolls off, and can jump out of it.
         Rush: (
@@ -158,12 +155,14 @@
                 (frames: (7, 30), a: On(spine_02), b: On(spine_02), radius: 0.56, damage: 7, angle: 76, base: 56, growth: 44, electric: true),
             ],
         ),
-        // A charge under its own feet. It gets back even when nobody can tell it to.
+        // Up on a charge with somebody or without, over at the top, and down like a hammer: a wave runs off from where
+        // it lands. It gets back even when nobody can tell it to.
         Rise: (
-            total: 44, iasa: 44, landing_lag: 16, energy: 10,
+            total: 60, iasa: 60, landing_lag: 22, energy: 12,
             hits: [
-                (frames: (5, 8), a: On(foot_l), b: On(foot_r), radius: 0.7, damage: 6, angle: 82, base: 56, growth: 50, electric: true),
-                (frames: (9, 22), a: On(spine_02), b: On(spine_02), radius: 0.56, damage: 4, angle: 76, base: 44, growth: 56, group: 1, electric: true),
+                (frames: (6, 9), a: On(spine_02), b: On(spine_02), radius: 0.72, damage: 4, angle: 88, base: 138, growth: 0, electric: true, drag: 14),
+                (frames: (19, 23), a: On(spine_02), b: On(spine_02), radius: 0.78, damage: 3, angle: 88, base: 30, growth: 20, group: 1, electric: true),
+                (frames: (32, 36), a: On(spine_02), b: On(spine_02), radius: 0.64, damage: 6, angle: -80, base: 40, growth: 40, group: 2, electric: true),
             ],
         ),
         // Winds up on the spot for as long as it is held, and lets go.

@@ -53,6 +53,8 @@ enum Plan {
     Step,
     Leap,
     Shoot,
+    /// The round one's: the wormhole, for as long as they are on their way into it.
+    Swallow,
     /// The round one's: at them along the ground, wound up first or not.
     Roll(bool),
     Fly,
@@ -128,20 +130,13 @@ impl Bot {
             && flat(o.pos).length() < o.arena.radius - 1.0
             && self.roll() < 0.3
         {
-            // Roll at them, wind up for it, or go for them through the air.
+            // Roll at them, wind up for it, or have them come here.
             let k = self.roll();
-            (
-                if !f.grounded {
-                    Plan::Shoot
-                } else if k < 0.45 {
-                    Plan::Roll(false)
-                } else if k < 0.7 {
-                    Plan::Roll(true)
-                } else {
-                    Plan::Shoot
-                },
-                30,
-            )
+            match k {
+                _ if gap < 3.6 && (k < 0.4 || !f.grounded) => (Plan::Swallow, 54),
+                k if k < 0.7 => (Plan::Roll(false), 30),
+                _ => (Plan::Roll(true), 30),
+            }
         } else if above && gap < 5.0 {
             // Keep moving under it, or wait behind a shield.
             (if self.roll() < 0.3 { Plan::Block } else { Plan::Sway }, 20)
@@ -468,7 +463,7 @@ impl Bot {
                 go(Vec2::ZERO, Vec2::ZERO, b::ATTACK)
             };
         }
-        if left > 14 && h > 1.7 && f.air_jumps > 0 && f.vel.y < 0.05 {
+        if left > 14 && h > 1.7 && f.next_jump().is_some() && f.vel.y < 0.05 {
             return go(
                 to.clamp_length_max(1.0),
                 Vec2::ZERO,
@@ -514,12 +509,12 @@ impl Bot {
             Action::Air | Action::Hurt { .. } if out && sinking && f.pos.y < 0.4 => {
                 // Without wings, drift in as far as it goes before spending anything.
                 let flies = f.kind == Kind::Third;
-                if f.air_jumps > 0 && (flies || f.pos.y < -0.4) {
+                if f.next_jump().is_some() && (flies || f.pos.y < -0.4) {
                     buttons |= self.tap(b::JUMP);
                 } else if f.kind == Kind::Third && f.energy > 10.0 {
                     // With no jumps left, a fresh press flies at once.
                     buttons |= self.tap(b::JUMP);
-                } else if f.pos.y < -1.8 && f.air_jumps == 0 && move_data(f.kind, Move::Rise).is_some_and(|d| d.energy < f.energy) {
+                } else if f.pos.y < -1.8 && f.next_jump().is_none() && move_data(f.kind, Move::Rise).is_some_and(|d| d.energy < f.energy) {
                     buttons |= b::JUMP | self.tap(b::SPECIAL);
                 }
             }
@@ -588,7 +583,32 @@ impl Policy for Bot {
             return i;
         }
 
+        // Being drawn in: run while it is far, and up close hit whoever does it.
+        if let Some(mouth) = ball::mouth(o)
+            && able
+            && !f.intangible()
+            && to.dot(o.facing) < 0.0
+            && (mouth - f.centre()).length() < ball::DRAWS
+        {
+            let awake = match self.level {
+                Level::Hard => 14,
+                Level::Normal => 24,
+                _ => 60,
+            };
+            if o.charge > awake {
+                let close = to.length() < 1.9;
+                let hit = if close { self.tap(b::ATTACK) } else { 0 };
+                self.last = hit;
+                return Input::new(if close { Vec2::ZERO } else { -dir }, Vec2::ZERO, hit);
+            }
+        }
         match f.action {
+            // Over the edge if it is near, else up, to go after them.
+            Action::Throwing { t } if t.warps() => {
+                let near = f.arena.radius - edge < 5.0 || o.percent > 80.0;
+                self.last = 0;
+                return Input::new(if near { -home } else { Vec2::ZERO }, if near { Vec2::ZERO } else { Vec2::Y }, 0);
+            }
             Action::Respawn if f.frame > 60 => stick = dir,
             Action::Down if f.frame > 20 => stick = home,
             Action::Held | Action::Dizzy => {
@@ -747,13 +767,24 @@ impl Policy for Bot {
                                 self.last = hit;
                                 return Input::new(stick, c, hit);
                             } else if up > 1.6 {
-                                let double = f.vel.y < 0.0 && f.air_jumps > 0;
+                                let double = f.vel.y < 0.0 && f.next_jump().is_some();
                                 buttons |= if double { self.tap(b::JUMP) } else { self.last & b::JUMP };
                             }
                         }
                         Plan::Shoot => {
                             if self.left == 26 {
                                 buttons |= b::SPECIAL;
+                            }
+                        }
+                        Plan::Swallow => {
+                            if self.left > 52 {
+                                stick = dir * 0.4;
+                            } else {
+                                buttons |= b::SPECIAL;
+                                let gone = to.length() > 4.4 || to.dot(f.facing) < 0.0 || o.pos.y - f.pos.y > 2.2;
+                                if gone && f.charge > 0 {
+                                    self.left = 0;
+                                }
                             }
                         }
                         Plan::Roll(wound) => {

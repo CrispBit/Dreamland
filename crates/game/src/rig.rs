@@ -466,7 +466,8 @@ pub fn bend(
             continue;
         };
         // Blink while untouchable after a respawn.
-        let shown = a.f.action != Action::Out && (a.f.invuln == 0 || !a.f.grounded || cast.time % 8 < 5);
+        let gone = a.f.there.1 < 0.03 && a.f.there.0 < 0.2;
+        let shown = a.f.action != Action::Out && !gone && (a.f.invuln == 0 || !a.f.grounded || cast.time % 8 < 5);
         // In a corner the camera has nowhere to go but into him.
         let shown = shown && (a.live || eye.distance(a.f.pos + Vec3::Y * 1.4) > 0.75);
         *vis = if shown { Visibility::Inherited } else { Visibility::Hidden };
@@ -493,10 +494,12 @@ pub fn bend(
         };
         solve(&r.plan, r.hips, &p, &extra, &mut r.posed);
 
+        // Through a wormhole they get smaller and smaller, about their middle, and bigger again.
+        let there = (a.f.there.0 + (a.f.there.1 - a.f.there.0) * k).max(0.02);
         let whole = Transform {
-            translation: r.pos.0.lerp(r.pos.1, k),
+            translation: r.pos.0.lerp(r.pos.1, k) + Vec3::Y * ((a.f.centre().y - a.f.pos.y) * (1.0 - there)),
             rotation: Quat::from_rotation_y(y.yaw.0 + (y.yaw.1 - y.yaw.0) * k),
-            scale: y.stretch.0.lerp(y.stretch.1, k),
+            scale: y.stretch.0.lerp(y.stretch.1, k) * there,
         };
         // Cloth and hair hang still while a hit freezes the picture.
         let dt = if cast.still || a.f.hitlag > 0 { 0.0 } else { time.delta_secs() };

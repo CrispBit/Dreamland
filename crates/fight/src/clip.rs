@@ -227,8 +227,8 @@ fn shown(f: &Fighter, manner: Manner, phase: f32, time: u32) -> Option<Shown> {
                 (Forward | Back, true) => "ThrowOut",
                 (Up, true) => "ThrowUp",
                 (Down, true) => "ThrowDown",
-                (Forward | Back | AirSide, _) => "ThrowOutAir",
-                (Up | AirUp, _) => "ThrowUpAir",
+                (Forward | Back | AirSide | WarpAhead | WarpBack, _) => "ThrowOutAir",
+                (Up | AirUp | WarpUp, _) => "ThrowUpAir",
                 (Down | AirDown, _) => "ThrowDownAir",
             };
             at(name, frame, 2)

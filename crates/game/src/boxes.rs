@@ -6,7 +6,6 @@ use crate::Match;
 use bevy::prelude::*;
 use dreamland_fight::World as Fight;
 use dreamland_fight::shape::Solid;
-use dreamland_fight::world::BOLT_RADIUS;
 
 #[derive(Resource)]
 struct Show(bool);
@@ -68,7 +67,7 @@ fn draw(show: Res<Show>, m: Res<Match>, mut g: Gizmos) {
     }
     for p in &m.fight.bolts {
         let [a, b] = p.ends();
-        outline(&mut g, &Solid::round(a, b, BOLT_RADIUS), Color::srgb(1.0, 0.1, 0.1));
+        outline(&mut g, &Solid::round(a, b, p.radius()), Color::srgb(1.0, 0.1, 0.1));
     }
 }
 

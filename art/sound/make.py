@@ -183,10 +183,17 @@ SOUNDS = {
     "tech": lambda: mix((0, whoosh(.2, 600, 1800, .2)), (0, tone(.22, (880, 1320), .05) * .35)),
     "bolt": lambda: room(mix((0, sweep(T(.3), 2600, 300, .06) * decay(T(.3), .09) * .6), (0, shock(.36, .9))), .3, .14),
     "rush": lambda: room(mix((0, shock(.55, .9) * .7), (0, whoosh(.5, 300, 2600, .3) * 1.4)), .4, .16),
+    # In: air and pitch run away downwards, a gap, and out again the other way.
+    "warp": lambda: room(mix((0, whoosh(.3, 2400, 200, .7)), (0, sweep(T(.3), 900, 60, .1) * decay(T(.3), .14) * .8),
+                             (.2, whoosh(.24, 250, 3000, .8) * .9), (.2, sweep(T(.24), 70, 700, .16) * decay(T(.24), .2, .12) * .6)), .5, .24),
+    "slam": lambda: room(mix((0, punch(1)), (0, shock(.6, 1.1) * .7), (0, sweep(T(.7), 140, 30, .1) * decay(T(.7), .22)),
+                             (.03, band(noise(.5), 90, 1400) * decay(T(.5), .12) * .6)), .6, .22),
     "discharge": lambda: room(mix((0, punch(1) * .7), (0, shock(.9, 1.5)), (0, sweep(T(.7), 700, 40, .12) * decay(T(.7), .2) * .8)), .8, .3),
     "fly_start": lambda: room(mix((0, shock(.4, .8) * .7), (0, sweep(T(.5), 90, 340, .2) * decay(T(.5), .16, .03) * .5), (0, whoosh(.5, 250, 1700, .3))), .4, .15),
     "fly_loop": lambda: loop(band(buzz(1.72, 86, .02), 60, 1400) * .35 + crackle(1.72, 34) * .55 + band(noise(1.72), 200, 900) * .25),
     "rotor_loop": lambda: loop(band(noise(1.72), 120, 1500) * (.35 + .65 * np.maximum(0, np.sin(2 * np.pi * 25 * T(1.72))) ** 3)),
+    "hole_loop": lambda: loop(band(noise(1.72), 180, 1100) * (.7 + .3 * np.sin(2 * np.pi * 4 * T(1.72))) + band(buzz(1.72, 55, .02), 40, 500) * .35
+                              + crackle(1.72, 16) * .3),
     "charge": lambda: loop(np.sin(2 * np.pi * 220 * T(1.12)) * .25 + band(buzz(1.12, 110), 100, 2600) * .3 + crackle(1.12, 50) * .5),
     "warning": lambda: tone(.16, (740,), .05) * .7,
     "blackout": lambda: room(mix((0, sweep(T(1.2), 620, 36, .3) * decay(T(1.2), .4) * .8), (0, band(buzz(1.0, 60), 40, 900) * decay(T(1.0), .3) * .4)), .6, .25),
@@ -205,7 +212,7 @@ SOUNDS = {
 }
 # How loud each peaks, so a jab never drowns out a knockout.
 LEVEL = {"step": .34, "step_metal": .46, "swing_light": .30, "swing_medium": .38, "swing_heavy": .5, "jump": .32, "air_jump": .4, "land": .4,
-         "dash": .34, "dodge": .34, "menu_move": .3, "menu_ok": .45, "menu_back": .4, "fly_loop": .35, "rotor_loop": .3, "charge": .32,
+         "dash": .34, "dodge": .34, "menu_move": .3, "menu_ok": .45, "menu_back": .4, "fly_loop": .35, "rotor_loop": .3, "hole_loop": .42, "warp": .7, "charge": .32,
          "warning": .35, "shield_up": .66, "ledge": .45, "hit_light": .66, "hit_medium": .8, "bolt": .56, "rush": .52, "hit_shock": .66, "fly_start": .7, "hit_metal": .95, "land_metal": .55, "tech": .45, "grab": .55, "respawn": .4, "count": .55}
 
 

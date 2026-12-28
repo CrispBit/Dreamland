@@ -1873,30 +1873,139 @@ fn ball_at(gap: f32) -> World {
     w
 }
 
+/// What the first one does with the wormhole held, and the other with `foe`: the last world, and whether it swallowed.
+fn sucked(gap: f32, frames: usize, foe: Input, stick: Vec2) -> (World, bool) {
+    let mut w = ball_at(gap);
+    let mut gone = false;
+    for _ in 0..frames {
+        let way = if gone { stick } else { Vec2::ZERO };
+        w.step([Input::new(way, Vec2::ZERO, if gone { 0 } else { b::SPECIAL }), foe]);
+        gone |= matches!(w.fighters[0].action, Action::Throwing { .. });
+    }
+    (w, gone)
+}
+
 #[test]
-fn the_round_one_goes_for_them_by_itself() {
-    // On the ground across from it, and up in the air: it bends after them, and bounces off.
-    for high in [0.0, 2.2] {
-        let mut w = ball_at(4.5);
-        let ev = run(&mut w, 60, |i| [press(if i == 0 { b::SPECIAL } else { 0 }), NONE]);
-        if high == 0.0 {
-            assert!(hit(&ev, 1));
-            assert!(w.fighters[0].energy < 60.0);
-        }
-        let mut w = ball_at(4.5);
-        let mut struck = false;
-        for i in 0..50 {
-            w.fighters[1].pos.y = w.fighters[1].pos.y.max(high);
-            w.step([press(if i == 0 { b::SPECIAL } else { 0 }), NONE]);
+fn the_wormhole_draws_them_in() {
+    // Whoever stands there goes in, behind a shield too. Whoever runs gets away, and too far off nothing happens.
+    assert!(sucked(2.6, 90, NONE, Vec2::ZERO).1);
+    assert!(sucked(1.8, 90, press(b::SHIELD), Vec2::ZERO).1);
+    let (w, gone) = sucked(2.8, 60, toward(1.0, 0.0, 0), Vec2::ZERO);
+    assert!(!gone && w.fighters[1].pos.x > 3.0, "{gone} {}", w.fighters[1].pos);
+    let (w, gone) = sucked(7.0, 90, NONE, Vec2::ZERO);
+    assert!(!gone && (w.fighters[1].pos.x - 3.5).abs() < 0.05);
+    // It takes energy, and never all of it.
+    assert!((1.0..60.0).contains(&w.fighters[0].energy));
+}
+
+#[test]
+fn the_wormhole_lets_them_out_where_the_stick_says() {
+    for (stick, x, y) in [(Vec2::ZERO, 1.0, 0.0), (Vec2::NEG_X, -1.0, 0.0), (Vec2::Y, 0.0, 1.0)] {
+        let mut w = ball_at(2.0);
+        let (mut from, mut hurt) = (None, false);
+        for _ in 0..110 {
+            let inside = matches!(w.fighters[0].action, Action::Throwing { .. });
+            let up = Input::new(
+                if inside { stick } else { Vec2::ZERO },
+                Vec2::ZERO,
+                if inside { 0 } else { b::SPECIAL },
+            );
+            // Up is up in the picture, whichever way that lies on the ground.
+            let up = if inside && y > 0.0 {
+                Input::new(Vec2::ZERO, Vec2::Y, 0)
+            } else {
+                up
+            };
+            w.step([up, NONE]);
+            let (f, o) = (&w.fighters[0], &w.fighters[1]);
+            if inside && f.frame == 10 {
+                assert_eq!(o.there.1, 0.0, "still to be seen");
+            }
             if hit(&w.events, 1) {
-                struck = true;
+                from = Some(o.pos - f.pos);
+                hurt = o.percent > 0.0 && o.there.1 == 1.0;
                 break;
             }
         }
-        assert!(struck, "missed at {high}");
-        run(&mut w, 14, |_| [NONE; 2]);
-        assert!(w.fighters[0].vel.y > 0.0 || w.fighters[0].pos.y > 0.5);
+        let from = from.expect("never let go");
+        assert!(hurt);
+        assert!(
+            if x == 0.0 {
+                from.y > 1.2 && from.x.abs() < 0.3
+            } else {
+                from.x * x > 0.9
+            },
+            "{stick} {from}"
+        );
     }
+}
+
+#[test]
+fn two_wormholes_swallow_nobody() {
+    let mut w = level(World::new([Kind::Ball; 2]));
+    for (f, x) in w.fighters.iter_mut().zip([-1.4, 1.4]) {
+        f.pos = Vec3::new(x, 0.0, 0.0);
+    }
+    run(&mut w, 30, |_| [NONE; 2]);
+    for _ in 0..100 {
+        w.step([press(b::SPECIAL); 2]);
+        assert!(
+            w.fighters
+                .iter()
+                .all(|f| !matches!(f.action, Action::Throwing { .. } | Action::Held))
+        );
+    }
+}
+
+#[test]
+fn the_round_one_jumps_five_times_in_the_air() {
+    let jumps = |energy: f32| {
+        let mut w = ball_at(6.0);
+        (w.fighters[0].pos.y, w.fighters[0].grounded, w.fighters[0].action) = (3.0, false, Action::Air);
+        w.fighters[0].energy = energy;
+        let (mut n, mut spent) = (0, vec![]);
+        for i in 0..160 {
+            if energy < 10.0 {
+                w.fighters[0].energy = energy; // it comes back by itself
+            }
+            if w.fighters[0].grounded {
+                break;
+            }
+            let before = w.fighters[0].energy;
+            w.step([press(if i % 16 == 0 { b::JUMP } else { 0 }), NONE]);
+            if w.events.contains(&Event::Fighter { who: 0, cue: Cue::AirJump }) {
+                n += 1;
+                spent.push(before - w.fighters[0].energy > 1.0);
+            }
+        }
+        (n, spent)
+    };
+    // The last three take a little, and without it there are only two. None of them ever blacks it out.
+    assert_eq!(jumps(60.0), (5, vec![false, false, true, true, true]));
+    assert_eq!(jumps(4.0).0, 2);
+}
+
+#[test]
+fn the_round_one_comes_down_with_a_wave() {
+    let mut w = ball_at(4.0);
+    let (mut top, mut wave, mut struck) = (0.0f32, false, false);
+    for i in 0..110 {
+        w.step([press(if i < 2 { b::JUMP | b::SPECIAL } else { 0 }), NONE]);
+        top = top.max(w.fighters[0].pos.y);
+        wave |= w.bolts.iter().any(|b| b.wave);
+        struck |= hit(&w.events, 1);
+    }
+    assert!((3.5..5.5).contains(&top) && wave && struck, "{top} {wave} {struck}");
+    assert!(w.fighters[0].grounded && w.bolts.is_empty());
+    // Past the edge it does not throw itself down.
+    let mut w = ball_at(4.0);
+    let edge = w.fighters[0].arena.radius;
+    (w.fighters[0].pos, w.fighters[0].grounded, w.fighters[0].action) = (Vec3::new(-edge - 3.0, -1.0, 0.0), false, Action::Air);
+    for i in 0..60 {
+        w.step([press(if i < 2 { b::JUMP | b::SPECIAL } else { 0 }), NONE]);
+        assert!(w.fighters[0].vel.y > -0.4);
+    }
+    assert_eq!(w.fighters[0].action, Action::Helpless);
 }
 
 #[test]

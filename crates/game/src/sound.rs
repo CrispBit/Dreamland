@@ -10,7 +10,7 @@ use dreamland_fight::fighter::{Cue, flat};
 use dreamland_fight::{Action, Event, Fighter, Kind, Move};
 use std::f32::consts::PI;
 
-const NAMES: [&str; 41] = [
+const NAMES: [&str; 43] = [
     "hit_light",
     "hit_medium",
     "hit_heavy",
@@ -37,6 +37,8 @@ const NAMES: [&str; 41] = [
     "tech",
     "bolt",
     "rush",
+    "warp",
+    "slam",
     "discharge",
     "fly_start",
     "warning",
@@ -95,6 +97,7 @@ enum Source {
     Flight,
     Rotor,
     Charge,
+    Hole,
 }
 
 pub fn plugin(app: &mut App) {
@@ -114,6 +117,7 @@ fn load(mut commands: Commands, assets: Res<AssetServer>) {
         (Source::Flight, "fly_loop"),
         (Source::Rotor, "rotor_loop"),
         (Source::Charge, "charge"),
+        (Source::Hole, "hole_loop"),
     ] {
         commands.spawn((
             Hum(h, 0.0),
@@ -256,7 +260,8 @@ fn cued(f: &Fighter, cue: Cue, say: &mut impl FnMut(&'static str, f32, f32)) {
         Cue::FastFall => say("swing_light", 0.35, 0.05),
         Cue::Tech => say("tech", 0.7, 0.05),
         Cue::FlyStart => say("fly_start", 0.8, 0.05),
-        Cue::Fire if f.kind == Kind::Ball => say("rush", 0.95, 0.06),
+        Cue::Warp => say("warp", 0.95, 0.04),
+        Cue::Slam => say("slam", 1.0, 0.04),
         Cue::Fire => say("bolt", 0.85, 0.07),
         Cue::NoSignal => say("warning", 0.7, 0.0),
         Cue::Discharge(_) => say("discharge", 1.0, 0.03),
@@ -340,6 +345,7 @@ fn hum(m: Option<Res<Match>>, mut q: Query<(&mut Hum, Option<&mut AudioSink>)>, 
             let on = match h.0 {
                 Source::Flight => any(&|f| f.uses_energy() && f.action == Action::Fly),
                 Source::Rotor => any(&|f| f.aloft() && !matches!(f.action, Action::Out | Action::Dizzy | Action::Down)),
+                Source::Hole => any(&|f| dreamland_fight::ball::mouth(f).is_some()),
                 Source::Charge => any(&|f| {
                     let smash = f.move_data().is_some_and(|(_, d)| f.frame <= d.charge_at);
                     matches!(f.action, Action::Attack { .. }) && f.charge > 3 && smash
@@ -357,6 +363,7 @@ fn hum(m: Option<Res<Match>>, mut q: Query<(&mut Hum, Option<&mut AudioSink>)>, 
                 Source::Flight => "fly_loop",
                 Source::Rotor => "rotor_loop",
                 Source::Charge => "charge",
+                Source::Hole => "hole_loop",
             };
             plan.hear("level", name, h.1, 1.0);
         } else if let Some(mut sink) = sink {

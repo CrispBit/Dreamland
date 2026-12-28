@@ -258,6 +258,10 @@ pub struct Fighter {
     /// Held by a move of many hits: frames left, and where, from the feet of whoever does it.
     pub dragged: u16,
     pub drag: Vec3,
+    /// How a wormhole moves it on this frame. Set by the world.
+    pub wind: Vec3,
+    /// How much of it is there, on the last frame and on this: less while it goes through one.
+    pub there: (f32, f32),
     /// Hits taken in a row without a chance to act, and the damage they did.
     pub strung: u8,
     pub strung_damage: f32,
@@ -290,8 +294,12 @@ pub enum Cue {
     Slip,
     /// A shield held up until it broke by itself.
     WornOut,
-    /// Too far away for the remote.
+    /// Too far away for the remote, or no energy left for another jump.
     NoSignal,
+    /// Swallowed somebody.
+    Warp,
+    /// Came down so hard that a wave runs off along the floor.
+    Slam,
 }
 
 fn bit(i: usize) -> u8 {
@@ -371,6 +379,8 @@ impl Fighter {
             flail: 0.0,
             nudged: 0.0,
             foreseen: Vec3::ZERO,
+            wind: Vec3::ZERO,
+            there: (1.0, 1.0),
             dragged: 0,
             drag: Vec3::ZERO,
             strung: 0,
@@ -432,6 +442,16 @@ impl Fighter {
     pub fn local(&self, at: Vec3, origin: Vec3) -> Vec3 {
         let (r, f) = (self.right(), self.facing);
         origin + Vec3::new(r.x * at.x + f.x * at.z, at.y, r.y * at.x + f.y * at.z)
+    }
+
+    /// Where the wormhole opens again to let somebody out.
+    pub fn exit(&self, t: Throw) -> Vec3 {
+        let at = match t {
+            Throw::WarpUp => Vec3::new(0.0, 2.7, 0.0),
+            Throw::WarpBack => Vec3::new(0.0, 1.1, -1.4),
+            _ => Vec3::new(0.0, 1.1, 1.4),
+        };
+        self.local(at, self.pos)
     }
 
     /// Move the body on by a frame.
@@ -1090,10 +1110,17 @@ impl Fighter {
             return;
         }
         let s = self.stats();
-        if self.buffered(b::JUMP) && self.air_jumps > 0 {
+        if self.pressed(b::JUMP) && self.air_jumps > 0 && self.next_jump().is_none() {
+            self.eat(b::JUMP);
+            self.events.push(Cue::NoSignal);
+        }
+        if self.buffered(b::JUMP)
+            && let Some((up, cost)) = self.next_jump()
+        {
             self.eat(b::JUMP);
             self.air_jumps -= 1;
-            self.vel.y = s.air_jump;
+            self.add_energy(-cost);
+            self.vel.y = up;
             let v = self.input.stick() * s.air_speed;
             (self.vel.x, self.vel.z) = (v.x, v.y);
             self.fast_fall = false;
@@ -1121,6 +1148,23 @@ impl Fighter {
         if self.input.held(b::DOWN) && self.fast_fall {
             self.drop_through = 2;
         }
+    }
+
+    /// How fast up another jump in the air would go, and the energy it takes. None if there is none left, or
+    /// not enough for it: a jump never blacks it out.
+    pub fn next_jump(&self) -> Option<(f32, f32)> {
+        let s = self.stats();
+        if self.air_jumps == 0 {
+            return None;
+        }
+        let (up, cost) = match self.kind {
+            Kind::Ball => {
+                let (up, cost) = ball::JUMPS[(s.air_jumps - self.air_jumps) as usize];
+                (up * U, cost)
+            }
+            _ => (s.air_jump, 0.0),
+        };
+        (cost == 0.0 || self.energy > cost + 1.0).then_some((up, cost))
     }
 
     /// Down, once past the top of a jump, drops at full speed, attacking or not. Pressing it a few
@@ -1228,7 +1272,8 @@ impl Fighter {
         } else {
             Move::Bolt
         };
-        if move_data(self.kind, m).is_none() || matches!(m, Move::Rush | Move::Bolt) && self.rushed {
+        let spent = self.rushed && (m == Move::Rush || m == Move::Bolt && self.kind != Kind::Ball);
+        if move_data(self.kind, m).is_none() || spent {
             return false;
         }
         self.eat(b::SPECIAL);
@@ -1267,10 +1312,10 @@ impl Fighter {
             let most = if special { data.energy } else { (self.energy - 1.0).max(0.0) };
             self.add_energy(-data.energy.min(most));
         }
-        // Once until it stands again. The round one leaves the ground by itself to go after somebody.
+        // Once until it stands again.
         let once = match self.kind {
             Kind::Third => m == Move::Rush,
-            Kind::Ball => m == Move::Bolt || m == Move::Rush && !self.grounded,
+            Kind::Ball => m == Move::Rush && !self.grounded,
             _ => false,
         };
         if once {
@@ -1315,7 +1360,7 @@ impl Fighter {
                     return self.start_attack(next, false);
                 }
             }
-            _ if self.kind == Kind::Ball && self.as_a_ball(m, target) => {}
+            _ if self.kind == Kind::Ball && self.as_a_ball(m) => {}
             Move::Bolt if self.kind == Kind::Third && self.frame == 12 => self.events.push(Cue::Fire),
             Move::Rush if self.kind == Kind::Flyer => {
                 if self.frame < 16 {
@@ -1460,7 +1505,7 @@ impl Fighter {
     }
 
     /// The attacks that are the whole ball. False for the others.
-    fn as_a_ball(&mut self, m: Move, target: Option<Vec3>) -> bool {
+    fn as_a_ball(&mut self, m: Move) -> bool {
         let ahead = Vec3::new(self.facing.x, 0.0, self.facing.y);
         // The first moment after it has hit somebody, and only once.
         let struck = self.hit_groups != 0 && !self.combo;
@@ -1477,34 +1522,19 @@ impl Fighter {
             return true;
         }
         match m {
+            // The wormhole. What it does to others is up to the world.
             Move::Bolt => {
-                if struck {
-                    // Off them again, and free to go on.
-                    self.combo = true;
-                    self.vel = ahead * 0.5 * U + Vec3::Y * 2.3 * U;
-                } else if self.combo || self.frame > 34 {
-                    self.vel *= 0.94;
-                } else if self.frame < 15 {
-                    self.vel *= 0.8;
-                    if self.frame == 4 {
-                        self.grounded = false;
-                    }
-                    if self.frame >= 4 {
-                        self.vel.y = 0.35 * U;
-                    }
-                    if let Some(t) = target {
-                        self.turn_to(flat(t - self.pos));
-                    }
-                } else {
-                    let to = target.map(|t| t - self.pos).filter(|t| t.length() < 7.5);
-                    if self.frame == 15 {
-                        self.events.push(Cue::Fire);
-                        self.vel = to.map_or(ahead - Vec3::Y * 0.4, |t| t).normalize_or(ahead) * 3.3 * U;
-                    } else if let Some(t) = to {
-                        // It bends after them, but not round a corner.
-                        let v = self.vel.lerp(t.normalize_or(ahead) * 3.3 * U, 0.10);
-                        self.vel = v.normalize_or(ahead) * 3.3 * U;
-                    }
+                let wanted = self.charge < ball::OPEN.0 || self.input.held(b::SPECIAL) && self.energy > 4.0;
+                if self.frame == ball::OPENS && wanted && self.charge < ball::OPEN.1 {
+                    self.charge += 1;
+                    self.frame -= 1;
+                    self.add_energy(-0.18_f32.min((self.energy - 1.0).max(0.0)));
+                }
+                if !self.grounded {
+                    self.vel.x *= 0.96;
+                    self.vel.z *= 0.96;
+                    self.vel.y = self.vel.y.max(-1.1 * U);
+                    self.fast_fall = false;
                 }
             }
             Move::Rush => {
@@ -1542,13 +1572,31 @@ impl Fighter {
                     self.set(Action::JumpSquat { short: false });
                 }
             }
+            // Up, over, and down on them. Only where there is a floor: past the edge it opens up again, to steer back.
             Move::Rise => {
-                if self.frame < 5 {
+                if self.frame < 6 {
                     self.vel *= 0.7;
-                } else if self.frame == 5 {
-                    let s = self.input.stick() * 2.1 * U;
+                } else if self.frame == 6 {
+                    let s = self.input.stick() * 1.7 * U;
                     self.grounded = false;
-                    self.vel = Vec3::new(s.x, 4.5 * U, s.y);
+                    self.vel = Vec3::new(s.x, 3.4 * U, s.y);
+                } else if (ball::TOP..ball::DROPS).contains(&self.frame) {
+                    self.vel *= 0.62;
+                } else if self.frame == ball::DROPS {
+                    if self.pos.y < 0.0 || !self.arena.over_main(self.pos) {
+                        self.set(Action::Helpless);
+                        return true;
+                    }
+                    self.vel = ahead * 0.35 * U - Vec3::Y * 4.4 * U;
+                } else if self.frame == ball::DROPPING && !self.grounded {
+                    if self.pos.y < -0.5 {
+                        self.set(Action::Helpless);
+                        return true;
+                    }
+                    self.frame -= 1;
+                }
+                if self.frame >= ball::TOP && self.input.held(b::DOWN) {
+                    self.drop_through = 2; // right down to the floor
                 }
             }
             Move::Dair => {
@@ -1679,7 +1727,8 @@ impl Fighter {
                         self.vel.y -= s.gravity;
                     }
                 }
-                Action::Attack { m: Move::Bolt, .. } if self.kind == Kind::Ball && self.frame <= 34 && self.hit_groups == 0 => {}
+                // Over the top and down again, it goes just where it is thrown.
+                Action::Attack { m: Move::Rise, .. } if self.kind == Kind::Ball && self.frame >= ball::TOP => {}
                 Action::Attack { m: Move::Rush, .. }
                     if self.frame <= 24 && self.kind != Kind::Ball || (self.kind == Kind::Flyer && self.frame <= 36) => {}
                 // Holding on to somebody, both hang there.
@@ -1737,7 +1786,7 @@ impl Fighter {
             let fade = if self.grounded { s.traction * 1.2 } else { 0.051 * U };
             self.knock *= (k - fade).max(0.0) / k;
         }
-        let mut next = self.pos + self.vel + self.knock;
+        let mut next = self.pos + self.vel + self.knock + self.wind;
         if self.grounded {
             next.y = self.pos.y;
             if self.knock.y > 0.0 {
@@ -1839,12 +1888,15 @@ impl Fighter {
         self.events.push(Cue::Land);
         match self.action {
             Action::Attack { m: Move::Rise, .. } => {
+                if self.kind == Kind::Ball && self.frame >= ball::DROPS {
+                    self.events.push(Cue::Slam);
+                }
                 let lag = move_data(self.kind, Move::Rise).map_or(16, |d| d.landing_lag);
                 self.set(Action::Land { lag });
             }
-            // Rolls on.
+            // Rolls on, or goes on drawing them in.
             Action::Attack {
-                m: m @ (Move::Rush | Move::Discharge),
+                m: m @ (Move::Rush | Move::Discharge | Move::Bolt),
                 air: true,
             } if self.kind == Kind::Ball => {
                 self.action = Action::Attack { m, air: false };

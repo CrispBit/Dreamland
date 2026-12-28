@@ -113,7 +113,7 @@ pub fn name(kind: Kind) -> &'static str {
         Kind::Third => "???",
         Kind::Robot => "Robot",
         Kind::Flyer => "Flying robot",
-        Kind::Ball => "Dreamland",
+        Kind::Ball => "Orb",
     }
 }
 

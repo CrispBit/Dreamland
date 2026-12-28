@@ -5,7 +5,7 @@ use crate::fighter::{Action, Cue, Fighter, GRAB_REST, START_ENERGY, flat};
 use crate::pose::Manner;
 use crate::shape::Solid;
 use crate::stage::Arena;
-use crate::{Input, button as b, stage};
+use crate::{Input, ball, button as b, stage};
 use glam::{Vec2, Vec3};
 use serde::Serialize;
 
@@ -15,6 +15,8 @@ pub struct Projectile {
     pub pos: Vec3,
     pub vel: Vec3,
     pub life: u16,
+    /// Runs along the floor, until there is none.
+    pub wave: bool,
 }
 
 impl Projectile {
@@ -22,10 +24,15 @@ impl Projectile {
     pub fn ends(&self) -> [Vec3; 2] {
         [self.pos, self.pos - self.vel.normalize_or_zero() * BOLT_LENGTH]
     }
+
+    pub fn radius(&self) -> f32 {
+        if self.wave { WAVE_RADIUS } else { BOLT_RADIUS }
+    }
 }
 
 pub const BOLT_RADIUS: f32 = 0.22;
 pub const BOLT_LENGTH: f32 = 0.4;
+pub const WAVE_RADIUS: f32 = 0.42;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub enum Event {
@@ -266,8 +273,11 @@ impl World {
             (o.alive() && o.action != Action::Out).then_some(o.pos)
         });
         let pulls = [0, 1].map(|i| self.pull(i));
+        let winds = [0, 1].map(|i| self.wind(i));
         for (i, target) in targets.into_iter().enumerate() {
             let f = &mut self.fighters[i];
+            f.wind = winds[i];
+            f.there = (f.there.1, 1.0);
             if let Some(vel) = pulls[i] {
                 f.vel = vel;
             }
@@ -290,6 +300,7 @@ impl World {
         }
         self.attacks();
         self.grabs();
+        self.swallows();
         self.cues();
         self.move_bolts();
         self.knockouts();
@@ -352,6 +363,98 @@ impl World {
             return None;
         }
         Some(o.vel + (o.pos + f.drag - f.pos) * PULL)
+    }
+
+    /// How the other's wormhole moves `i`.
+    fn wind(&self, i: usize) -> Vec3 {
+        let (f, o) = (&self.fighters[i], &self.fighters[1 - i]);
+        let Some(mouth) = ball::mouth(o) else { return Vec3::ZERO };
+        let loose = !f.intangible()
+            && f.alive()
+            && !matches!(
+                f.action,
+                Action::Held | Action::Holding { .. } | Action::Throwing { .. } | Action::Ledge | Action::Climb { .. }
+            );
+        // Only what is in front of it.
+        let before = flat(f.pos - o.pos).dot(o.facing) > 0.0;
+        if loose && before { ball::draft(mouth, f) } else { Vec3::ZERO }
+    }
+
+    /// Whoever gets as far as the wormhole goes in, shield or not.
+    fn swallows(&mut self) {
+        let caught = [0, 1].map(|i| {
+            let (f, o) = (&self.fighters[i], &self.fighters[1 - i]);
+            let Some(mouth) = ball::mouth(f).filter(|_| f.hitlag == 0) else {
+                return false;
+            };
+            !o.intangible()
+                && o.alive()
+                && o.grab_proof == 0
+                && !matches!(o.action, Action::Held | Action::Holding { .. } | Action::Throwing { .. })
+                // Two of them: neither goes into the other's.
+                && ball::mouth(o).is_none()
+                && (o.centre() - mouth).length() < ball::SWALLOWS
+        });
+        let Some(i) = [0, 1].into_iter().find(|i| caught[*i]) else {
+            return;
+        };
+        self.hold(1 - i);
+        self.fighters[1 - i].grounded = false;
+        let f = &mut self.fighters[i];
+        f.set(Action::Throwing { t: Throw::WarpAhead });
+        f.fast_fall = false;
+        f.vel.y = f.vel.y.max(0.0);
+        f.events.push(Cue::Warp);
+    }
+
+    /// `i` is caught, whatever it was doing.
+    fn hold(&mut self, i: usize) {
+        let o = &mut self.fighters[i];
+        if matches!(o.action, Action::Blackout { .. }) {
+            // Cut short, so it must not start over when they are let go.
+            o.energy = START_ENERGY;
+        }
+        o.set(Action::Held);
+        o.hitlag = 0;
+        o.dragged = 0;
+        o.mash = 0;
+    }
+
+    /// The way through the wormhole, for `j`: smaller and smaller into it, gone, and out of where it opens next.
+    fn warp(&mut self, i: usize, j: usize) {
+        let f = &mut self.fighters[i];
+        if f.frame == WARP.1 {
+            let (s, c) = (f.input.stick(), f.input.cstick());
+            let t = if f.up > crate::fighter::UP || c.y > 0.6 || f.input.held(b::JUMP) {
+                Throw::WarpUp
+            } else if s.dot(f.facing) < -0.4 {
+                Throw::WarpBack
+            } else {
+                Throw::WarpAhead
+            };
+            f.action = Action::Throwing { t };
+        }
+        let Action::Throwing { t } = f.action else { return };
+        let frame = f.frame as f32;
+        let (gone, opens) = (WARP.0 as f32, WARP.2 as f32);
+        let at = if f.frame < WARP.1 {
+            f.local(Vec3::new(0.0, 0.85, 1.0), f.pos)
+        } else {
+            f.exit(t)
+        };
+        let there = if f.frame < WARP.1 {
+            1.0 - frame / gone
+        } else {
+            (frame - opens) / (t.release() as f32 - opens)
+        };
+        let face = -f.facing;
+        let o = &mut self.fighters[j];
+        o.there.1 = there.clamp(0.0, 1.0);
+        let to = at - Vec3::Y * (o.centre().y - o.pos.y);
+        // Drawn the last bit of the way, not put there.
+        o.pos = if frame < gone { o.pos.lerp(to, 0.45) } else { to };
+        o.prev = if frame < gone { o.prev } else { o.pos };
+        o.facing = face;
     }
 
     /// Fighters are solid to each other on the ground.
@@ -612,16 +715,9 @@ impl World {
             return;
         };
         let high = (!self.fighters[i].grounded).then_some(HANG);
+        self.hold(1 - i);
         let o = &mut self.fighters[1 - i];
-        if matches!(o.action, Action::Blackout { .. }) {
-            // Cut short, so it must not start over when they are let go.
-            o.energy = START_ENERGY;
-        }
-        o.set(Action::Held);
         o.grounded = high.is_none();
-        o.hitlag = 0;
-        o.dragged = 0;
-        o.mash = 0;
         let frames = high.unwrap_or(80 + (o.percent * 0.9) as u16);
         let f = &mut self.fighters[i];
         f.set(Action::Holding { frames });
@@ -680,8 +776,12 @@ impl World {
                     }
                 }
                 Action::Throwing { t } if self.fighters[j].action == Action::Held => {
-                    self.place_held(i);
-                    if self.fighters[i].frame >= THROW_RELEASE {
+                    if t.warps() {
+                        self.warp(i, j);
+                    } else {
+                        self.place_held(i);
+                    }
+                    if self.fighters[i].frame >= t.release() {
                         let (damage, angle, base, growth) = t.hit();
                         let away = self.fighters[i].facing;
                         let at = self.fighters[j].centre();
@@ -691,7 +791,7 @@ impl World {
                             angle,
                             base,
                             growth,
-                            electric: false,
+                            electric: t.warps(),
                             stun: 0,
                             freeze: 0,
                             id: t.id(),
@@ -744,6 +844,17 @@ impl World {
                             pos: from,
                             vel: dir * 3.0 * U,
                             life: 70,
+                            wave: false,
+                        });
+                    }
+                    Cue::Slam => {
+                        let f = &self.fighters[i];
+                        self.bolts.push(Projectile {
+                            owner: i,
+                            pos: f.local(Vec3::new(0.0, WAVE_RADIUS * 0.8, 0.6), f.pos),
+                            vel: Vec3::new(f.facing.x, 0.0, f.facing.y) * 2.0 * U,
+                            life: 20,
+                            wave: true,
                         });
                     }
                     Cue::Discharge(spent) => {
@@ -781,11 +892,11 @@ impl World {
             p.pos += p.vel;
             p.life = p.life.saturating_sub(1);
             let o = &self.fighters[1 - p.owner];
-            let struck = (o.alive() && !o.intangible()).then(|| meets(was, p.ends(), BOLT_RADIUS, o));
+            let struck = (o.alive() && !o.intangible()).then(|| meets(was, p.ends(), p.radius(), o));
             if let Some((at, blocked)) = struck.flatten() {
                 p.life = 0;
-                hits.push((p.owner, at, blocked, flat(p.vel).normalize_or(Vec2::X)));
-            } else if p.pos.y < 0.0 && o.arena.over_main(p.pos) {
+                hits.push((p.owner, at, blocked, flat(p.vel).normalize_or(Vec2::X), p.wave));
+            } else if p.wave && !o.arena.supported(p.pos - Vec3::Y * WAVE_RADIUS * 0.8) || p.pos.y < 0.0 && o.arena.over_main(p.pos) {
                 p.life = 0;
             }
             if p.life == 0 {
@@ -793,17 +904,19 @@ impl World {
             }
         }
         self.bolts.retain(|p| p.life > 0);
-        for (by, at, blocked, away) in hits {
+        for (by, at, blocked, away, wave) in hits {
+            // The wave lifts them off their feet, a bolt pushes them away.
+            let (damage, angle, base, growth) = if wave { (5.0, 68.0, 46.0, 42.0) } else { (6.0, 40.0, 14.0, 45.0) };
             let lag = self.fighters[by].hitlag;
             let blow = Blow {
-                damage: 6.0,
-                angle: 40.0,
-                base: 14.0,
-                growth: 45.0,
+                damage,
+                angle,
+                base,
+                growth,
                 electric: true,
                 stun: 0,
                 freeze: 0,
-                id: Move::Bolt.id(),
+                id: if wave { Move::Rise } else { Move::Bolt }.id(),
                 again: false,
                 touch: Touch::Bolt,
                 blocked,

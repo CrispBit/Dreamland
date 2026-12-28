@@ -10,6 +10,7 @@
 //!   dreamland --shoot DIR tour 150,560         dashing, turning, jumping, falling and a combo, every other tick
 //!   dreamland --shoot DIR sky 150,700          the electric moves: out of flight, and the rise
 //!   dreamland --shoot DIR ledge 150,460        hanging from the stage, a ledgedash, and climbing a platform
+//!   dreamland --shoot DIR orb 150,800 ball     what only Orb does: the wormhole, five jumps, up and down with a wave
 //!   dreamland --shoot DIR story 300,2000       the opening, playing itself
 //!   dreamland --shoot DIR storyfilm 0,8000     the same, every other tick, for a video. More pairs add more stretches
 //!   dreamland --shoot DIR menu
@@ -120,7 +121,7 @@ impl Plan {
             ),
             Some("storyfilm") => Show::Story(spans(&ticks())),
             Some("hits") => Show::Hits(vec![1, 6, 14, 24]),
-            Some("film" | "keys" | "tour" | "sky" | "ledge" | "charge" | "acts" | "rolls") => Show::Fight(spans(&ticks()), true),
+            Some("film" | "keys" | "tour" | "sky" | "ledge" | "charge" | "acts" | "rolls" | "orb") => Show::Fight(spans(&ticks()), true),
             // As a player would see it.
             Some("play" | "guard") => Show::Fight(ticks(), true),
             _ => Show::Fight(ticks(), false),
@@ -145,6 +146,7 @@ impl Plan {
                 Some("charge") => Some(charge),
                 Some("acts") => Some(acts),
                 Some("rolls") => Some(rolls),
+                Some("orb") => Some(orb),
                 Some("guard") => Some(guard),
                 _ => None,
             },
@@ -552,6 +554,34 @@ fn rolls(w: &World) -> Input {
     }
 }
 
+/// What is Orb's own: somebody through the wormhole ahead, back and up, every jump there is, and the hammer.
+fn orb(w: &World) -> Input {
+    let (f, o) = (&w.fighters[0], &w.fighters[1]);
+    let Some(t) = w.time.checked_sub(150) else {
+        return Input::default();
+    };
+    let (n, t) = (t / 160, t % 160);
+    let to = flat(o.pos - f.pos);
+    let way = to.normalize_or(f.facing);
+    let go = |stick: Vec2, c: Vec2, buttons: u8| Input::new(stick, c, buttons);
+    let still = Vec2::ZERO;
+    match n {
+        0..=2 => match f.action {
+            Action::Throwing { .. } if n == 0 => go(f.facing, still, 0),
+            Action::Throwing { .. } if n == 1 => go(-f.facing, still, 0),
+            Action::Throwing { .. } => go(still, Vec2::Y, 0),
+            Action::Attack { .. } if t < 110 => go(still, still, b::SPECIAL),
+            _ if t < 90 && to.length() > 3.4 => go(way, still, 0),
+            _ if t < 90 && f.grounded && o.grounded => go(way * 0.3, still, if t % 2 == 0 { b::SPECIAL } else { 0 }),
+            _ => Input::default(),
+        },
+        3 if t < 100 => go(way * 0.3, still, if t % 17 < 9 { b::JUMP } else { 0 }),
+        4 if t < 30 && to.length() > 2.2 => go(way, still, 0),
+        4 if (30..32).contains(&t) => go(still, still, b::JUMP | b::SPECIAL),
+        _ => Input::default(),
+    }
+}
+
 /// Holds a shield until it is worn out, and so does the other: how it fits, and what looks out at last.
 fn guard(w: &World) -> Input {
     Input::new(Vec2::ZERO, Vec2::ZERO, if w.time > 160 { b::SHIELD } else { 0 })
@@ -858,7 +888,7 @@ fn run(
                 let level = if plan.tour.is_some() { Level::Dummy } else { Level::Normal };
                 let charging = std::env::args()
                     .nth(3)
-                    .is_some_and(|a| a == "charge" || (a == "acts" || a == "rolls") && plan.foe != Kind::Third);
+                    .is_some_and(|a| a == "charge" || a == "orb" || (a == "acts" || a == "rolls") && plan.foe != Kind::Third);
                 let kinds = match plan.foe {
                     Kind::Third if charging => [Kind::Third, Kind::Robot],
                     k if charging => [k, Kind::Third],

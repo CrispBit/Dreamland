@@ -166,8 +166,8 @@ const BALL: Stats = Stats {
     jump_squat: 4,
     short_hop: 1.75 * U,
     full_hop: 3.06 * U,
-    air_jump: 2.8 * U,
-    air_jumps: 1,
+    air_jump: 2.8 * U, // each a little lower than the last, see `ball::JUMPS`
+    air_jumps: crate::ball::JUMPS.len() as u8,
     air_speed: 1.15 * U,
     air_accel: 0.085 * U,
     radius: 0.46,
@@ -444,7 +444,14 @@ pub enum Throw {
     AirSide,
     AirUp,
     AirDown,
+    /// Out of the round one's wormhole, which it opens again in front of it, behind it or overhead.
+    WarpAhead,
+    WarpBack,
+    WarpUp,
 }
+
+/// Frames on which somebody in the wormhole is gone, on which the way out is chosen, and on which it opens.
+pub const WARP: (u16, u16, u16) = (7, 9, 13);
 
 pub const THROW_RELEASE: u16 = 12;
 /// How long two in the air hang there while the grabber picks a way to throw. Then it is down.
@@ -455,6 +462,15 @@ pub const GRAB_LAG: u16 = 12;
 impl Throw {
     pub fn id(self) -> u8 {
         100 + self as u8
+    }
+
+    pub fn warps(self) -> bool {
+        matches!(self, Throw::WarpAhead | Throw::WarpBack | Throw::WarpUp)
+    }
+
+    /// The frame it lets go on.
+    pub fn release(self) -> u16 {
+        if self.warps() { 20 } else { THROW_RELEASE }
     }
 
     /// Damage, angle, base, growth.
@@ -468,6 +484,9 @@ impl Throw {
             Throw::AirUp => (5.0, 90.0, 58.0, 58.0),
             // Always hard enough to knock them flat, never much harder.
             Throw::AirDown => (6.0, -90.0, 80.0, 12.0),
+            Throw::WarpAhead => (9.0, 42.0, 56.0, 62.0),
+            Throw::WarpBack => (9.0, 138.0, 56.0, 62.0),
+            Throw::WarpUp => (7.0, 88.0, 66.0, 48.0),
         }
     }
 
@@ -478,6 +497,8 @@ impl Throw {
             Throw::Up => 28,
             Throw::Down | Throw::AirUp | Throw::AirDown => 24,
             Throw::AirSide => 28,
+            Throw::WarpAhead | Throw::WarpBack => 40,
+            Throw::WarpUp => 34,
         }
     }
 }

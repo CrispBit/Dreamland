@@ -2,7 +2,7 @@
 //! and it is told what to do by remote. What it does on its feet it does like the third, in its own size
 //! ([`round`]). Everything else is here: rolling, and the attacks that are the whole ball.
 
-use crate::data::MoveData;
+use crate::data::{MoveData, Throw, U};
 use crate::fighter::flat;
 use crate::num::Trig;
 use crate::pose::{Blow, Goal, Manner, Pose, smooth, stance};
@@ -24,6 +24,46 @@ const FADES: f32 = 3.0;
 
 const fn v(x: f32, y: f32, z: f32) -> Vec3 {
     Vec3::new(x, y, z)
+}
+
+/// Its jumps in the air, one after the other: how fast up, in Melee units, and the energy each takes.
+pub const JUMPS: [(f32, f32); 5] = [(2.8, 0.0), (2.45, 0.0), (2.35, 4.0), (2.25, 4.0), (2.15, 4.0)];
+
+/// The wormhole opens on this frame, and stays open while the button is held, but at least and at most so long.
+pub const OPENS: u16 = 10;
+pub const OPEN: (u16, u16) = (16, 80);
+/// How far away it pulls, how close it has to be to swallow, and how fast it draws at its edge and in the middle.
+pub const DRAWS: f32 = 4.6;
+pub const SWALLOWS: f32 = 0.75;
+const DRAFT: (f32, f32) = (0.3, 1.75);
+
+/// Frames of the way up, of turning over at the top, and of the drop.
+pub const TOP: u16 = 26;
+pub const DROPS: u16 = 32;
+/// It stays on this one until there is a floor.
+pub const DROPPING: u16 = 36;
+
+/// Where the wormhole is while it is open.
+pub fn mouth(f: &Fighter) -> Option<Vec3> {
+    let open = f.kind == Kind::Ball && f.charge > 0 && f.frame < OPENS + 2;
+    (open && matches!(f.action, Action::Attack { m: Move::Bolt, .. })).then(|| f.local(v(0.0, 0.85, 1.0), f.pos))
+}
+
+/// How a wormhole at `mouth` moves somebody on this frame.
+pub fn draft(mouth: Vec3, f: &Fighter) -> Vec3 {
+    let mut to = mouth - f.centre();
+    if f.grounded {
+        to.y = 0.0;
+    }
+    let far = to.length();
+    let near = 1.0 - far / DRAWS;
+    if near <= 0.0 {
+        return Vec3::ZERO;
+    }
+    let pull = (DRAFT.0 + (DRAFT.1 - DRAFT.0) * near * near) * U;
+    // A shield digs in.
+    let pull = if f.shielding() { pull * 0.5 } else { pull };
+    to.normalize_or_zero() * pull.min(far)
 }
 
 /// How well the remote gets through, from 1 to 0. Without it there are no specials but the way back.
@@ -55,12 +95,8 @@ pub fn turning(f: &Fighter) -> f32 {
     match f.action {
         // Spinning on the spot while it winds up.
         Action::Attack { m: Move::Discharge, .. } if f.frame <= 9 => 0.25 + f.charge as f32 * 0.012,
-        Action::Attack { m: Move::Bolt, .. } if f.frame < 15 => 0.2 + f.frame as f32 * 0.035,
-        Action::Attack {
-            m: Move::Bolt | Move::Nair,
-            ..
-        } => 0.62,
-        Action::Attack { m: Move::Rise, .. } => 0.55,
+        Action::Attack { m: Move::Nair, .. } => 0.62,
+        Action::Attack { m: Move::Rise, .. } if f.frame >= TOP => 0.8,
         Action::Attack { m: Move::Uair, .. } => -0.42,
         Action::Attack {
             m: Move::DashAttack | Move::Dair,
@@ -140,6 +176,30 @@ pub fn goal(f: &Fighter, third: Goal, manner: Manner, turn: f32) -> Goal {
             None => base,
         },
         Action::Walk => base,
+        // Full for a moment, and then out with it.
+        Action::Throwing { t } if t.warps() => {
+            let mut g = base;
+            g.pose = round(&if f.grounded { stance(Kind::Third, 0.0) } else { third.pose });
+            g.spin = Vec3::ZERO;
+            g.rate = 0.6;
+            let out = t.release() as f32;
+            if frame < out - 4.0 {
+                let k = smooth(frame - 2.0, 5.0);
+                g.pose.body = Vec3::ONE.lerp(v(1.20, 1.12, 1.24), k);
+                g.pose.hands = [v(-0.60, 0.92, 0.42), v(0.60, 0.92, 0.42)];
+            } else if frame < out + 9.0 {
+                g.rate = 0.9;
+                g.pose.body = v(0.94, 1.0, 0.94);
+                let (lean, hands) = match t {
+                    Throw::WarpUp => (-0.20, v(0.34, 1.62, 0.16)),
+                    Throw::WarpBack => (-0.30, v(0.78, 1.20, -0.12)),
+                    _ => (0.20, v(0.26, 1.06, 0.64)),
+                };
+                g.pose.lean.x = lean;
+                g.pose.hands = [v(-hands.x, hands.y, hands.z), hands];
+            }
+            g
+        }
         // Its arms are as long as it needs to hang by them.
         Action::Ledge => {
             let mut g = base;
@@ -297,15 +357,22 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, base: Goal, turn: f32) -> Goal {
     match m {
         // The whole ball, for as long as it can hit.
         Nair | Uair if frame <= last + 2.0 => ball(MIDDLE, 3.0),
-        Bolt if frame <= 34.0 => {
-            let mut g = ball(MIDDLE, 4.0);
-            // Draws itself together, then stretches out after them.
-            let k = smooth(frame, 14.0);
-            g.pose.body = if frame < 15.0 {
-                Vec3::ONE.lerp(v(0.84, 0.84, 0.84), k)
+        // Pulls the hole open between its hands, and leans away from it so as not to go in itself.
+        Bolt if frame < OPENS as f32 + 6.0 => {
+            let mut g = open(0.55);
+            let open = f.charge > 0;
+            let shake = (f.charge as f32 * 1.9).sine() * 0.014;
+            g.pose.lean.x = if open { -0.24 } else { 0.10 };
+            g.pose.hips = v(shake, -0.06, if open { -0.10 } else { 0.0 });
+            g.pose.hands = if open {
+                [v(-0.62, 1.12 + shake, 0.46), v(0.62, 0.70 - shake, 0.46)]
             } else {
-                v(0.94, 0.94, 1.18)
+                [v(-0.20, 0.92, 0.62), v(0.20, 0.84, 0.62)]
             };
+            g.pose.body = if open { v(1.05, 1.0, 0.92) } else { v(0.96, 0.96, 1.04) };
+            if f.grounded {
+                g.pose.feet = [v(-0.24, 0.08, 0.20), v(0.26, 0.08, -0.22)];
+            }
             g
         }
         Rush if frame <= last + 2.0 => ball(R, 4.0),
@@ -318,15 +385,30 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, base: Goal, turn: f32) -> Goal {
             }
             g
         }
-        Rise if frame < 5.0 => {
+        Rise if frame < 6.0 => {
             let mut g = open(0.7);
             g.pose.hips.y = -0.16;
             g.pose.body = v(1.12, 0.78, 1.12);
             g
         }
-        Rise if frame < 30.0 => {
-            let mut g = ball(MIDDLE, 7.0);
-            g.pose.body = if frame < 12.0 { v(0.9, 1.22, 0.9) } else { Vec3::ONE };
+        // Up with both hands first, then into the ball, and down with all of it.
+        Rise if frame < TOP as f32 => {
+            let mut g = open(0.7);
+            g.pose.lean.x = 0.0;
+            g.pose.hands = [v(-0.26, 1.66, 0.12), v(0.26, 1.66, 0.12)];
+            g.pose.feet = [v(-0.12, 0.10, -0.10), v(0.12, 0.02, -0.04)];
+            g.pose.toes = [0.8; 2];
+            let k = 1.0 - smooth(frame - 8.0, 16.0);
+            g.pose.body = v(1.0 - 0.12 * k, 1.0 + 0.24 * k, 1.0 - 0.12 * k);
+            g
+        }
+        Rise if frame <= DROPPING as f32 => {
+            let mut g = ball(MIDDLE, TOP as f32 + 4.0);
+            g.pose.body = if frame < DROPS as f32 {
+                Vec3::splat(0.92)
+            } else {
+                v(0.92, 1.16, 0.92)
+            };
             g
         }
         // Thrown at them back first, and it bounces back onto its feet.
