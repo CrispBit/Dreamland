@@ -1964,33 +1964,53 @@ fn feet_stay_where_they_are_put() {
     use Move::*;
     use dreamland_fight::data::Spot;
     use dreamland_fight::skeleton::Bone;
-    for m in [
-        Jab1,
-        Jab2,
-        Jab3,
-        ForwardTilt,
-        UpTilt,
-        DownTilt,
-        ForwardSmash,
-        UpSmash,
-        DownSmash,
-        DashAttack,
-    ] {
-        let mut w = open([Kind::Third; 2]);
+    for (kind, m) in [Kind::Third, Kind::Robot, Kind::Ball].into_iter().flat_map(|k| {
+        [
+            Jab1,
+            Jab2,
+            Jab3,
+            ForwardTilt,
+            UpTilt,
+            DownTilt,
+            ForwardSmash,
+            UpSmash,
+            DownSmash,
+            DashAttack,
+        ]
+        .map(|m| (k, m))
+    }) {
+        let mut w = open([kind; 2]);
         w.fighters[1].pos = Vec3::new(0.0, 0.0, 900.0);
         for _ in 0..30 {
             w.step([NONE; 2]);
         }
         let f = &mut w.fighters[0];
         (f.action, f.frame, f.hit_groups) = (Action::Attack { m, air: false }, 0, 0);
+        // The round one is stretched, and its feet with it.
+        let deep = if kind == Kind::Ball { 0.03 } else { 0.02 };
         let (mut slid, mut last) = (0.0, None);
+        let ball = match kind {
+            Kind::Robot => Vec3::new(0.0, -0.13, 0.30),
+            Kind::Ball => Vec3::new(0.0, -0.08, 0.08),
+            _ => Vec3::new(0.0, -0.078, 0.138),
+        };
+        // Whoever goes round on the spot, and whoever rolls.
+        let round = matches!(
+            (kind, m),
+            (_, DownSmash) | (Kind::Robot | Kind::Ball, DownTilt) | (Kind::Ball, DashAttack)
+        );
         for _ in 0..60 {
             w.step([NONE; 2]);
             let f = &w.fighters[0];
             // The ball of each foot.
-            let [front, back] =
-                [Bone::FootL, Bone::FootR].map(|b| f.body.spot(Spot::Near(b, Vec3::new(0.0, -0.078, 0.138)), f.pos, false).0);
-            assert!(front.y > -0.02 && back.y > -0.02, "{m:?} {} {} {}", f.frame, front.y, back.y);
+            let [front, back] = [Bone::FootL, Bone::FootR].map(|b| f.body.spot(Spot::Near(b, ball), f.pos, false).0);
+            assert!(
+                front.y > -deep && back.y > -deep,
+                "{kind:?} {m:?} {} {} {}",
+                f.frame,
+                front.y,
+                back.y
+            );
             if let Some(l) = last.replace(front)
                 && l.y < 0.02
                 && front.y < 0.02
@@ -1998,7 +2018,7 @@ fn feet_stay_where_they_are_put() {
                 slid += (front - l).with_y(0.0).length();
             }
         }
-        assert!(slid < 0.12 || m == DownSmash, "{m:?} slides {slid}");
+        assert!(slid < 0.12 || round && slid < 1.0, "{kind:?} {m:?} slides {slid}");
     }
 }
 
@@ -2121,5 +2141,34 @@ fn joints_never_bend_backwards() {
                 }
             }
         }
+    }
+}
+
+/// A roll that leaves the stage in the air ends there, and there is a way back.
+#[test]
+fn a_roll_over_the_edge_can_be_saved() {
+    for m in [Move::Rush, Move::Discharge] {
+        let mut w = World::new([Kind::Ball, Kind::Robot]);
+        for _ in 0..30 {
+            w.step([NONE; 2]);
+        }
+        let f = &mut w.fighters[0];
+        let edge = f.arena.radius;
+        f.pos = Vec3::new(0.0, 1.0, edge - 0.6);
+        f.facing = Vec2::Y;
+        f.grounded = false;
+        f.vel = Vec3::new(0.0, 0.0, 0.17);
+        f.energy = 80.0;
+        (f.action, f.frame) = (Action::Attack { m, air: true }, 12);
+        let mut free = None;
+        for _ in 0..30 {
+            w.step([NONE; 2]);
+            let f = &w.fighters[0];
+            if free.is_none() && f.action == Action::Air {
+                free = Some(f.pos);
+            }
+        }
+        let at = free.unwrap_or_else(|| panic!("{m:?} never ends"));
+        assert!(at.y > -1.0 && at.z > edge, "{m:?} ends at {at}");
     }
 }

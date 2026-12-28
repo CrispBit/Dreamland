@@ -509,7 +509,8 @@ fn acts(w: &World) -> Input {
         6 if t < 14 => go(Vec2::ZERO, Vec2::ZERO, b::DOWN | if t > 10 { b::ATTACK } else { 0 }),
         // Off the platform if he was on one, so once more on the floor.
         6 if (40..46).contains(&t) => go(Vec2::ZERO, Vec2::ZERO, b::DOWN | if t > 43 { b::ATTACK } else { 0 }),
-        7 => still(Vec2::ZERO, w.side(ahead), 0),
+        // The slow ones may not be done with the last one yet.
+        7 if (14..16).contains(&t) => go(Vec2::ZERO, w.side(ahead), 0),
         8 => still(Vec2::ZERO, Vec2::Y, 0),
         9 => still(Vec2::ZERO, Vec2::NEG_Y, 0),
         10 => hop(Vec2::ZERO, b::ATTACK),

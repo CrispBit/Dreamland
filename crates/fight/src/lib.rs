@@ -15,6 +15,7 @@ pub mod fighter;
 pub mod num;
 pub mod pose;
 pub mod replay;
+mod robot;
 pub mod shape;
 pub mod skeleton;
 pub mod stage;

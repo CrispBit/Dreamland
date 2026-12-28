@@ -5,7 +5,7 @@ use crate::clip::Playing;
 use crate::data::{Hit, Spot, skeleton};
 use crate::fighter::flat;
 use crate::num::Trig;
-use crate::pose::{self, BALL, HEEL, HIP, LEG, Manner, Pose, SOLE};
+use crate::pose::{self, Legs, Manner, Pose, legs};
 use crate::shape::Solid;
 use crate::skeleton::{BONES, Bone, Extra, Posed, model, solve, tilt};
 use crate::{Action, Fighter, Kind};
@@ -229,9 +229,6 @@ impl Body {
         } else if moving || g.rate >= 0.8 || g.spin != Vec3::ZERO {
             self.free.snap(&mut self.flow, &g.pose, g.rate);
         } else {
-            if f.grounded && f.kind != Kind::Third {
-                self.step(&mut g.pose);
-            }
             let floor = [0, 1].map(|i| self.free.feet[i].y.min(g.pose.feet[i].y));
             self.free.follow(&mut self.flow, &g.pose, g.rate);
             if f.grounded {
@@ -257,16 +254,22 @@ impl Body {
         };
     }
 
-    /// Puts the third's feet on the floor. A foot he stands on stays where it is, whatever the rest of him
+    /// Puts feet on the floor. A foot he stands on stays where it is, whatever the rest of him
     /// does: its heel comes up when the leg gets too short, and when he has moved on too far it steps.
     fn stand(&mut self, f: &Fighter, goal: &Pose) {
         self.now = self.free;
-        if f.kind != Kind::Third {
-            return;
-        }
+        let Legs {
+            hip: high,
+            side,
+            long,
+            sole,
+            ball,
+            heel: behind,
+        } = legs(f.kind);
         let steady = f.grounded
             && self.spin.1 == Vec3::ZERO
             && self.now.lean.x.abs() < 0.9
+            && self.now.tuck < 0.1
             && matches!(
                 f.action,
                 Action::Idle
@@ -281,7 +284,7 @@ impl Body {
                     | Action::Holding { .. }
                     | Action::Throwing { .. }
             );
-        let c = Vec3::Y * HIP;
+        let c = Vec3::Y * high;
         let (lean, to) = (tilt(self.now.lean), tilt(goal.lean));
         let (sin, cos) = self.yaw.1.both();
         let ground = |p: Vec3| Vec2::new(f.pos.x + cos * p.x + sin * p.z, f.pos.z + cos * p.z - sin * p.x);
@@ -314,7 +317,7 @@ impl Body {
         };
         let strikes = [strikes([Bone::CalfL, Bone::FootL]), strikes([Bone::CalfR, Bone::FootR])];
         for (i, strikes) in strikes.into_iter().enumerate() {
-            let side = if i == 0 { -0.115 } else { 0.115 };
+            let side = if i == 0 { -side } else { side };
             let mut s = self.soles[i];
             let free = c + lean * (model(self.now.feet[i]) - c);
             let want = c + to * (model(goal.feet[i]) - c);
@@ -324,7 +327,7 @@ impl Body {
             if s.down && (s.at - spot).length() > 1.6 {
                 s = Foot::default();
             }
-            if !steady || strikes || want.y > 0.2 {
+            if !steady || strikes || want.y > sole + 0.12 {
                 // Kicking, jumping, running: as the pose has it, soon.
                 s.off *= if still { 1.0 } else { 0.55 };
                 if s.off.length() < 0.004 {
@@ -334,8 +337,10 @@ impl Body {
             } else {
                 if !s.down && s.step.1 == 0 {
                     // Coming down: it takes the rest of the way as a step.
-                    let near = real.y < 0.12 && (ground(real) - spot).length() < 0.12;
+                    let near = real.y < sole + 0.04 && (ground(real) - spot).length() < 0.12;
                     (s.at, s.from, s.down) = (ground(real), ground(real), near);
+                    // Whoever comes down on the points of their feet has them turned up by the floor.
+                    s.pitch = s.pitch.min(pitch).min((real.y - sole).max(0.0) / ball);
                     if !near {
                         s.step = (4, 4);
                     }
@@ -350,10 +355,10 @@ impl Body {
                 };
                 // One after the other, unless there is no time for that.
                 if s.down && !still && far > least && (other.step.0 == 0 || far > 0.45) {
-                    let long = (3.0 + far * 7.0).clamp(4.0, 7.0) as u8;
-                    (s.down, s.step, s.from) = (false, (long, long), s.at);
+                    let frames = (3.0 + far * 7.0).clamp(4.0, 7.0) as u8;
+                    (s.down, s.step, s.from) = (false, (frames, frames), s.at);
                 }
-                let rest = (want.y - SOLE).clamp(0.0, 0.10) / BALL;
+                let rest = (want.y - sole).clamp(0.0, 0.10) / ball;
                 let mut lift = 0.0;
                 if !s.down {
                     if !still {
@@ -370,25 +375,30 @@ impl Body {
                 let at = back(s.at);
                 let ankle = |pitch: f32| {
                     let (s, c) = pitch.both();
-                    Vec3::new(at.x, BALL * s + SOLE * c + lift, at.y - (BALL - BALL * c + SOLE * s))
+                    Vec3::new(at.x, ball * s + sole * c + lift, at.y - (ball - ball * c + sole * s))
                 };
-                let hip = |p: &Pose| Vec3::new(p.hips.x + side, HIP + p.hips.y, -p.hips.z);
-                let heel = pitch.max(rest).clamp(0.0, 1.0);
+                let hip = |p: &Pose| Vec3::new(p.hips.x + side, high + p.hips.y, -p.hips.z);
+                let heel = if matches!(f.action, Action::Land { .. }) {
+                    rest
+                } else {
+                    pitch.max(rest)
+                }
+                .clamp(0.0, 1.0);
                 s.pitch += (heel - s.pitch) * if still { 0.0 } else { 0.35 };
                 s.pitch = s.pitch.clamp(0.0, 1.15);
-                while (hip(&self.now) - ankle(s.pitch)).length() > LEG && s.pitch < 1.15 {
+                while (hip(&self.now) - ankle(s.pitch)).length() > long && s.pitch < 1.15 {
                     s.pitch += 0.05;
                 }
                 // Still too far: he sinks a little, and after that the toes drag.
                 let mut sunk = 0.0;
-                while (hip(&self.now) - ankle(s.pitch)).length() > LEG && sunk < 0.06 {
+                while (hip(&self.now) - ankle(s.pitch)).length() > long && sunk < 0.06 {
                     self.now.hips.y -= 0.01;
                     sunk += 0.01;
                 }
                 real = ankle(s.pitch);
                 let d = real - hip(&self.now);
-                if d.length() > LEG {
-                    let pulled = hip(&self.now) + d * (LEG / d.length());
+                if d.length() > long {
+                    let pulled = hip(&self.now) + d * (long / d.length());
                     let gone = ground(pulled) - ground(real);
                     s.at += gone;
                     real = pulled.with_y(real.y);
@@ -397,34 +407,26 @@ impl Body {
                 s.off = real - free;
             }
             // Nothing goes through the floor.
-            if f.grounded && self.spin.1 == Vec3::ZERO {
-                let (s, c) = pitch.both();
-                let low = if pitch > 0.0 { BALL * s + SOLE * c } else { -HEEL * s + SOLE * c };
+            if f.grounded && self.now.tuck < 0.1 && (self.spin.1.x, self.spin.1.z) == (0.0, 0.0) {
+                let (up, flat) = pitch.both();
+                let low = if pitch > 0.0 {
+                    ball * up + sole * flat
+                } else {
+                    -behind * up + sole * flat
+                };
                 real.y = real.y.max(low);
             }
             if real != free {
                 self.now.feet[i] = model(c + lean.inverse() * (real - c));
             }
+            if s.down {
+                // What squashes the body must not push its feet apart.
+                let wide = 1.0 / self.spring.0.sqrt();
+                self.now.feet[i].x /= self.now.body.x * wide;
+                self.now.feet[i].z /= self.now.body.z * wide;
+            }
             self.now.toes[i] = pitch - self.now.lean.x;
             self.soles[i] = s;
-        }
-    }
-
-    /// A foot that has somewhere else to stand is lifted there, not slid. The one with further to go is first.
-    fn step(&self, goal: &mut Pose) {
-        let off = [0, 1].map(|i| {
-            let d = goal.feet[i] - self.free.feet[i];
-            // Only between two places on the ground.
-            let low = goal.feet[i].y < 0.2 && self.free.feet[i].y < 0.32;
-            if low { Vec2::new(d.x, d.z).length() } else { 0.0 }
-        });
-        let first = usize::from(off[1] > off[0]);
-        if off[first] > 0.10 {
-            goal.feet[first].y += (off[first] * 0.45).min(0.15);
-            if off[1 - first] > 0.10 && off[first] > 0.22 {
-                let stay = self.free.feet[1 - first];
-                goal.feet[1 - first] = stay.with_y(goal.feet[1 - first].y);
-            }
         }
     }
 

@@ -5,7 +5,7 @@
 use crate::data::MoveData;
 use crate::fighter::flat;
 use crate::num::Trig;
-use crate::pose::{Goal, Manner, Pose, smooth, stance};
+use crate::pose::{Blow, Goal, Manner, Pose, smooth, stance};
 use crate::{Action, Fighter, Kind, Move, Vec3};
 use std::f32::consts::{PI, TAU};
 
@@ -171,6 +171,87 @@ pub fn goal(f: &Fighter, third: Goal, manner: Manner, turn: f32) -> Goal {
     }
 }
 
+/// A foot given for where it really is, in a pose that leans this far.
+fn upright(foot: Vec3, lean: f32) -> Vec3 {
+    let (s, c) = lean.both();
+    let y = foot.y - HIP;
+    v(foot.x, HIP + y * c + foot.z * s, foot.z * c - y * s)
+}
+
+/// What it does with its short arms and legs. The belly goes along with all of it, or nobody would see them.
+fn limbs(m: Move, base: &Pose, rest: &Pose) -> Option<Blow> {
+    use Move::*;
+    let (mut coil, mut hit) = (*base, *base);
+    let mut low = *rest;
+    low.hips.y -= 0.05;
+    low.body = v(1.05, 0.92, 1.05);
+    let stands = [v(-0.21, 0.08, 0.14), v(0.23, 0.08, -0.16)];
+    let lean = |p: &mut Pose, by: f32, feet: [Vec3; 2]| {
+        p.lean.x = by;
+        p.feet = feet.map(|q| upright(q, by));
+        p.toes = [-by; 2];
+    };
+    match m {
+        Jab1 | Jab2 => {
+            let (i, side) = if m == Jab1 { (0, 1.0) } else { (1, -1.0) };
+            coil.hips.z = -0.07;
+            coil.chest = v(-0.04, side * -0.55, 0.0);
+            coil.hands[i] = v(side * -0.70, 0.86, -0.02);
+            lean(&mut coil, -0.08, stands);
+            hit.hips.z = -0.02;
+            hit.chest = v(0.08, side * 0.60, 0.0);
+            hit.hands[i] = v(side * -0.24, 1.07, if i == 0 { 0.56 } else { 0.62 });
+            hit.hands[1 - i] = v(side * 0.66, 0.86, 0.02);
+            hit.body = v(0.98, 0.98, 1.05);
+            lean(&mut hit, 0.14, stands);
+        }
+        // Both palms, and the belly behind them.
+        Jab3 => {
+            coil.hips = v(0.0, -0.05, -0.13);
+            coil.chest = Vec3::ZERO;
+            coil.hands = [v(-0.64, 0.88, 0.04), v(0.64, 0.88, 0.04)];
+            coil.body = v(1.02, 0.97, 0.90);
+            lean(&mut coil, -0.16, stands);
+            hit.hips = v(0.0, -0.02, 0.0);
+            hit.chest = Vec3::ZERO;
+            hit.hands = [v(-0.26, 1.0, 0.60), v(0.26, 1.0, 0.60)];
+            hit.body = v(1.0, 0.97, 1.12);
+            lean(&mut hit, 0.18, stands);
+        }
+        // Falls back on one leg and throws the other up, arms wide.
+        ForwardTilt => {
+            coil.hips = v(-0.04, -0.07, -0.02);
+            coil.hands = [v(-0.60, 0.98, 0.30), v(0.62, 0.92, 0.24)];
+            lean(&mut coil, 0.26, [v(-0.12, 0.08, 0.04), v(0.20, 0.22, -0.26)]);
+            coil.toes[1] = 0.5;
+            hit.hips = v(-0.05, 0.0, 0.02);
+            hit.chest = v(0.0, -0.2, 0.0);
+            hit.hands = [v(-0.74, 0.96, 0.10), v(0.76, 0.92, 0.02)];
+            hit.body = v(0.98, 0.98, 1.04);
+            lean(&mut hit, -0.50, [v(-0.12, 0.08, 0.04), v(0.10, 0.56, 0.42)]);
+            hit.toes[1] = 0.1;
+        }
+        // The belly forward and down, one leg straight out behind.
+        Bair => {
+            coil.chest = v(0.0, -0.3, 0.0);
+            coil.hands = [v(-0.56, 0.86, 0.36), v(0.56, 0.84, 0.36)];
+            coil.body = v(1.03, 1.03, 0.90);
+            lean(&mut coil, -0.30, [v(-0.15, 0.24, 0.22), v(0.16, 0.20, 0.16)]);
+            hit.chest = v(0.0, 0.2, 0.0);
+            hit.hands = [v(-0.66, 1.04, 0.30), v(0.66, 1.00, 0.26)];
+            hit.body = v(0.95, 0.95, 1.10);
+            lean(&mut hit, 0.80, [v(-0.12, 0.58, -0.40), v(0.17, 0.20, 0.10)]);
+            hit.toes = [1.2, 0.0];
+        }
+        _ => return None,
+    }
+    let past = hit.lerp(base, 0.35);
+    if m == Bair {
+        low = *base;
+    }
+    Some(Blow { coil, hit, past, low })
+}
+
 fn attack(f: &Fighter, m: Move, d: &MoveData, base: Goal, turn: f32) -> Goal {
     use Move::*;
     let frame = f.frame as f32;
@@ -192,6 +273,13 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, base: Goal, turn: f32) -> Goal {
         rate,
         spin: Vec3::ZERO,
     };
+    if let Some(b) = limbs(m, &rest, &round(&stance(Kind::Third, 0.0))) {
+        return Goal {
+            pose: b.at(&rest, frame, (first, last, end)),
+            rate: if frame < first - 1.0 { 0.85 } else { 1.0 },
+            spin: Vec3::ZERO,
+        };
+    }
     match m {
         // The whole ball, for as long as it can hit.
         Nair | Uair if frame <= last + 2.0 => ball(MIDDLE, 3.0),
@@ -304,6 +392,9 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, base: Goal, turn: f32) -> Goal {
             g.pose.hips.y = -0.10;
             let up = if m == DownTilt { 0.34 } else { 0.72 };
             g.pose.hands = [v(-0.92, up, 0.0), v(0.92, up, 0.0)];
+            // On the tips of its toes, close together, or they would go round in a circle.
+            g.pose.feet = [v(-0.07, 0.12, -0.05), v(0.07, 0.12, -0.05)];
+            g.pose.toes = [0.6; 2];
             g.pose.body = v(1.06, 0.92, 1.06);
             if frame > last + 3.0 {
                 g = open(0.3);

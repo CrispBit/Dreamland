@@ -1451,6 +1451,18 @@ impl Fighter {
         let ahead = Vec3::new(self.facing.x, 0.0, self.facing.y);
         // The first moment after it has hit somebody, and only once.
         let struck = self.hit_groups != 0 && !self.combo;
+        // Rolled off somebody or a platform and past the edge: it opens up, or it could only watch itself fall.
+        if matches!(m, Move::Rush | Move::Discharge)
+            && self.frame > 10
+            && !self.grounded
+            && !self.arena.walled
+            && !self.arena.over_main(self.pos)
+        {
+            self.vel.x *= 0.6;
+            self.vel.z *= 0.6;
+            self.set(Action::Air);
+            return true;
+        }
         match m {
             Move::Bolt => {
                 if struck {

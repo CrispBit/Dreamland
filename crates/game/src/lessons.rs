@@ -947,7 +947,14 @@ pub fn all() -> Vec<Lesson> {
                         "Up tilt",
                         "Tilt_ + Up_ + Attack",
                         |l, _| l.hit(Move::UpTilt),
-                        |l, _| follow(l, l.light(Act::Up)),
+                        // From where he stands, or he would slide under them and past.
+                        |l, _| {
+                            if l.free() && l.to().length() < 1.35 {
+                                l.light(Act::Up)
+                            } else {
+                                follow(l, l.light(Act::Up))
+                            }
+                        },
                     ),
                     step(
                         "Down tilt",
