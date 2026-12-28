@@ -167,6 +167,20 @@ pub fn goal(f: &Fighter, third: Goal, manner: Manner, turn: f32) -> Goal {
             g.pose.hands = [v(-0.72, 0.9, 0.1), v(0.7, 0.75, 0.2)];
             g
         }
+        // Long on the way up and on the way down, round at the top.
+        Action::Air | Action::Helpless => {
+            let mut g = base;
+            let k = (f.vel.y.abs() / 0.30).min(1.0) * 0.10;
+            g.pose.body = v(1.0 - k * 0.5, 1.0 + k, 1.0 - k * 0.5);
+            g
+        }
+        // Pressed in by the hit, and round again before it can act.
+        Action::Hurt { .. } if !f.grounded || f.hitlag > 0 => {
+            let mut g = base;
+            let k = 0.16 * (1.0 - frame / 14.0).max(0.0);
+            g.pose.body = v(1.0 + k * 0.6, 1.0 + k * 0.6, 1.0 - k);
+            g
+        }
         _ => base,
     }
 }

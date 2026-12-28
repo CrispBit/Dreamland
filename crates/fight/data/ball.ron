@@ -88,7 +88,7 @@
         ForwardSmash: (
             total: 52, iasa: 48, charge_at: 11, push: (17, 1.6, 0), plant: (22, 3),
             hits: [
-                (frames: (18, 22), a: On(spine_02), b: Near(spine_02, (0, 0, 0.3)), radius: 0.58, damage: 17, angle: 38, base: 28, growth: 96, freeze: 3),
+                (frames: (18, 22), a: On(spine_02), b: Near(spine_02, (0, 0, 0.3)), radius: 0.57, damage: 16, angle: 38, base: 28, growth: 97, freeze: 3),
             ],
         ),
         UpSmash: (
@@ -131,7 +131,8 @@
         Uair: (
             total: 34, iasa: 30, landing_lag: 7, auto_cancel: (3, 26),
             hits: [
-                (frames: (5, 12), a: On(spine_02), b: On(head), radius: 0.52, damage: 9, angle: 84, base: 26, growth: 88),
+                (frames: (5, 8), a: On(spine_02), b: On(head), radius: 0.50, damage: 8, angle: 84, base: 28, growth: 88),
+                (frames: (9, 12), a: On(spine_02), b: On(head), radius: 0.46, damage: 5, angle: 80, base: 24, growth: 80),
             ],
         ),
         // Drops on them, and bounces off again.
@@ -168,7 +169,7 @@
         Discharge: (
             total: 50, iasa: 46, landing_lag: 8, energy: 5,
             hits: [
-                (frames: (10, 34), a: On(spine_02), b: On(spine_02), radius: 0.58, damage: 9, angle: 70, base: 48, growth: 62, electric: true, freeze: 2),
+                (frames: (10, 34), a: On(spine_02), b: On(spine_02), radius: 0.58, damage: 7, angle: 70, base: 50, growth: 66, electric: true, freeze: 2),
             ],
         ),
     },

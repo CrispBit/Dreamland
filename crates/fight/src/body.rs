@@ -156,6 +156,8 @@ impl Body {
                 Action::Air if f.frame == 1 => 0.05,
                 _ => 0.0,
             };
+            // The round one is all give.
+            let kick = if f.kind == Kind::Ball { kick * 1.7 } else { kick };
             self.spring.1 = (self.spring.1 + kick + (1.0 - self.spring.0) * 0.28) * 0.78;
             self.spring.0 = (self.spring.0 + self.spring.1).clamp(0.72, 1.25);
         }
