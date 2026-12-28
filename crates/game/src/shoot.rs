@@ -166,6 +166,7 @@ impl Plan {
             ..default()
         };
         app.insert_resource(bevy::audio::GlobalVolume::new(bevy::audio::Volume::SILENT));
+        dreamland_engine::quality::before(app);
         app.add_plugins(DefaultPlugins.set(window).disable::<WinitPlugin>())
             .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO))
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_nanos(16_666_667)));

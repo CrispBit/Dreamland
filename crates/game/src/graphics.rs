@@ -8,8 +8,8 @@ use crate::sound::Play;
 use crate::{Screen, Setup};
 use bevy::picking::events::{PointerOver, PointerPress};
 use bevy::prelude::*;
-use bevy::window::{MonitorSelection, PrimaryWindow, WindowMode};
-use dreamland_engine::quality::{Quality, Shadows, points};
+use bevy::window::{MonitorSelection, PrimaryWindow, VideoModeSelection, WindowMode};
+use dreamland_engine::quality::{Dlaa, Dlss, Edges, Quality, Shadows, points};
 use dreamland_engine::view::Target;
 use serde::{Deserialize, Serialize};
 
@@ -17,8 +17,9 @@ const FILE: &str = "graphics.ron";
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Quality>()
+        .init_resource::<Dlss>()
         .init_resource::<Shake>()
-        .init_resource::<Full>()
+        .init_resource::<Display>()
         .add_systems(Startup, load)
         .add_systems(
             Update,
@@ -27,16 +28,19 @@ pub fn plugin(app: &mut App) {
                 keep.run_if(
                     resource_changed::<Quality>
                         .or_else(resource_changed::<Shake>)
-                        .or_else(resource_changed::<Full>),
+                        .or_else(resource_changed::<Display>),
                 ),
             ),
         )
         .add_systems(OnExit(Screen::Fight), leave)
         .add_systems(OnExit(Screen::Story), leave);
+    // Before anybody else looks at the keys.
+    #[cfg(not(target_arch = "wasm32"))]
+    app.add_systems(PreUpdate, toggle.after(bevy::input::InputSystems));
 }
 
 /// How much of the camera's shaking there is to see.
-#[derive(Resource, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Resource, Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Shake(f32);
 
 impl Default for Shake {
@@ -45,24 +49,104 @@ impl Default for Shake {
     }
 }
 
-/// The whole screen, instead of a window.
-#[derive(Resource, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
-pub struct Full(bool);
+/// How the game sits on the screen. On a page that is up to the browser.
+#[derive(Resource, Clone, Copy, PartialEq, Default, Debug, Serialize, Deserialize)]
+pub enum Display {
+    /// A window as large as the screen: going to another program and back is instant.
+    #[default]
+    Borderless,
+    /// The screen is ours alone.
+    Exclusive,
+    Window,
+}
+
+impl Display {
+    /// Wayland gives no program the screen for itself.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn all() -> &'static [(Self, &'static str)] {
+        const ALL: [(Display, &str); 3] = [
+            (Display::Borderless, "Fullscreen"),
+            (Display::Window, "Window"),
+            (Display::Exclusive, "Exclusive fullscreen"),
+        ];
+        let wayland = cfg!(target_os = "linux")
+            && ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+                .iter()
+                .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()));
+        &ALL[..if wayland { 2 } else { 3 }]
+    }
+
+    fn mode(self) -> WindowMode {
+        match self {
+            Self::Borderless => WindowMode::BorderlessFullscreen(MonitorSelection::Current),
+            Self::Exclusive => WindowMode::Fullscreen(MonitorSelection::Current, VideoModeSelection::Current),
+            Self::Window => WindowMode::Windowed,
+        }
+    }
+}
+
+/// How the window begins, so that it is not first small and then large. `--window` starts in one.
+pub fn first_mode() -> WindowMode {
+    if cfg!(target_arch = "wasm32") || std::env::args().any(|a| a == "--window") {
+        return WindowMode::Windowed;
+    }
+    match read().map(|r| r.2).unwrap_or_default() {
+        // There is no saying yet which screen it will be on.
+        Display::Borderless => WindowMode::BorderlessFullscreen(MonitorSelection::Primary),
+        Display::Exclusive => WindowMode::Fullscreen(MonitorSelection::Primary, VideoModeSelection::Current),
+        Display::Window => WindowMode::Windowed,
+    }
+}
+
+fn read() -> Option<(Quality, Shake, Display)> {
+    parse(&crate::store::read(FILE)?)
+}
+
+fn parse(text: &str) -> Option<(Quality, Shake, Display)> {
+    ron::from_str(text).ok().or_else(|| {
+        // Before there were three ways, it said whether it was one of two, and began in a window.
+        #[derive(Deserialize)]
+        struct Full(#[allow(dead_code)] bool);
+        let (q, s, _): (_, _, Full) = ron::from_str(text).ok()?;
+        Some((q, s, Display::default()))
+    })
+}
+
+/// F11 and Alt+Enter, as everywhere, whatever is on the screen.
+#[cfg(not(target_arch = "wasm32"))]
+fn toggle(mut keys: ResMut<ButtonInput<KeyCode>>, mut display: ResMut<Display>, mut last: Local<Display>) {
+    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]) && keys.just_pressed(KeyCode::Enter);
+    if alt {
+        // It is not also for the menu.
+        keys.clear_just_pressed(KeyCode::Enter);
+    }
+    if !alt && !keys.just_pressed(KeyCode::F11) {
+        return;
+    }
+    *display = if *display == Display::Window {
+        *last
+    } else {
+        *last = *display;
+        Display::Window
+    };
+}
 
 /// Everything the page changes, but for what is in [`Setup`], and what we draw to.
 #[derive(Clone, Copy, PartialEq)]
 struct Now {
     quality: Quality,
     shake: Shake,
-    full: Full,
+    full: Display,
     screen: UVec2,
+    dlss: Dlss,
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
 struct Settings<'w, 's> {
     quality: ResMut<'w, Quality>,
     shake: ResMut<'w, Shake>,
-    full: ResMut<'w, Full>,
+    full: ResMut<'w, Display>,
+    dlss: Res<'w, Dlss>,
     window: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     shot: Option<Res<'w, Target>>,
     images: Option<Res<'w, Assets<Image>>>,
@@ -75,6 +159,7 @@ impl Settings<'_, '_> {
             quality: *self.quality,
             shake: *self.shake,
             full: *self.full,
+            dlss: *self.dlss,
             screen: shot
                 .or(self.window.single().ok().map(Window::physical_size))
                 .unwrap_or(UVec2::new(1920, 1080)),
@@ -107,6 +192,10 @@ enum Line {
     Smoothing,
     Glow,
     Grass,
+    #[cfg(not(target_arch = "wasm32"))]
+    Corners,
+    Shafts,
+    Focus,
     Shake,
     #[cfg(not(target_arch = "wasm32"))]
     Frames,
@@ -123,6 +212,10 @@ const LINES: &[Line] = &[
     Line::Smoothing,
     Line::Glow,
     Line::Grass,
+    #[cfg(not(target_arch = "wasm32"))]
+    Line::Corners,
+    Line::Shafts,
+    Line::Focus,
     Line::Shake,
     // A page always goes with the screen.
     #[cfg(not(target_arch = "wasm32"))]
@@ -133,6 +226,20 @@ const LINES: &[Line] = &[
 /// Lines of the usual resolutions. The first stands for all the screen has.
 const LINES_OF: [u32; 9] = [0, 2160, 1440, 1200, 1080, 900, 720, 540, 480];
 const SHADOWS: [(Shadows, &str); 3] = [(Shadows::High, "High"), (Shadows::Low, "Low"), (Shadows::Off, "Off")];
+const EDGES: [(Edges, &str); 7] = [
+    (Edges::Dlss(Dlaa::Native), "DLAA"),
+    (Edges::Dlss(Dlaa::Quality), "DLSS Quality"),
+    (Edges::Dlss(Dlaa::Balanced), "DLSS Balanced"),
+    (Edges::Dlss(Dlaa::Performance), "DLSS Performance"),
+    (Edges::Temporal, "TAA"),
+    (Edges::Smaa, "SMAA"),
+    (Edges::Off, "Off"),
+];
+
+/// The kinds of anti-aliasing this computer has.
+fn edges(dlss: Dlss) -> &'static [(Edges, &'static str)] {
+    if dlss.0 { &EDGES } else { &EDGES[4..] }
+}
 const WHOLE: [(Quality, &str); 3] = [(Quality::HIGH, "High"), (Quality::MEDIUM, "Medium"), (Quality::LOW, "Low")];
 const SHAKES: [(f32, &str); 3] = [(1.0, "Full"), (0.5, "Half"), (0.0, "Off")];
 
@@ -174,9 +281,13 @@ impl Line {
             Self::Display => "Display",
             Self::Resolution => "Resolution",
             Self::Shadows => "Shadows",
-            Self::Smoothing => "Smooth edges",
+            Self::Smoothing => "Anti-aliasing",
             Self::Glow => "Glow",
             Self::Grass => "Grass",
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Corners => "Ambient occlusion",
+            Self::Shafts => "Light shafts",
+            Self::Focus => "Depth of field",
             Self::Shake => "Screen shake",
             #[cfg(not(target_arch = "wasm32"))]
             Self::Frames => "Frame limit",
@@ -189,22 +300,20 @@ impl Line {
         match self {
             Self::Quality => name(&WHOLE, *q),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Display => {
-                if now.full.0 {
-                    "Fullscreen"
-                } else {
-                    "Window"
-                }
-            }
+            Self::Display => name(Display::all(), now.full),
             Self::Resolution => {
                 let lines = resolutions(now.screen)[resolution(now.screen, q.lines)];
                 let p = points(now.screen, lines).unwrap_or(now.screen);
                 return format!("{} \u{d7} {}", p.x, p.y);
             }
             Self::Shadows => name(&SHADOWS, q.shadows),
-            Self::Smoothing => on(q.smooth),
+            Self::Smoothing => name(&EDGES, q.edges.here(now.dlss)),
             Self::Glow => on(q.glow),
             Self::Grass => on(q.grass),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Corners => on(q.corners),
+            Self::Shafts => on(q.shafts),
+            Self::Focus => on(q.focus),
             Self::Shake => name(&SHAKES, now.shake.0),
             _ => setting(self.name(), setup).unwrap_or(""),
         }
@@ -216,16 +325,20 @@ impl Line {
         match self {
             Self::Quality => *q = next(&WHOLE, *q, step),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Display => now.full.0 = !now.full.0,
+            Self::Display => now.full = next(Display::all(), now.full, step),
             Self::Resolution => {
                 let all = resolutions(now.screen);
                 let at = resolution(now.screen, q.lines) as i32 + step;
                 q.lines = all[at.rem_euclid(all.len() as i32) as usize];
             }
             Self::Shadows => q.shadows = next(&SHADOWS, q.shadows, step),
-            Self::Smoothing => q.smooth = !q.smooth,
+            Self::Smoothing => q.edges = next(edges(now.dlss), q.edges.here(now.dlss), step),
             Self::Glow => q.glow = !q.glow,
             Self::Grass => q.grass = !q.grass,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Corners => q.corners = !q.corners,
+            Self::Shafts => q.shafts = !q.shafts,
+            Self::Focus => q.focus = !q.focus,
             Self::Shake => now.shake.0 = next(&SHAKES, now.shake.0, step),
             _ => turn(self.name(), step, setup),
         }
@@ -250,13 +363,25 @@ fn leave(mut commands: Commands, page: Query<Entity, With<Page>>) {
 }
 
 /// Pictures and tests look the same for everybody, so only a game in a window has settings of its own.
-fn load(window: Option<Res<bevy::winit::WinitSettings>>, mut quality: ResMut<Quality>, mut shake: ResMut<Shake>, mut full: ResMut<Full>) {
-    if std::env::args().any(|a| a == "--low") {
+fn load(
+    window: Option<Res<bevy::winit::WinitSettings>>,
+    mut quality: ResMut<Quality>,
+    mut shake: ResMut<Shake>,
+    mut full: ResMut<Display>,
+) {
+    // `quality=(edges:Smaa,shafts:false)` is the best of everything but for that, to compare.
+    let asked = std::env::args().find_map(|a| ron::from_str(a.strip_prefix("quality=")?).ok());
+    if let Some(asked) = asked {
+        *quality = asked;
+    } else if std::env::args().any(|a| a == "--low") {
         *quality = Quality::LOW;
     } else if window.is_some()
-        && let Some((q, s, f)) = crate::store::read(FILE).and_then(|t| ron::from_str(&t).ok())
+        && let Some((q, s, f)) = read()
     {
         (*quality, *shake, *full) = (q, s, f);
+    }
+    if first_mode() == WindowMode::Windowed {
+        *full = Display::Window;
     }
 }
 
@@ -264,19 +389,15 @@ fn keep(
     window: Option<Res<bevy::winit::WinitSettings>>,
     quality: Res<Quality>,
     shake: Res<Shake>,
-    full: Res<Full>,
+    full: Res<Display>,
     eye: Option<ResMut<Eye>>,
     mut screen: Query<&mut Window, With<PrimaryWindow>>,
-    mut had: Local<Option<(Quality, Shake, Full)>>,
+    mut had: Local<Option<(Quality, Shake, Display)>>,
 ) {
     if let Some(mut eye) = eye {
         eye.steady = shake.0;
     }
-    let mode = if full.0 {
-        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
-    } else {
-        WindowMode::Windowed
-    };
+    let mode = full.mode();
     // A page is not ours to make larger.
     for mut w in screen.iter_mut().filter(|w| w.mode != mode && !cfg!(target_arch = "wasm32")) {
         w.mode = mode;
@@ -443,5 +564,20 @@ fn draw(
         } else {
             s
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_from_before_are_kept_but_for_the_window() {
+        let new = ron::to_string(&(Quality::LOW, Shake(0.5), Display::Exclusive)).unwrap();
+        assert_eq!(parse(&new), Some((Quality::LOW, Shake(0.5), Display::Exclusive)));
+        let old = new.replace("Exclusive", "(false)");
+        assert_ne!(old, new);
+        assert_eq!(parse(&old), Some((Quality::LOW, Shake(0.5), Display::Borderless)));
+        assert_eq!(parse("nonsense"), None);
     }
 }

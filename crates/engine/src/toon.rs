@@ -15,6 +15,8 @@ pub struct ToonParams {
     pub flash: Vec4,
     /// Band strength, band count, and how far faded away.
     pub style: Vec4,
+    /// What it is made of ([`Stuff`]), for close up, and how many metres its pictures cover.
+    pub close: Vec4,
     /// Feet that push leaves aside, and how hard. Only for materials that sway.
     pub push: [Vec4; 6],
 }
@@ -22,9 +24,10 @@ pub struct ToonParams {
 impl Default for ToonParams {
     fn default() -> Self {
         Self {
-            rim: Vec4::new(0.35, 0.5, 0.9, 0.5),
+            rim: Vec4::new(0.35, 0.5, 0.9, 0.28),
             flash: Vec4::ZERO,
-            style: Vec4::new(0.55, 3.0, 0.0, 0.0),
+            style: Vec4::new(0.25, 4.0, 0.0, 0.0),
+            close: Vec4::ZERO,
             push: [Vec4::ZERO; 6],
         }
     }
@@ -37,6 +40,65 @@ pub struct ToonExt {
     pub params: ToonParams,
     /// Moves with the wind.
     pub sway: bool,
+    /// What surfaces have close up: [`Close`].
+    #[texture(104, dimension = "2d_array")]
+    #[sampler(105)]
+    pub close: Option<Handle<Image>>,
+}
+
+/// The pictures `art/detail.py` makes, for every material there is.
+#[derive(Resource)]
+pub struct Close(pub Handle<Image>);
+
+/// What something is made of, in the order of those pictures.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stuff {
+    /// Painted on the corners of the mesh, in the alpha of their colour, by sixteenths.
+    Painted = -1,
+    Nothing,
+    Wool,
+    Denim,
+    Skin,
+    Concrete,
+    Paint,
+    Wood,
+    Leather,
+    Stone,
+}
+
+impl Stuff {
+    /// By the name its material has in Blender.
+    pub fn of(material: &str) -> Self {
+        let any = |names: &[&str]| names.iter().any(|n| material.contains(n));
+        match () {
+            _ if any(&["leaf_tile", "glass", "lamp", "energy", "eye"]) => Self::Nothing,
+            _ if any(&["wood", "house", "bench", "bark", "stool"]) => Self::Wood,
+            _ if any(&["boulder", "rock", "stones", "chunk"]) => Self::Stone,
+            _ if any(&["floor", "ceiling", "foot_", "high_", "pillar", "ruin", "slab", "cap_", "stage"]) => Self::Concrete,
+            _ if any(&[
+                "bay_",
+                "door",
+                "machine",
+                "rack",
+                "filing",
+                "instruments",
+                "gate",
+                "table",
+                "robot_mesh",
+                "ball_mesh",
+            ]) =>
+            {
+                Self::Paint
+            }
+            _ if any(&["skin"]) => Self::Skin,
+            _ => Self::Nothing,
+        }
+    }
+
+    /// `metres` is what one picture of the model covers, or 0 for what stands still and can go by that.
+    pub fn close(self, metres: f32) -> Vec4 {
+        Vec4::new(self as i32 as f32, metres, 0.0, 0.0)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -54,6 +116,12 @@ impl MaterialExtension for ToonExt {
     }
     fn vertex_shader() -> ShaderRef {
         "shaders/sway.wesl".into()
+    }
+    fn prepass_vertex_shader() -> ShaderRef {
+        "shaders/depth.wesl".into()
+    }
+    fn prepass_fragment_shader() -> ShaderRef {
+        "shaders/toon.wesl".into()
     }
     fn specialize(
         _: &MaterialExtensionPipeline,
@@ -106,6 +174,9 @@ impl MaterialExtension for SoilExt {
     fn fragment_shader() -> ShaderRef {
         "shaders/toon.wesl".into()
     }
+    fn prepass_fragment_shader() -> ShaderRef {
+        "shaders/toon.wesl".into()
+    }
     fn specialize(
         _: &MaterialExtensionPipeline,
         d: &mut RenderPipelineDescriptor,
@@ -119,6 +190,19 @@ impl MaterialExtension for SoilExt {
     }
 }
 
+fn load(mut commands: Commands, assets: Res<AssetServer>) {
+    commands.insert_resource(Close(
+        assets
+            .load_builder()
+            .with_settings(|s: &mut ImageLoaderSettings| {
+                s.is_srgb = false;
+                s.array_layout = Some(ImageArrayLayout::RowCount { rows: 8 });
+            })
+            .load("detail/close.jpg"),
+    ));
+}
+
 pub fn plugin(app: &mut App) {
+    app.add_systems(PreStartup, load);
     app.add_plugins((MaterialPlugin::<Toon>::default(), MaterialPlugin::<Soil>::default()));
 }

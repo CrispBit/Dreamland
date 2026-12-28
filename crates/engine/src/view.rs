@@ -14,16 +14,18 @@ pub struct Target(pub Handle<Image>);
 /// its depth and colour back. Most at dusk, where there is little of either. Day and lamplight only
 /// need a touch, or the grass turns to paint and the corners go black.
 pub fn grade(sky: Sky) -> ColorGrading {
-    let (colour, dark, middle, bright) = match sky {
-        Sky::Storm => (1.12, 1.08, 1.14, 1.06),
-        Sky::Day => (0.96, 1.0, 1.10, 1.04),
-        Sky::Plain => (1.0, 1.0, 1.05, 1.0),
+    // Bevy 0.20 takes the highlights' contrast where shadows turn into the middle. If the two differ, there is
+    // a line round everything of that brightness, so they are one.
+    let (colour, ends, middle) = match sky {
+        Sky::Storm => (1.12, 1.07, 1.14),
+        Sky::Day => (0.90, 1.04, 1.13),
+        Sky::Plain => (0.97, 1.0, 1.06),
     };
     let mut g = ColorGrading::default();
     g.global.post_saturation = colour;
-    g.shadows.contrast = dark;
+    g.shadows.contrast = ends;
     g.midtones.contrast = middle;
-    g.highlights.contrast = bright;
+    g.highlights.contrast = ends;
     g
 }
 

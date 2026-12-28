@@ -6,7 +6,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 out=${PAGE:-target/page}
 target=${CARGO_TARGET_DIR:-target}
 
-mkdir -p "$out"/assets/{models,levels,ground,music}
+mkdir -p "$out"/assets/{models,levels,ground,detail,music}
 
 # Twice, as which one it draws with is decided when it is built. The page picks.
 make() { # NAME [cargo arguments]
@@ -33,7 +33,7 @@ done
 for l in lab outside practice; do
   small levels/$l.glb &
 done
-for g in color shape; do small ground/$g.jpg & done
+for g in ground/color ground/shape detail/close; do small $g.jpg & done
 # One at a time, or a mistake in one would go unnoticed.
 for j in $(jobs -p); do wait "$j"; done
 cp LICENSE* $out/

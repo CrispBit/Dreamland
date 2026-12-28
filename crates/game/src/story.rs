@@ -701,10 +701,9 @@ fn direct(
             }
             let k = (s.t as f32 / 290.0).min(1.0);
             let k = k * k * (3.0 - 2.0 * k);
-            eye.aim(
+            eye.film(
                 Vec3::new(0.7, 1.35, 1.0).lerp(Vec3::new(-1.3, 1.75, 2.3), k),
                 Vec3::new(3.4, 1.45, -1.4).lerp(p + Vec3::Y * 1.2, k),
-                1.0,
             );
             if s.t > 290 {
                 s.orbit.yaw = eye.forward_to(p);
@@ -731,10 +730,9 @@ fn direct(
             let side = Vec2::new(-way.y, way.x);
             let from = -way * 0.80 + side * 0.62;
             let k = (s.t as f32 / 420.0).min(1.0);
-            eye.aim(
+            eye.film(
                 it + Vec3::new(from.x, 0.40, from.y) * (1.25 - k * 0.2),
                 it + Vec3::new(way.x, 0.0, way.y) * 0.40 + Vec3::Y * 0.17,
-                1.0,
             );
             if s.quiet() {
                 eye.swing();
@@ -815,10 +813,9 @@ fn direct(
                 places.live_mut().tell("house");
             }
             let door = places.level().spot("house_door");
-            eye.aim(
+            eye.film(
                 door + Vec3::new(1.15, 1.75, 3.5 - s.t as f32 * 0.002),
                 door + Vec3::new(-0.1, 1.45, -0.7),
-                1.0,
             );
             if s.t == 90 {
                 s.say(&["\u{201c}Fascinating... so I was right.\u{201d}"]);
@@ -892,10 +889,9 @@ fn direct(
             // The second, then what they mean.
             if s.t < 170 {
                 let k = s.t as f32 / 170.0;
-                eye.aim(
+                eye.film(
                     SECOND_AT + Vec3::new(0.95 - k * 0.12, 1.5, 2.7 - k * 0.35),
                     SECOND_AT + Vec3::new(0.35, 1.32, 0.0),
-                    1.0,
                 );
             } else {
                 if s.t == 170 {
@@ -903,7 +899,7 @@ fn direct(
                 }
                 let k = (s.t - 170) as f32 / 150.0;
                 let robot = m.fight.fighters[1].pos;
-                eye.aim(robot + Vec3::new(-1.6 + k * 0.4, 0.55, 3.2 - k * 0.7), robot + Vec3::Y * 0.95, 1.0);
+                eye.film(robot + Vec3::new(-1.6 + k * 0.4, 0.55, 3.2 - k * 0.7), robot + Vec3::Y * 0.95);
             }
             if s.t == 50 {
                 s.say(&["\u{201c}Let's see what you can do.\u{201d}"]);
@@ -981,9 +977,9 @@ fn direct(
             let k = (s.line_age as f32 / 300.0).min(1.0);
             match shot {
                 0 => {}
-                1 => eye.aim(place(1.0, -2.2 + k * 0.2, 0.50), place(0.35, 0.9, 0.85), 1.0),
-                2 => eye.aim(place(1.25, -1.15 + k * 0.15, 0.95), place(0.2, 0.55, 0.62), 1.0),
-                _ => eye.aim(place(2.15 - k * 0.2, -0.25, 0.95), place(0.25, 0.62, 0.66), 1.0),
+                1 => eye.film(place(1.0, -2.2 + k * 0.2, 0.50), place(0.35, 0.9, 0.85)),
+                2 => eye.film(place(1.25, -1.15 + k * 0.15, 0.95), place(0.2, 0.55, 0.62)),
+                _ => eye.film(place(2.15 - k * 0.2, -0.25, 0.95), place(0.25, 0.62, 0.66)),
             }
             if s.t == 70 {
                 s.say(&[
@@ -1015,9 +1011,9 @@ fn direct(
             s.cut(shot, &mut eye);
             let k = (s.line_age as f32 / 300.0).min(1.0);
             match shot {
-                1 => eye.aim(place(2.5, -1.5, 1.15), place(0.1, 0.5, 0.85), 1.0),
-                2 => eye.aim(place(0.98 - k * 0.12, -0.34, 1.50), place(0.22, 0.02, 1.12), 1.0),
-                _ => eye.aim(place(0.62, -1.0 + k * 0.12, 1.62), place(0.22, 1.35, 1.36), 1.0),
+                1 => eye.film(place(2.5, -1.5, 1.15), place(0.1, 0.5, 0.85)),
+                2 => eye.film(place(0.98 - k * 0.12, -0.34, 1.50), place(0.22, 0.02, 1.12)),
+                _ => eye.film(place(0.62, -1.0 + k * 0.12, 1.62), place(0.22, 1.35, 1.36)),
             }
             if s.t == GLOVES_ON + 2 {
                 s.say(&[

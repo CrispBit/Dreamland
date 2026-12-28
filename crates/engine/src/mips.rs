@@ -52,7 +52,7 @@ fn start(
         // Only what came out of a model: not screens, fonts or pictures drawn here.
         let Some(path) = assets.get_path(*id) else { continue };
         let path = path.path();
-        if !(path.extension().is_some_and(|x| x == "glb") || path.starts_with("ground")) {
+        if !(path.extension().is_some_and(|x| x == "glb") || path.starts_with("ground") || path.starts_with("detail")) {
             continue;
         }
         let fits = images.get(*id).is_some_and(|i| {
@@ -132,7 +132,9 @@ fn finish(
         .any(|h| new.contains(&h.id()))
     };
     again(&mut standard, uses);
-    again(&mut toons, |m| uses(&m.base));
+    again(&mut toons, |m| {
+        uses(&m.base) || m.extension.close.as_ref().is_some_and(|c| new.contains(&c.id()))
+    });
     again(&mut soils, |m| {
         new.contains(&m.extension.color.id()) || new.contains(&m.extension.shape.id())
     });

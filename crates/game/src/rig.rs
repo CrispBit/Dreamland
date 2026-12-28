@@ -3,9 +3,10 @@
 use crate::soft::Soft;
 use crate::{Match, Screen, Setup};
 use bevy::camera::visibility::NoFrustumCulling;
+use bevy::gltf::GltfMaterialName;
 use bevy::prelude::*;
 use bevy::world_serialization::WorldInstanceReady;
-use dreamland_engine::toon::{Toon, ToonExt, ToonParams};
+use dreamland_engine::toon::{Close, Stuff, Toon, ToonExt, ToonParams};
 use dreamland_fight::body::{Body as Flesh, yaw_of};
 use dreamland_fight::fighter::flat;
 use dreamland_fight::pose::Manner;
@@ -214,6 +215,20 @@ const RUST: Color = Color::linear_rgb(1.9, 0.55, 0.38);
 /// What the dye of the second third's clothes does to the first's.
 const OTHER: Color = Color::linear_rgb(3.6, 0.42, 0.20);
 
+/// What somebody's materials are made of, and how many metres the pictures of each cover: measured from the models.
+fn made_of(material: &str) -> Vec4 {
+    let (stuff, metres) = match material {
+        // Wool, denim, linen and leather in one: painted on the mesh by `characters.py`.
+        "clothes_baked" => (Stuff::Painted, 2.5),
+        "gloves_baked" => (Stuff::Leather, 0.62),
+        "second_skin" => (Stuff::Skin, 1.4),
+        "robot_mesh_baked" => (Stuff::Paint, 6.1),
+        "ball_mesh_baked" => (Stuff::Paint, 6.8),
+        _ => (Stuff::Nothing, 0.0),
+    };
+    stuff.close(metres)
+}
+
 const FINGERS: [&str; 5] = ["thumb", "index", "middle", "ring", "pinky"];
 
 #[allow(clippy::too_many_arguments)]
@@ -224,8 +239,9 @@ fn ready(
     bodies: Query<&Body>,
     children: Query<&Children>,
     nodes: Query<(&Name, &Transform)>,
-    meshes: Query<&MeshMaterial3d<StandardMaterial>>,
+    meshes: Query<(&MeshMaterial3d<StandardMaterial>, Option<&GltfMaterialName>)>,
     standard: Res<Assets<StandardMaterial>>,
+    close: Res<Close>,
     mut toons: ResMut<Assets<Toon>>,
 ) {
     let Ok(body) = bodies.get(on.entity) else { return };
@@ -241,9 +257,8 @@ fn ready(
             Ok("gloves") => gloves = Some(e),
             _ => {}
         }
-        let Some(base) = meshes.get(e).ok().and_then(|m| standard.get(&m.0)) else {
-            continue;
-        };
+        let Ok((base, name)) = meshes.get(e) else { continue };
+        let Some(base) = standard.get(&base.0) else { continue };
         let mut base = base.clone();
         if body.kind == Kind::Third {
             // Cloth has an inside: a high kick shows it.
@@ -255,7 +270,14 @@ fn ready(
         }
         let h = toons.add(Toon {
             base,
-            extension: ToonExt::default(),
+            extension: ToonExt {
+                params: ToonParams {
+                    close: name.map_or(Vec4::ZERO, |n| made_of(&n.0)),
+                    ..default()
+                },
+                close: Some(close.0.clone()),
+                ..default()
+            },
         });
         materials.push(h.clone());
         commands
@@ -531,10 +553,9 @@ fn tint(cast: Res<Cast>, rigs: Query<(&Body, &Rig)>, mut toons: ResMut<Assets<To
             _ => Vec4::ZERO,
         };
         for h in &r.materials {
-            let want = ToonParams { flash, ..default() };
-            let changed = toons.get(h).is_some_and(|t| t.extension.params.flash != want.flash);
+            let changed = toons.get(h).is_some_and(|t| t.extension.params.flash != flash);
             if let Some(mut t) = changed.then(|| toons.get_mut(h)).flatten() {
-                t.extension.params = want;
+                t.extension.params.flash = flash;
             }
         }
     }

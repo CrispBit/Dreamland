@@ -275,6 +275,7 @@ fn main() {
     let shoot = shoot::Plan::from_args();
     let window = Window {
         title: "Dreamland".into(),
+        mode: graphics::first_mode(),
         // On a web page: this one, as large as the page lets it be.
         canvas: Some("#dreamland".into()),
         fit_canvas_to_parent: true,
@@ -285,6 +286,7 @@ fn main() {
     if let Some(plan) = shoot {
         plan.install(&mut app);
     } else {
+        dreamland_engine::quality::before(&mut app);
         let plugins = DefaultPlugins.build();
         // Drawing on the side is worth a little speed, and costs a whole picture of delay.
         #[cfg(not(target_arch = "wasm32"))]

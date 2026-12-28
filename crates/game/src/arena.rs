@@ -10,7 +10,7 @@ use dreamland_engine::level::part::{Air, Platform, Sky};
 use dreamland_engine::level::{Level, load};
 use dreamland_engine::place::{Place, Places};
 use dreamland_engine::quality::Casts;
-use dreamland_engine::toon::{Toon, ToonExt, ToonParams};
+use dreamland_engine::toon::{Close, Stuff, Toon, ToonExt, ToonParams};
 use dreamland_fight::Arena;
 use dreamland_fight::stage::{Disc, Stage};
 
@@ -163,6 +163,7 @@ fn ready(
     children: Query<&Children>,
     meshes: Query<&MeshMaterial3d<StandardMaterial>>,
     standard: Res<Assets<StandardMaterial>>,
+    close: Res<Close>,
     mut toons: ResMut<Assets<Toon>>,
     mut commands: Commands,
 ) {
@@ -178,6 +179,7 @@ fn ready(
             },
             extension: ToonExt {
                 params: params(),
+                close: Some(close.0.clone()),
                 ..default()
             },
         });
@@ -202,6 +204,7 @@ fn params() -> ToonParams {
     ToonParams {
         rim: Vec4::ZERO,
         style: Vec4::new(0.2, 4.0, 0.0, 0.0),
+        close: Stuff::Concrete.close(0.0),
         ..default()
     }
 }

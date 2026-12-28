@@ -44,6 +44,7 @@ fn setup(
         let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
         commands.spawn((
             Layer(light),
+            crate::late::Late,
             Mesh3d(meshes.add(fill(mesh, &[]))),
             MeshMaterial3d(materials.add(StandardMaterial {
                 base_color_texture: Some(sheet.clone()),

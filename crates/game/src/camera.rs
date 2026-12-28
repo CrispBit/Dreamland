@@ -6,6 +6,7 @@ use bevy::prelude::*;
 use dreamland_engine::level::Level;
 use dreamland_engine::level::walk::Walker;
 use dreamland_engine::place::Places;
+use dreamland_engine::quality::Focus;
 use dreamland_engine::view::{Target, finish};
 use dreamland_fight::{Action, Arena, Event, Input, World};
 use std::f32::consts::{PI, TAU};
@@ -39,6 +40,8 @@ pub struct Eye {
     drift: (Vec3, f32),
     /// How much of the way out there is before something is in the way.
     clear: f32,
+    /// Metres to what is in focus, if anything is out of it.
+    sharp: Option<f32>,
     /// The story is moving the camera.
     pub hold: bool,
     /// On foot, where the mouse turns the view.
@@ -65,6 +68,7 @@ impl Default for Eye {
             fresh: true,
             wide: false,
             zoom: 1.0,
+            sharp: None,
             view: (at, 12.0),
             drift: (Vec3::ZERO, 0.0),
             clear: 1.0,
@@ -98,6 +102,12 @@ impl Eye {
         if k == 1.0 && (self.pos - self.last.0).length() > 1.0 {
             self.last = (self.pos, self.at);
         }
+    }
+
+    /// A shot of the story: what it is of is sharp, and what is behind that is not.
+    pub fn film(&mut self, pos: Vec3, at: Vec3) {
+        self.aim(pos, at, 1.0);
+        self.sharp = Some(self.pos.distance(self.at));
     }
 
     /// The next view is a new shot, not a pan.
@@ -139,6 +149,8 @@ impl Eye {
     }
 
     fn zoom_to(&mut self, cut: bool) {
+        // Every view comes through here, and only `film` picks something.
+        self.sharp = None;
         let to = self.wanted();
         self.lens = match self.swing {
             _ if cut => to,
@@ -425,8 +437,10 @@ fn place(
     eye: Res<Eye>,
     between: Res<crate::pace::Between>,
     time: Res<Time>,
+    mut focus: ResMut<Focus>,
     mut cam: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
 ) {
+    focus.set_if_neq(Focus(eye.sharp));
     let k = between.0;
     let (pos, at) = (eye.last.0.lerp(eye.pos, k), eye.last.1.lerp(eye.at, k));
     let t = time.elapsed_secs() * 60.0;

@@ -19,5 +19,6 @@ You may look at these files, and download them to build and play Dreamland for y
 
 ## Made by others
 
+- The downloads include NVIDIA DLSS (`libnvidia-ngx-dlss.so.*` or `nvngx_dlss.dll`), © NVIDIA Corporation. It is not part of this repository and not under its licences, but under the NVIDIA RTX SDKs License, which comes with it as `NVIDIA-DLSS-LICENSE.txt`. The notices of others that go with it are in `tools/dlss-notices.txt`.
 - The fonts in `assets/fonts/` are Source Sans 3 by Adobe, under the [SIL Open Font License](assets/fonts/OFL.md).
 - The characters are built from MakeHuman community assets released under CC0, listed in [art/CREDITS.md](art/CREDITS.md). Those originals stay free for anyone to use. The rights reserved above are for what Dreamland made from them.

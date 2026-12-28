@@ -142,6 +142,20 @@ pub fn plugin(app: &mut App) {
                 close.run_if(not(resource_exists::<Slots>)),
             ),
         );
+    #[cfg(target_arch = "wasm32")]
+    app.add_systems(Update, tell);
+}
+
+/// The web page shows where to get the game itself while the slots are up (`#get` in `web/index.html`).
+/// It has to be the page's own link: browsers stop a game from opening one.
+#[cfg(target_arch = "wasm32")]
+fn tell(open: Option<Res<Slots>>, mut was: Local<bool>) {
+    let open = open.is_some();
+    if std::mem::replace(&mut *was, open) != open
+        && let Some(html) = web_sys::window().and_then(|w| w.document()?.document_element())
+    {
+        let _ = html.set_attribute("data-at", if open { "story" } else { "" });
+    }
 }
 
 fn close(q: Query<Entity, With<Page>>, mut commands: Commands) {

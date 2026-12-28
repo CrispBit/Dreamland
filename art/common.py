@@ -333,20 +333,22 @@ def weather_bake(ob, size=2048, wear=1.0, grime=1.0, wear_width=0.006, noise_sca
                 bump.inputs["Strength"].default_value = 0.0
             L(bev.outputs[0], bump.inputs["Normal"])
             L(bump.outputs[0], b.inputs["Normal"])
-        if m.get("decal"):       # a mask projected onto the front (-Y): file, centre x, centre z, width
-            f, cx, cz, width = m["decal"].split("|")
+        if m.get("decal"):       # a mask projected onto the "front" (-Y) or the "back": file, which, centre x, centre z, width
+            f, which, cx, cz, width = m["decal"].split("|")
+            back = which == "back"
             tex = N("ShaderNodeTexImage")
             tex.image = bpy.data.images.load(os.path.join(ROOT, f))
             tex.image.colorspace_settings.name = "Non-Color"
             tex.extension = "CLIP"
-            width = float(width)
+            # Whoever reads his back sees it from the other side.
+            across, width = -float(width) if back else float(width), float(width)
             height = width * tex.image.size[1] / tex.image.size[0]
             pos, uvw = N("ShaderNodeSeparateXYZ"), N("ShaderNodeCombineXYZ")
             L(co, pos.inputs[0])
-            L(math_("ADD", math_("DIVIDE", math_("SUBTRACT", pos.outputs[0], float(cx)), width), 0.5), uvw.inputs[0])
+            L(math_("ADD", math_("DIVIDE", math_("SUBTRACT", pos.outputs[0], float(cx)), across), 0.5), uvw.inputs[0])
             L(math_("ADD", math_("DIVIDE", math_("SUBTRACT", pos.outputs[2], float(cz)), height), 0.5), uvw.inputs[1])
             L(uvw.outputs[0], tex.inputs[0])
-            ink = math_("MULTIPLY", tex.outputs[0], math_("LESS_THAN", pos.outputs[1], 0.0))
+            ink = math_("MULTIPLY", tex.outputs[0], math_("GREATER_THAN" if back else "LESS_THAN", pos.outputs[1], 0.0))
             ink = math_("MULTIPLY", ink, math_("ADD", 0.72, math_("MULTIPLY", step(n3, 0.35, 0.6), 0.28)))
             tone = mixc(ink, tone, (*srgb("#1b1c20"), 1))
         col = mixc(worn, tone, (*srgb("#8b8f94"), 1))

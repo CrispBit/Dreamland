@@ -8,11 +8,14 @@
 //! - [`fx`]: many small pictures in two meshes.
 
 pub mod fx;
+pub mod late;
+pub mod lawn;
 pub mod level;
 pub mod mips;
 pub mod place;
 pub mod quality;
 pub mod sky;
+pub mod smaller;
 pub mod toon;
 pub mod view;
 
@@ -32,6 +35,9 @@ impl Plugin for EnginePlugin {
             sky::plugin,
             place::plugin,
             fx::batch::plugin,
+            late::plugin,
+            lawn::plugin,
+            smaller::plugin,
         ));
     }
 }

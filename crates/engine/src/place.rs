@@ -1,15 +1,16 @@
 //! Puts levels on screen: their light and air, their doors and items, and which one is showing.
 //! Several can be open at once, so going from one to the next is instant.
 
+use crate::lawn::Sow;
 use crate::level::live::Live;
 use crate::level::part::{Door, Hidden, Item, Sky};
 use crate::level::{Level, LightKind, load, part::Air};
 use crate::mips::Work;
 use crate::quality::{Casts, Turf};
-use crate::toon::{Soil, SoilExt, Toon, ToonExt, ToonParams};
+use crate::toon::{Close, Soil, SoilExt, Stuff, Toon, ToonExt, ToonParams};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::gltf::{GltfExtras, GltfLoaderSettings, GltfMaterialName, GltfMeshName};
-use bevy::light::{EnvironmentMapLight, NotShadowCaster};
+use bevy::light::{EnvironmentMapLight, FogVolume, NotShadowCaster, VolumetricLight};
 use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
@@ -286,6 +287,7 @@ fn raise(mut places: ResMut<Places>, assets: Res<AssetServer>, mut made: ResMut<
                         ..default()
                     },
                     at.looking_to(l.dir, if l.dir.y.abs() > 0.99 { Vec3::X } else { Vec3::Y }),
+                    VolumetricLight,
                 )),
                 LightKind::Lamp => commands.spawn((
                     ChildOf(root),
@@ -348,6 +350,7 @@ fn ready(
     assets: Res<AssetServer>,
     mut places: ResMut<Places>,
     mut made: ResMut<Made>,
+    close: Res<Close>,
     mut commands: Commands,
 ) {
     let Ok(&Arriving(place)) = arriving.get(on.entity) else {
@@ -357,6 +360,7 @@ fn ready(
     e.built = true;
     let params = look();
     let mut soil: Option<Handle<Soil>> = None;
+    let (mut tufts, mut ground) = (vec![], vec![]);
     for c in children.iter_descendants(on.entity) {
         if let Ok((x, at)) = extras.get(c) {
             let x: serde_json::Value = serde_json::from_str(&x.value).unwrap_or_default();
@@ -386,6 +390,7 @@ fn ready(
         if mesh.is_some_and(|n| n.0.starts_with("turf")) {
             // Too fine for the shadow map: it would only flicker.
             commands.entity(c).insert((NotShadowCaster, Turf));
+            tufts.push(c);
         }
         if material.is_some_and(|n| n.0 == "ground") {
             let h = soil.get_or_insert_with(|| {
@@ -401,6 +406,7 @@ fn ready(
                 .entity(c)
                 .remove::<MeshMaterial3d<StandardMaterial>>()
                 .insert(MeshMaterial3d(h.clone()));
+            ground.push(c);
             continue;
         }
         let Some(base) = standard.get(&m.0) else { continue };
@@ -419,13 +425,23 @@ fn ready(
             }
             toons.add(Toon {
                 base,
-                extension: ToonExt { params, sway: leaf },
+                extension: ToonExt {
+                    params: ToonParams {
+                        close: material.map_or(Stuff::Nothing, |n| Stuff::of(&n.0)).close(0.0),
+                        ..params
+                    },
+                    sway: leaf,
+                    close: Some(close.0.clone()),
+                },
             })
         });
         commands
             .entity(c)
             .remove::<MeshMaterial3d<StandardMaterial>>()
             .insert(MeshMaterial3d(h.clone()));
+    }
+    if !tufts.is_empty() && !ground.is_empty() {
+        commands.entity(on.entity).insert(Sow { tufts, ground });
     }
 }
 
@@ -461,6 +477,7 @@ fn show(
     assets: Res<AssetServer>,
     work: Res<Work>,
     mut last: Local<Option<Air>>,
+    haze: Query<Entity, With<Haze>>,
     mut commands: Commands,
 ) {
     let places = places.bypass_change_detection();
@@ -506,8 +523,29 @@ fn show(
     } else {
         commands.entity(cam).remove::<DistanceFog>();
     }
+    // Damp air for the sun to show in, wherever the camera goes.
+    haze.iter().for_each(|h| commands.entity(h).despawn());
+    if air.sky == Sky::Day && !crate::WEBGL {
+        commands.entity(cam).with_child((
+            Haze,
+            FogVolume {
+                density_factor: 0.012,
+                absorption: 0.02,
+                scattering: 0.9,
+                scattering_asymmetry: 0.72,
+                light_tint: Color::srgb(1.0, 0.93, 0.80),
+                light_intensity: 0.35,
+                ..default()
+            },
+            Transform::from_scale(Vec3::splat(70.0)),
+        ));
+    }
     *last = Some(air);
 }
+
+/// The air sunlight shows in.
+#[derive(Component)]
+struct Haze;
 
 /// A place counts as drawn once nothing new has been needed for a few frames. If something never
 /// comes, carry on without it.

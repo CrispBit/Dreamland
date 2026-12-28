@@ -17,6 +17,15 @@
   button { font: 900 34px/1 Heavy, sans-serif; color: #fff; background: #1c58c8; border: 2px solid #74c4ff; border-radius: 10px; padding: 14px 46px; cursor: pointer; }
   button:hover, button:focus-visible { background: #2c6fe8; }
   button:disabled { visibility: hidden; }
+  #large { font: 600 16px/1 system-ui, sans-serif; color: #a9b8d2; background: none; border: 1px solid #3a4a6c; padding: 9px 18px; }
+  #large:hover, #large:focus-visible { color: #fff; background: #1a2238; }
+  #large[hidden] { display: none; }
+  /* Under the save slots, while the game says that they are up. */
+  #get { position: fixed; bottom: 1.1vh; left: 0; right: 0; display: none; text-align: center; font-size: max(12px, 2.1vh); color: #a9b8d2; pointer-events: none; }
+  #get a { pointer-events: auto; font-weight: 700; }
+  [data-at="story"] .able #get { display: block; }
+  p.get { display: none; }
+  .able p.get { display: block; }
   #bar { width: min(420px, 70vw); height: 6px; border-radius: 3px; background: #1a2238; overflow: hidden; }
   #bar i { display: block; height: 100%; width: 0; background: #74c4ff; }
   .done #bar { visibility: hidden; }
@@ -30,8 +39,11 @@
   <p id="say">Loading</p>
   <div id="bar"><i></i></div>
   <button id="play" disabled>PLAY</button>
+  <button id="large" hidden>Fullscreen</button>
   <p>Keyboard, or a controller. The mouse looks round on foot. Training teaches everything, and Controls changes any key.</p>
+  <p class="get"><a href="https://github.com/CrispBit/Dreamland/releases/tag/nightly" target="_blank" rel="noopener">Download it for Windows or Linux</a></p>
 </div>
+<div id="get">For full graphics and performance, play the story in the installed game: <a href="https://github.com/CrispBit/Dreamland/releases/tag/nightly" target="_blank" rel="noopener">download for Windows or Linux</a></div>
 <script type="module">
   const $ = (id) => document.getElementById(id);
   const front = $("front"), say = $("say"), play = $("play"), bar = document.querySelector("#bar i");
@@ -47,6 +59,12 @@
     }
   };
 
+  // There is a download for these two, and for nothing else yet.
+  const on = navigator.userAgent;
+  document.body.classList.toggle("able", /Windows NT|Linux/.test(on) && !/Android|CrOS/.test(on));
+  // Or the keys would go to the link afterwards.
+  $("get").addEventListener("click", () => $("dreamland").focus());
+
   // Browsers keep sound off until somebody presses something, so wake it then.
   const heard = [];
   for (const name of ["AudioContext", "webkitAudioContext"]) {
@@ -58,8 +76,22 @@
 
   // Keys the browser has its own ideas about.
   addEventListener("keydown", (e) => {
-    if (front.style.display === "none" && !e.ctrlKey && !e.metaKey && !["F5", "F11", "F12"].includes(e.code)) e.preventDefault();
+    if (front.style.display === "none" && !e.ctrlKey && !e.metaKey) e.preventDefault();
   });
+  // These stay the browser's: reload, fullscreen and its tools. The game keeps every key it sees from the browser,
+  // so it must not see them.
+  addEventListener("keydown", (e) => {
+    if (["F5", "F11", "F12"].includes(e.code)) e.stopImmediatePropagation();
+  }, true);
+  // For whoever has no F11. Escape would leave it, but that is the pause key, so ask for it: held down, it still leaves.
+  const large = $("large");
+  large.hidden = !document.fullscreenEnabled;
+  large.onclick = async () => {
+    if (document.fullscreenElement) return document.exitFullscreen();
+    await document.documentElement.requestFullscreen({ navigationUI: "hide" });
+    navigator.keyboard?.lock?.(["Escape"]).catch(() => {});
+  };
+  addEventListener("fullscreenchange", () => { large.textContent = document.fullscreenElement ? "Leave fullscreen" : "Fullscreen"; });
   // Copy and paste, for the codes of an online fight. The game would swallow the keys, and then the browser
   // neither copies nor pastes. Without them it tells the game itself.
   addEventListener("keydown", (e) => {

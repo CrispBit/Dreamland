@@ -26,6 +26,20 @@
         fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./.cargo ./rustfmt.toml ./crates ./web/agree.sh ./assets/levels ./assets/models/third.glb ./assets/fonts ./assets/music ];
       };
 
+      # NVIDIA's, under their own licence, so it is fetched from them and never part of this repository. The version
+      # has to be the one `dlss_wgpu` in Cargo.lock wants.
+      dlss = pkgs.fetchgit {
+        url = "https://github.com/NVIDIA/DLSS";
+        rev = "refs/tags/v310.9.1";
+        sparseCheckout = [ "include" "lib/Linux_x86_64" "lib/Windows_x86_64" ];
+        hash = "sha256-Hluz30Wtaj7GNiVynz9JxEYVYTIpNkBckgMgpwjMkds=";
+      };
+      with-dlss = {
+        DLSS_SDK = "${dlss}";
+        VULKAN_SDK = "${pkgs.vulkan-headers}";
+        LIBCLANG_PATH = "${lib.getLib pkgs.libclang}/lib";
+      };
+
       crate = args: rust.buildRustPackage ({
         version = "0.1.0";
         src = source;
@@ -107,6 +121,13 @@
           buildInputs = runtime;
           LD_LIBRARY_PATH = lib.makeLibraryPath runtime;
         };
+        # The same with NVIDIA's DLSS: ./dev nix develop .#dlss -c cargo run --release --features dlss
+        dlss = pkgs.mkShell ({
+          nativeBuildInputs = with pkgs; [ toolchain pkg-config clang mold rustPlatform.bindgenHook ];
+          buildInputs = runtime;
+          # DLSS starts with a library of the driver's, which NixOS keeps here.
+          LD_LIBRARY_PATH = "${lib.makeLibraryPath runtime}:/run/opengl-driver/lib";
+        } // with-dlss);
         # For the web page: ./dev nix develop .#web -c web/build.sh
         # The version of wasm-bindgen has to be the one in crates/game/Cargo.toml.
         web = pkgs.mkShell {
@@ -114,10 +135,12 @@
         };
         # For the downloads: ./dev nix develop .#release -c tools/release.sh
         # Zig links for any older Linux, and for Windows, from here. pkg-config finds only what Linux itself has to have.
-        release = pkgs.mkShellNoCC {
-          nativeBuildInputs = with pkgs; [ toolchain pkg-config clang mold cargo-zigbuild zig pkgsCross.mingwW64.buildPackages.binutils zip ];
+        release = pkgs.mkShellNoCC ({
+          nativeBuildInputs = with pkgs; [ toolchain pkg-config clang mold cargo-zigbuild zig pkgsCross.mingwW64.buildPackages.binutils zip rustPlatform.bindgenHook ];
           buildInputs = with pkgs; [ alsa-lib udev wayland ];
-        };
+          # NVIDIA's library was made with this one, not with Zig's.
+          STDCXX = "${lib.getLib pkgs.stdenv.cc.cc}/lib/libstdc++.so.6";
+        } // with-dlss);
         # For remaking the sound effects: ./dev nix develop .#sound -c python art/sound/make.py
         sound = pkgs.mkShell {
           packages = [ (pkgs.python3.withPackages (p: [ p.numpy ])) pkgs.ffmpeg-headless ];

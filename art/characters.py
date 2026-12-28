@@ -896,6 +896,21 @@ def leg_coords(ob, rig):
 KNIT, DENIM, LINEN, LEATHER, GLOVE = "knit", "denim", "linen", "leather", "glove"
 
 
+def made_of(ob):
+    """Leave on every corner what it is made of, for the fibres and threads that toon.wesl shows close up: in the
+    alpha of its colour, by sixteenths, in the order of `Stuff` in crates/engine/src/toon.rs."""
+    kinds = {KNIT: 1, DENIM: 2, LINEN: 2, LEATHER: 7}
+    of = [kinds.get(m.get("fabric"), 0) for m in ob.data.materials]
+    c = ob.data.color_attributes.new("made_of", "FLOAT_COLOR", "POINT")
+    for v in c.data:
+        v.color = (1, 1, 1, 0)
+    for f in ob.data.polygons:
+        for v in f.vertices:
+            c.data[v].color = (1, 1, 1, of[f.material_index] / 16)
+    ob.data.color_attributes.active_color = c
+    ob.data.color_attributes.render_color_index = ob.data.color_attributes.find("made_of")
+
+
 def fabric(m, n):
     """Weave, ribs, seams and stitching for weather_bake. Reads the attributes from cloth_coords."""
     kind = m.get("fabric")
@@ -1564,7 +1579,7 @@ def finish(name, rig, parts):
     rig.name = rig.data.name = name
     for ob in parts:
         skin(ob, rig)
-    export(name, [rig])
+    export(name, [rig], tint=True)
 
 
 def aim(rig, name, direction, roll=0):
@@ -1650,6 +1665,7 @@ def third():
     skirt(top, rig)
     clothes = join([top, trousers, boots, roll_collar(top, body, rig, bpy.data.materials["third_sweater"], height=.078, flare=.013)] + boot_parts(boots, rig, cloth_mat("sole", "#17171a", .8, .8), cloth_mat("welt", "#3c4054", .75, .8),
                                                        cloth_mat("lace", "#a4a8b8", .9, .5), material("eyelet", "#5b5e62", .35, 1.0), rungs=3), "clothes")
+    made_of(clothes)
     weather_bake(clothes, 4096, noise_scale=9, detail=fabric, orm_size=2048)
 
     # Gloves are a separate node: the second gives them to the third later in the story.
@@ -1883,7 +1899,7 @@ def second():
     tuck(shorts, top)
     subdivide(boots)
     set_material(top, cloth_mat("second_sweater", "#85888c", .92, fabric=KNIT))
-    top.data.materials[0]["decal"] = "art/textures/second_lettering.png|0|1.37|0.25"
+    top.data.materials[0]["decal"] = "art/textures/second_lettering.png|back|0|1.45|0.25"
     set_material(shorts, cloth_mat("second_shorts", "#cfcdc6", .85, fabric=LINEN))
     set_material(boots, cloth_mat("second_boots", "#1b1b1e", .45, .6, fabric=LEATHER))
     turn_in(top), turn_in(shorts)
@@ -1891,6 +1907,7 @@ def second():
     skirt(top, rig)
     clothes = join([top, shorts, boots, roll_collar(top, body, rig, bpy.data.materials["second_sweater"])] + boot_parts(boots, rig, cloth_mat("sole", "#0f0f11", .8, .8), cloth_mat("welt", "#55504a", .75, .8),
                                                      cloth_mat("lace", "#3a3a3e", .9, .4), material("eyelet", "#a9adb2", .3, 1.0)), "clothes")
+    made_of(clothes)
     weather_bake(clothes, 4096, noise_scale=9, detail=fabric, orm_size=2048)
     set_material(hair, cloth_mat("second_hair", "#cfa870", .5, .45))
     hair.data.materials[0]["strands"] = 1

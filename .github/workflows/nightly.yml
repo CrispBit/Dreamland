@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  release:
+  linux:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -40,13 +40,83 @@ jobs:
       - name: Build
         # As a plain folder, so that it does not matter which kind of repository Nix can read.
         run: nix develop "path:$PWD#release" -c tools/release.sh
-      # Last, so that the old ones stay if anything above fails.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: /home/runner/release/*
+          compression-level: 0
+          retention-days: 1
+
+  # NVIDIA's library for Windows only goes with Microsoft's tools, and those are here.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TARGET_DIR: D:\target
+      # Nothing to install before it starts. NVIDIA's library is made for either way.
+      RUSTFLAGS: -C strip=symbols -C target-feature=+crt-static
+      DLSS_SDK: D:\dlss
+      VULKAN_SDK: D:\vulkan
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+    steps:
+      - name: Get the source
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git clone --depth 1 --branch main "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+          git log -1 --format='%H %s'
+      # The version has to be the one in flake.nix.
+      - name: Get NVIDIA's library and the headers of Vulkan
+        run: |
+          git clone --depth 1 --branch v310.9.1 --filter=blob:none --sparse https://github.com/NVIDIA/DLSS /d/dlss
+          git -C /d/dlss sparse-checkout set include lib/Windows_x86_64
+          git clone --depth 1 https://github.com/KhronosGroup/Vulkan-Headers /d/vulkan
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            D:\target
+          key: nightly-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.run_id }}
+          restore-keys: nightly-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+      - name: Build
+        run: cargo build --release --locked -p dreamland --features dlss
+      - name: Pack
+        run: |
+          mkdir -p /d/pack/Dreamland /d/release
+          cp /d/target/release/dreamland.exe /d/pack/Dreamland/Dreamland.exe
+          cp /d/dlss/lib/Windows_x86_64/rel/nvngx_dlss.dll /d/pack/Dreamland/
+          cp /d/dlss/LICENSE.txt /d/pack/Dreamland/NVIDIA-DLSS-LICENSE.txt
+          cp tools/dlss-notices.txt /d/pack/Dreamland/NVIDIA-DLSS-NOTICES.txt
+          cp -r assets LICENSE LICENSE-ASSETS.md /d/pack/Dreamland/
+          # It starts, and finds what it needs.
+          (cd /d/pack/Dreamland && ./Dreamland.exe --check-levels)
+          cd /d/pack && 7z a -bso0 /d/release/Dreamland-windows.zip Dreamland
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: D:\release\*
+          compression-level: 0
+          retention-days: 1
+
+  # Last, so that the old ones stay if anything above fails.
+  release:
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: /home/runner/release
+          merge-multiple: true
       - name: Replace the release
         env:
+          RELEASE: /home/runner/release
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          commit=$(git rev-parse HEAD)
+          commit=$GITHUB_SHA
           if gh release view nightly >/dev/null 2>&1; then
             gh release delete nightly --cleanup-tag --yes
           fi
@@ -55,6 +125,8 @@ jobs:
 
           - **Windows:** unpack \`Dreamland-windows.zip\` and start \`Dreamland.exe\`. It is not signed, so Windows may warn you first.
           - **Linux:** unpack \`Dreamland-linux.tar.gz\` and start \`dreamland\`. It needs a Vulkan driver.
+
+          With an NVIDIA RTX card it uses DLSS, whose library comes with it under NVIDIA's own licence.
 
           Or play it on the web: https://crispbit.github.io/Dreamland/
           END

@@ -6,6 +6,8 @@ version.workspace = true
 [features]
 # For the web page: draw with WebGPU (Vulkan, Direct3D 12 or Metal underneath) instead of WebGL 2.
 webgpu = ["bevy/webgpu"]
+# NVIDIA DLSS on RTX cards. Needs their SDK: see `dlss` in flake.nix.
+dlss = ["bevy/dlss"]
 
 [dependencies]
 bevy = { version = "0.20.1", features = ["jpeg"] }

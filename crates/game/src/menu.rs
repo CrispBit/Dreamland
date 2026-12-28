@@ -132,7 +132,13 @@ fn build(mut commands: Commands, art: Res<Art>) {
                 ..default()
             },
         ))
-        .with_child(text("Music: Luis Kim", 1.7, Color::srgba(0.75, 0.82, 0.92, 0.75)));
+        .with_children(|p| {
+            let soft = Color::srgba(0.75, 0.82, 0.92, 0.75);
+            p.spawn(text("Music: Luis Kim", 1.7, soft));
+            // Wherever DLSS is built in. In plain words: their logos and marks need their approval first.
+            #[cfg(feature = "dlss")]
+            p.spawn(text("Uses NVIDIA DLSS. \u{a9} NVIDIA Corporation. All rights reserved.", 1.7, soft));
+        });
 }
 
 /// (x, y, confirm, back, pause) pressed this frame.

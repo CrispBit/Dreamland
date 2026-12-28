@@ -210,7 +210,8 @@ impl Press {
     pub fn free(self) -> bool {
         !matches!(
             self,
-            Self::Key(KeyCode::Escape | KeyCode::F3 | KeyCode::Unidentified(_)) | Self::Pad(GamepadButton::Start | GamepadButton::Mode)
+            Self::Key(KeyCode::Escape | KeyCode::F3 | KeyCode::F11 | KeyCode::Unidentified(_))
+                | Self::Pad(GamepadButton::Start | GamepadButton::Mode)
         )
     }
 
