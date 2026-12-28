@@ -585,6 +585,67 @@ def get_up(T):
                  (30, body(T), EASE))
 
 
+# How thick he is round some of his joints.
+FLESH = {"pelvis": .13, "spine_02": .13, "spine_03": .14, "calf_l": .065, "calf_r": .065, "lowerarm_l": .05, "lowerarm_r": .05, "hand_l": .05, "hand_r": .05}
+
+
+def lowest(T, s):
+    """How high the lowest part of him is."""
+    at, turn = R.joints(T.me, s)
+    points = [at[b].z - r for b, r in FLESH.items()]
+    points.append((at["head"] + turn["head"] @ Vector((0, .02, .12))).z - .125)
+    # Near the floor the fight lays a foot flat on it.
+    return min(points + [at["foot_" + c].z - SOLE for c in "lr"])
+
+
+def rolled(T, s, by):
+    """Turned forward by so many degrees round his middle, with whatever is lowest on the floor."""
+    at, turn = R.joints(T.me, s)
+    q, home = tilt(by), T.me.at["pelvis"]
+    parts = ("pelvis", "spine_03", "head", "calf_l", "calf_r")
+    middle = sum((at[b] for b in parts), Vector()) / len(parts)
+    s = s.copy()
+    s.turn = {b: q @ x for b, x in turn.items()}
+    round_ = lambda p: Vector((p.x, 0, 0)) + q @ (p - Vector((p.x, middle.y, middle.z)))
+    s.hips = round_(home + s.hips) - home
+    s.ankle = {c: round_(a) for c, a in s.ankle.items()}
+    down = Vector((0, 0, lowest(T, s)))
+    s.hips -= down
+    s.ankle = {c: a - down for c, a in s.ankle.items()}
+    return s
+
+
+# Low on both feet and one hand, the other ready: out of every roll, and what a landing caught in time looks like.
+CAUGHT = dict(hips=(0, -0.10, -0.47), pelvis=(34, 16, 0), chest=(62, 18, 0), head=(14, 4, 0), left=(-0.20, 0.52, 0.13), right=(0.26, 0.40, 0.66), front=(-0.22, 0.24, -16, 0), back=(0.24, -0.38, 40, 30))
+
+
+def roll(way, last):
+    """Over the shoulders and up again. The end is the same whichever way it went, as he may turn round for it."""
+    def made(T):
+        ball = body(T, **UPRIGHT, pelvis=(14, 0, 0), chest=(66, 0, 0), head=(92, 0, 0), left=(-0.19, 0.40, 0.72), right=(0.19, 0.40, 0.72), off={"l": (-0.10, 0.13, 0.60, 30), "r": (0.10, 0.10, 0.58, 34)})
+        if way > 0:
+            # In head first: both hands on the floor, and off the feet.
+            first = body(T, hips=(0, 0.02, -0.38), pelvis=(38, 8, 0), chest=(64, 6, 0), head=(46, 0, 0), left=(-0.20, 0.62, 0.40), right=(0.22, 0.60, 0.36), front=(-0.14, 0.16, -8, 14), back=(0.18, -0.34, 24, 40))
+            second = body(T, hips=(0, 0.22, -0.30), pelvis=(82, 0, 0), chest=(118, 0, 0), head=(138, 0, 0), left=(-0.20, 0.66, 0.10), right=(0.20, 0.66, 0.10), front=(-0.12, -0.26, 0, 50), back=(0.14, -0.40, 0, 56))
+            a, b = 112, 318
+        else:
+            # Sits down into it, and onto his back.
+            first = body(T, hips=(0, -0.14, -0.50), pelvis=(6, 8, 0), chest=(40, 6, 0), head=(44, 0, 0), left=(-0.22, 0.38, 0.72), right=(0.24, 0.36, 0.70), front=(-0.14, 0.24, -8, 0), back=(0.16, 0.10, 14, 10))
+            second = rolled(T, body(T, **UPRIGHT, pelvis=(14, 0, 0), chest=(58, 0, 0), head=(78, 0, 0), left=(-0.21, 0.46, 0.74), right=(0.21, 0.46, 0.74), off={"l": (-0.11, 0.30, 0.34, 26), "r": (0.11, 0.27, 0.32, 30)}), -34)
+            a, b = -72, -322
+        out = lambda k: body(T, **dict(CAUGHT, hips=(0, -0.10, -0.47 + 0.02 * k)))
+        turn = [rolled(T, ball, a + (b - a) * i / 9) for i in range(10)]
+        return (acted((0, first, None), (3, second, EASE), (5, turn[0], EVEN)) + turn[1:-1] + acted((14, turn[-1], None), (17, out(0), DROP), (last - 9, out(1), EVEN), (last, body(T), DROP)))
+    return made
+
+
+def tech(T):
+    """Slaps the floor with both hands, and pushes himself up off it."""
+    slap = lambda k: body(T, hips=(0, -0.12, -0.50 + 0.02 * k), pelvis=(38, 8, 0), chest=(66, 6, 0), head=(16, 0, 0), left=(-0.27, 0.52, 0.11), right=(0.29, 0.50, 0.11), front=(-0.20, 0.20, -16, 0), back=(0.23, -0.30, 36, 30))
+    return acted((0, slap(0), None), (8, slap(1), EVEN),
+                 (14, body(T, hips=(0, -0.01, -0.26), pelvis=(12, 18, 0), chest=(28, 24, 0), left=(-0.24, 0.46, 0.92), right=(0.26, 0.34, 0.90), back=(0.21, -0.33, 38, 20)), EASE), (24, body(T), DROP))
+
+
 def climb(T):
     """Hand over the edge, a knee after it, and up. The fight lifts him past his hands."""
     return acted((0, body(T, **HANGING), None),
@@ -700,7 +761,7 @@ MOVES = {"Idle": idle, "Run": run, "Jab1": jab, "Jab2": cross, "Jab3": palms, "F
          "Helpless": still(**DROPPING), "Grab": grab(False), "GrabAir": grab(True), "Holding": holding(False), "HoldingAir": holding(True),
          "Held": still(**dict(UPRIGHT, pelvis=(-6, 0, 0), chest=(-16, 4, 3), head=(4, 10, 4), left=(-0.40, 0.20, 1.12), right=(0.42, 0.12, 1.06), off={"l": (-0.13, 0.06, 0.16, 58), "r": (0.15, -0.10, 0.28, 62)})),
          "ThrowOut": thrown("out", False), "ThrowUp": thrown("up", False), "ThrowDown": thrown("down", False), "ThrowOutAir": thrown("out", True), "ThrowUpAir": thrown("up", True), "ThrowDownAir": thrown("down", True),
-         "Down": still(**ON_BACK), "Faint": still(**ON_FACE), "GetUp": get_up, "Ledge": still(**HANGING), "Climb": climb}
+         "Down": still(**ON_BACK), "Faint": still(**ON_FACE), "GetUp": get_up, "RollAhead": roll(1, 30), "RollBack": roll(-1, 30), "Tech": tech, "TechAhead": roll(1, 34), "TechBack": roll(-1, 34), "Ledge": still(**HANGING), "Climb": climb}
 ROUND = ("Idle", "Run", "Walk", "Crouch")
 
 

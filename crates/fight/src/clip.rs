@@ -185,6 +185,12 @@ fn shown(f: &Fighter, manner: Manner, phase: f32) -> Option<Shown> {
             }
             Some(s)
         }
+        // He turns round at the end of one ahead. From there both ways are the same.
+        Action::Roll { dir } => at(if dir.dot(f.facing) > 0.0 { "RollAhead" } else { "RollBack" }, frame, 2),
+        Action::Tech { dir } => match dir.dot(f.facing) {
+            0.0 => at("Tech", frame, 2),
+            d => at(if d > 0.0 { "TechAhead" } else { "TechBack" }, frame, 3),
+        },
         Action::Shield => at("Shield", 0.0, 3),
         Action::ShieldStun { .. } => at("ShieldStun", 0.0, 2),
         Action::Lower => at("Lower", frame, 2),

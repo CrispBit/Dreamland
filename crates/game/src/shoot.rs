@@ -116,7 +116,7 @@ impl Plan {
             ),
             Some("storyfilm") => Show::Story(spans(&ticks())),
             Some("hits") => Show::Hits(vec![1, 6, 14, 24]),
-            Some("film" | "keys" | "tour" | "sky" | "ledge" | "charge" | "acts") => Show::Fight(spans(&ticks()), true),
+            Some("film" | "keys" | "tour" | "sky" | "ledge" | "charge" | "acts" | "rolls") => Show::Fight(spans(&ticks()), true),
             // As a player would see it.
             Some("play") => Show::Fight(ticks(), true),
             _ => Show::Fight(ticks(), false),
@@ -138,6 +138,7 @@ impl Plan {
                 Some("ledge") => Some(ledge),
                 Some("charge") => Some(charge),
                 Some("acts") => Some(acts),
+                Some("rolls") => Some(rolls),
                 _ => None,
             },
             foe: match args.get(4).map(String::as_str) {
@@ -523,6 +524,26 @@ fn acts(w: &World) -> Input {
     }
 }
 
+/// A roll ahead and one back, then techs: on the spot, ahead and back. `hold` has him launched for those.
+fn rolls(w: &World) -> Input {
+    let Some(t) = w.time.checked_sub(150) else {
+        return Input::default();
+    };
+    let (n, t) = (t / 60, t % 60);
+    let ahead = Vec2::NEG_Y;
+    let stick = match n {
+        0 | 3 => ahead,
+        1 | 4 => -ahead,
+        _ => Vec2::ZERO,
+    };
+    match (n, t) {
+        (0 | 1, 6..=9) => Input::new(Vec2::ZERO, Vec2::ZERO, b::SHIELD),
+        (0 | 1, 10..=12) => Input::new(stick, Vec2::ZERO, b::SHIELD),
+        (2..=4, 4..=20) => Input::new(stick, Vec2::ZERO, if t < 7 { b::SHIELD } else { 0 }),
+        _ => Input::default(),
+    }
+}
+
 /// Off the edge and back over it, then up onto a platform by its edge.
 fn ledge(w: &World) -> Input {
     let f = &w.fighters[0];
@@ -552,6 +573,20 @@ fn ledge(w: &World) -> Input {
 fn hold(plan: Res<Plan>, mut m: ResMut<Match>) {
     if let Some(script) = plan.tour {
         m.lead = Some(script(&m.fight));
+        if script as usize == rolls as fn(&World) -> Input as usize {
+            let n = m.fight.time.saturating_sub(150);
+            if m.fight.time >= 150 && n.is_multiple_of(60) {
+                let f = &mut m.fight.fighters[0];
+                *f = Fighter::new(f.kind, Vec3::new(0.0, 0.0, 3.0), Vec2::NEG_Y);
+                if n >= 120 {
+                    // Just before the floor.
+                    f.pos.y = 1.4;
+                    f.grounded = false;
+                    f.knock = Vec3::new(0.0, -0.02, if n >= 240 { -0.08 } else { 0.08 });
+                    f.action = Action::Hurt { frames: 40, tumble: true };
+                }
+            }
+        }
         if script as usize == sky as fn(&World) -> Input as usize {
             let n = m.fight.time.saturating_sub(150);
             m.fight.fighters[0].energy = 60.0;
@@ -786,7 +821,7 @@ fn run(
                 let level = if plan.tour.is_some() { Level::Dummy } else { Level::Normal };
                 let charging = std::env::args()
                     .nth(3)
-                    .is_some_and(|a| a == "charge" || a == "acts" && plan.foe != Kind::Third);
+                    .is_some_and(|a| a == "charge" || (a == "acts" || a == "rolls") && plan.foe != Kind::Third);
                 let kinds = match plan.foe {
                     Kind::Third if charging => [Kind::Third, Kind::Robot],
                     k if charging => [k, Kind::Third],

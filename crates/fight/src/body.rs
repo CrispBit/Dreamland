@@ -285,7 +285,15 @@ impl Body {
                     | Action::Grab
                     | Action::Holding { .. }
                     | Action::Throwing { .. }
-            );
+            )
+            // Caught on the spot, or up out of a roll.
+            || f.grounded
+                && f.kind == Kind::Third
+                && match f.action {
+                    Action::Tech { dir } => dir == Vec2::ZERO || f.frame > 15,
+                    Action::Roll { .. } => f.frame > 15,
+                    _ => false,
+                };
         let c = Vec3::Y * high;
         let (lean, to) = (tilt(self.now.lean), tilt(goal.lean));
         let (sin, cos) = self.yaw.1.both();

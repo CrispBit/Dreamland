@@ -211,7 +211,7 @@ impl Bot {
         let threat = matches!(o.action, Action::Attack { .. }) && o.frame == 4 && to.length() < 2.8;
         let sharp = match self.level {
             Level::Hard => 0.85,
-            Level::Normal => 0.4,
+            Level::Normal => 0.6,
             _ => 0.05,
         };
         if threat && f.action == Action::Fly && f.lift > 15.0 && edge < f.arena.radius - 2.0 && self.roll() < sharp {
@@ -222,7 +222,7 @@ impl Bot {
         let close = to.length() < 2.1 && (o.pos.y - f.pos.y).abs() < 1.8 && !o.intangible();
         let quick = match self.level {
             Level::Hard => 0.5,
-            Level::Normal => 0.2,
+            Level::Normal => 0.35,
             _ => 0.03,
         };
         if close && f.action == Action::Fly && matches!(self.plan, Plan::Hover(_) | Plan::Rest) && self.roll() < quick {
@@ -242,12 +242,12 @@ impl Bot {
             let r = self.roll();
             let rest = match self.level {
                 Level::Hard => 11.0,
-                Level::Normal => 38.0,
+                Level::Normal => 20.0,
                 _ => 40.0,
             };
             let bold = match self.level {
                 Level::Hard => 0.95,
-                Level::Normal => 0.66,
+                Level::Normal => 0.8,
                 _ => 0.7,
             };
             // A dive carries on past whoever it was meant for. Not over the edge with the leaves nearly done.

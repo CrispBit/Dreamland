@@ -6,10 +6,9 @@
 //! (forward, right turn, right lean) in radians.
 
 use crate::data::{MoveData, THROW_RELEASE, Throw};
-use crate::data::{Spot, hurtboxes, skeleton};
 use crate::fighter::flat;
 use crate::num::Trig;
-use crate::skeleton::{BONES, Extra, Posed, model, solve, tilt};
+use crate::skeleton::{model, tilt};
 use crate::{Action, Fighter, Kind, Move, Vec3};
 use crate::{ball, robot};
 use glam::Quat;
@@ -793,88 +792,6 @@ fn stand(p: &mut Pose) {
 pub fn smooth(at: f32, long: f32) -> f32 {
     let k = (at / long).clamp(0.0, 1.0);
     k * k * (3.0 - 2.0 * k)
-}
-
-/// Frames of a roll spent going head over heels.
-pub const TURN: f32 = 11.0;
-
-/// Over the shoulders along the floor: a crouch, once round as a ball that lies on the floor, and
-/// up out of a crouch. `way` is (forward, 0, right).
-fn rolling(rest: &Pose, frame: f32, start: f32, way: Vec3) -> (Pose, Vec3) {
-    // The middle of a tucked body, from the hips, and how far it is from there to the floor.
-    const MIDDLE: Vec3 = v(0.0, 0.17, 0.12);
-    const BALL: f32 = 0.42;
-    let k = ((frame - start) / TURN).clamp(0.0, 1.0);
-    let mut p = *rest;
-    p.lean = Vec3::ZERO;
-    p.pelvis = Vec3::ZERO;
-    p.elbows = 0.5;
-    if k >= 1.0 {
-        // Out of it into the same low skid every time, one hand on the floor, and then up.
-        let out = frame - start - TURN;
-        let up = smooth(out - 7.0, 9.0);
-        let low = 1.0 - up;
-        p.hips = v(0.0, rest.hips.y * up - 0.40 * low, rest.hips.z * up + 0.02 * low);
-        p.lean = rest.lean * up + v(0.30, 0.0, 0.0) * low;
-        p.chest = rest.chest * up + v(0.55, -0.30, 0.0) * low;
-        p.head = rest.head * up + v(-0.60, 0.25, 0.0) * low;
-        // The front knee over its foot, and the other leg long behind.
-        let feet = [v(-0.17, 0.09, 0.36), v(0.20, 0.12, -0.62)];
-        let hands = [v(-0.30, 0.10, 0.62), v(0.40, 0.92, 0.10)];
-        for i in 0..2 {
-            p.feet[i] = feet[i].lerp(rest.feet[i], up);
-            p.hands[i] = hands[i].lerp(rest.hands[i], up);
-            p.toes[i] = rest.toes[i] * up + if i == 1 { 0.7 * low } else { 0.0 };
-        }
-        if up < 1.0 {
-            keep_feet(&mut p, HIP);
-        }
-        return (p, Vec3::ZERO);
-    }
-    let turn = way * (k * TAU);
-    let (to, back) = (tilt(turn), tilt(turn).inverse());
-    // Rounder in the middle of it than going in and coming out.
-    let tuck = (k * PI).sine();
-    p.chest = v(0.95 + 0.45 * tuck, 0.0, 0.0);
-    p.head = v(0.55 + 0.35 * tuck, 0.0, 0.0);
-    p.hips = v(0.0, BALL - HIP, MIDDLE.z) - model(to * model(MIDDLE));
-    p.toes = [0.35 * tuck; 2];
-    p.fist = 0.4;
-    // Hands and feet stay with the ball. They are given for an upright body, and turned about its hips.
-    let hold = |p: &mut Pose| {
-        let by = v(0.0, HIP, 0.0) + model(back * model(p.hips));
-        p.feet = [-0.10, 0.10].map(|x| by + v(x, -0.15 + 0.03 * tuck, 0.20 + 0.06 * tuck));
-        p.hands = [-0.19, 0.19].map(|x| by + v(x, 0.02 + 0.08 * tuck, 0.46));
-    };
-    hold(&mut p);
-    // Nobody is quite a ball. Whatever is lowest lies on the floor.
-    p.hips.y -= lowest(&p, turn);
-    hold(&mut p);
-    (p, turn)
-}
-
-/// How high the lowest part of him is.
-fn lowest(p: &Pose, spin: Vec3) -> f32 {
-    let (bones, hips) = skeleton(Kind::Third);
-    let mut out = [Posed::REST; BONES];
-    solve(
-        bones,
-        hips,
-        p,
-        &Extra {
-            spin,
-            ..Default::default()
-        },
-        &mut out[..bones.len()],
-    );
-    let at = |s: Spot| {
-        let b = out[s.bone() as usize];
-        (b.pos + b.turn * model(s.offset()) * b.size).y
-    };
-    hurtboxes(Kind::Third)
-        .iter()
-        .map(|h| at(h.a).min(at(h.b)) - h.radius * 0.8)
-        .fold(f32::MAX, f32::min)
 }
 
 /// Walking, running and sprinting for people. `burst` is 1 at the very start of a dash.
@@ -1746,7 +1663,9 @@ fn figure(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
             }
             (p, 0.5)
         }
-        Action::Roll { dir } | Action::Tech { dir } if robot => {
+        // The third has clips for it, and the round one is a ball.
+        Action::Roll { .. } | Action::Tech { .. } if !robot => (rest, 0.5),
+        Action::Roll { dir } | Action::Tech { dir } => {
             // Down on folded legs, once round like a top, and up again.
             let k = ((frame - 3.0) / 13.0).clamp(0.0, 1.0);
             let down = smooth(frame, 4.0) * (1.0 - smooth(frame - 17.0, 9.0));
@@ -1755,23 +1674,6 @@ fn figure(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
             p.lean = v(dir.dot(f.facing) * 0.35, 0.0, dir.dot(f.right()) * 0.35) * down * (1.0 - k);
             spin.y = smooth(k, 1.0) * TAU;
             (p, 0.7)
-        }
-        Action::Roll { dir } | Action::Tech { dir } => {
-            // Whoever lands into it has the crouch behind them already.
-            let start = if matches!(f.action, Action::Roll { .. }) { 4.0 } else { 3.0 };
-            let (p, turn) = rolling(&rest, frame, start, v(dir.dot(f.facing), 0.0, dir.dot(f.right())));
-            spin = turn;
-            // Once it turns, everything has to stay where the floor is.
-            (
-                p,
-                if frame < start {
-                    0.5
-                } else if frame < start + TURN {
-                    1.0
-                } else {
-                    0.75
-                },
-            )
         }
         Action::Shield | Action::ShieldStun { .. } => {
             let mut p = rest;
