@@ -113,10 +113,10 @@ def smooth(x):
 # long line.
 
 def body(T, hips=(0, -0.02, -0.15), pelvis=(4, 22, 0), chest=(13, 34, 0), head=(8, 4, 0), left=None, right=None,
-         front=(-0.16, 0.31, -12, 0), back=(0.20, -0.33, 38, 8), kick=None, toes=0, palms=False, off=None):
+         front=(-0.16, 0.31, -12, 0), back=(0.20, -0.33, 38, 8), kick=None, toes=0, palms=False, off=None, little=(None, None)):
     """One pose. Angles are where that part of him faces: (forward, to his right, leaning to his right), in degrees.
     Hands are (right, ahead, up) from the ground under him, feet (right, ahead, turned out, heel up),
-    and those off the ground, in `off`, (right, ahead, up, toes down)."""
+    and those off the ground, in `off`, (right, ahead, up, toes down). `little` is where the little finger of each hand is."""
     left, right = left or (-0.12, 0.45, 1.29), right or (0.16, 0.24, 1.25)
     s = R.Sample({b: Quaternion() for b in R.BONES}, Vector(hips), {})
     s.turn["pelvis"], s.turn["spine_03"], s.turn["head"] = tilt(*pelvis), tilt(*chest), tilt(*head)
@@ -156,7 +156,7 @@ def body(T, hips=(0, -0.02, -0.15), pelvis=(4, 22, 0), chest=(13, 34, 0), head=(
         # Fists in line with the arm, upright close to him and palm down when it is out; open palms push.
         points = Vector((0, 0.35, 1)) if palms else end - elbow
         out = 1 if palms else smooth((long / (a + b) - 0.65) / 0.3)
-        s.turn[hand] = (R.basis(points, Vector((side * (0.35 + 0.65 * out), 0, out - 1))) @ T.me.frame[hand].transposed()).to_quaternion()
+        s.turn[hand] = (R.basis(points, Vector(little[c == "r"] or (side * (0.35 + 0.65 * out), 0, out - 1))) @ T.me.frame[hand].transposed()).to_quaternion()
     return s
 
 
@@ -521,7 +521,7 @@ def still(*a, **k):
 
 
 COVERED = dict(chest=(24, 14, 0), head=(16, 0, 0), left=(-0.02, 0.38, 1.40), right=(0.05, 0.30, 1.30))
-SHIELD = dict(COVERED, hips=(0, -0.04, -0.25), pelvis=(7, 14, 0))
+SHIELD = dict(COVERED, hips=(0, -0.05, -0.37), pelvis=(10, 14, 0), chest=(30, 14, 0), head=(18, 0, 0), left=(-0.02, 0.40, 1.24), right=(0.05, 0.32, 1.14))
 DROPPING = dict(UPRIGHT, pelvis=(4, 6, 0), chest=(14, 8, 0), head=(28, 4, 0), left=(-0.46, 0.18, 1.56), right=(0.47, 0.12, 1.50), off={"l": (-0.13, 0.08, 0.20, 52), "r": (0.15, -0.10, 0.32, 58)})
 HANGING = dict(hips=(0, -0.02, -0.30), pelvis=(-3, 0, 0), chest=(0, 0, 0), head=(-18, 0, 0), left=(-0.24, 0.33, 1.80), right=(0.24, 0.33, 1.80), off={"l": (-0.10, 0.00, -0.21, 60), "r": (0.12, 0.10, -0.04, 52)})
 ON_BACK = dict(hips=(0, 0.02, -0.89), pelvis=(-88, 4, 0), chest=(-86, 8, 0), head=(-78, 24, 0), left=(-0.56, -0.30, 0.12), right=(0.50, -0.02, 0.12), off={"l": (-0.17, 0.90, 0.12, -24), "r": (0.17, 0.56, 0.10, 4)})
@@ -646,6 +646,102 @@ def tech(T):
                  (14, body(T, hips=(0, -0.01, -0.26), pelvis=(12, 18, 0), chest=(28, 24, 0), left=(-0.24, 0.46, 0.92), right=(0.26, 0.34, 0.90), back=(0.21, -0.33, 38, 20)), EASE), (24, body(T), DROP))
 
 
+# --- when nobody fights ------------------------------------------------------------------
+#
+# Slow, and never quite still: `clip.rs` takes several ticks for each of these frames.
+
+HUNG = (-0.25, -1, 0)  # the little finger behind, as in an arm that hangs
+SLOW = 72
+
+
+def wave(k, times=1, late=0.0):
+    return math.sin((k * times - late) * math.tau)
+
+
+def bump(k, a, b, soft=0.06):
+    """1 between two moments of the loop, 0 outside them."""
+    return smooth((k - a) / soft) * (1 - smooth((k - b) / soft))
+
+
+def ease(k, **more):
+    """His weight on one leg, then more on the other, breathing, and a look aside."""
+    over, breath, look = wave(k), wave(k, 2, 0.1), bump(k, 0.30, 0.46) - 0.7 * bump(k, 0.72, 0.84)
+    up = 0.006 * breath
+    a = dict(hips=(0.022 + 0.016 * over, 0.0, -0.004 - 0.004 * over), pelvis=(-1, 3, -2.0 - 1.2 * over), chest=(2 + 1.1 * breath, 4 + 1.0 * over, 1.6 + 0.8 * over),
+             head=(4 - 1.5 * breath, 4 + 17 * look, 0.8), left=(-0.255 + 0.010 * over, 0.075, 0.905 + up), right=(0.265 + 0.010 * over, 0.055, 0.895 + up),
+             front=(-0.125, 0.075, -14, 0), back=(0.115, -0.035, 10, 0), little=(HUNG, (-HUNG[0], *HUNG[1:])))
+    a.update(more)
+    return a
+
+
+def slowly(at):
+    return lambda T: [body(T, **at(i / SLOW)) for i in range(SLOW)]
+
+
+def talk(k):
+    """One hand says it with him: out and open, twice, and down again in between."""
+    out, small = bump(k, 0.08, 0.36, 0.07), bump(k, 0.56, 0.74, 0.07)
+    beat = 0.022 * wave(k, 6) * out
+    g, up = out + 0.55 * small, 0.006 * wave(k, 2, 0.1)
+    nod = 3.5 * bump(k, 0.10, 0.14, 0.05) + 3 * bump(k, 0.58, 0.62, 0.05)
+    return ease(k, right=(0.235 + 0.035 * g, 0.205 + 0.135 * g, 1.035 + 0.135 * g + beat + up), little=(HUNG, (0.45 - 1.2 * g, -0.1, -1 + 0.75 * g)),
+                chest=(3 + 1.5 * g, 3 - 5 * g, 1.2), head=(3 + nod, 2 + 6 * bump(k, 0.40, 0.52), -1.5 * g))
+
+
+def ponder(k):
+    """An arm across him, and the other hand at his chin."""
+    up, tap = 0.006 * wave(k, 2, 0.1), 0.010 * bump(k, 0.42, 0.44, 0.03) + 0.010 * bump(k, 0.54, 0.56, 0.03)
+    return ease(k, left=(0.115, 0.205, 1.075 + up), right=(0.055, 0.215 + tap, 1.455 + up), little=((-0.2, 0, -1), (0.55, -0.35, -0.75)),
+                chest=(5 + wave(k, 2, 0.1), 5, 1.5), head=(13 - 3 * bump(k, 0.62, 0.86), 3 + 5 * bump(k, 0.62, 0.86), 3))
+
+
+def kneel(k):
+    """Down on one knee beside somebody, an arm on the other."""
+    up = 0.005 * wave(k, 2, 0.1)
+    return dict(hips=(0.0, -0.04, -0.455 + up * 0.4), pelvis=(8, 0, 0), chest=(24 + wave(k, 2, 0.1), 4, 0), head=(25, 2 + 6 * bump(k, 0.4, 0.6), 2),
+                left=(-0.075, 0.47, 0.60), right=(0.17, 0.34 + 0.03 * bump(k, 0.15, 0.35), 0.56 + up), front=(-0.15, 0.36, -8, 0), back=(0.13, -0.44, 6, 66),
+                little=((-0.7, 0, -0.7), (0.6, -0.2, -0.8)))
+
+
+def listen(k):
+    """Bent a little over whatever makes the sound, with his head to one side."""
+    up = 0.006 * wave(k, 2, 0.1)
+    return ease(k, hips=(0.018, -0.045, -0.030), pelvis=(6, 0, -1.5), chest=(13 + wave(k, 2, 0.1), 0, 2), head=(24 - 3 * bump(k, 0.45, 0.7), -6, 9 - 5 * bump(k, 0.45, 0.7)),
+                left=(-0.245, 0.17, 0.90 + up), right=(0.255, 0.14, 0.89 + up))
+
+
+def gaze(k):
+    """Holds up both hands and turns them over: what is on them is new."""
+    over, up = bump(k, 0.16, 0.44, 0.10) + bump(k, 0.70, 0.86, 0.10), 0.006 * wave(k, 2, 0.1)
+    way = lambda side: (side * (0.9 - 1.7 * over), 0.1, -0.45)
+    return ease(k, chest=(7 + wave(k, 2, 0.1), 0, 1), head=(25, -5 + 11 * bump(k, 0.30, 0.62, 0.12), 2),
+                left=(-0.135, 0.345, 1.165 + 0.025 * over + up), right=(0.145, 0.325 + 0.02 * over, 1.140 + 0.02 * over + up), little=(way(-1), way(1)))
+
+
+def hover(k):
+    """Hangs in the air by what comes out of his hands: they are low, open and out from him, one knee up."""
+    up, side = wave(k), wave(k, 1, 0.25)
+    return dict(hips=(0.008 * side, 0.0, 0.018 * up), pelvis=(3, 8, 1.5 * side), chest=(5 - 2.0 * up, 10, -1.5 * side), head=(6, 2, 0),
+                left=(-0.44 - 0.012 * up, 0.17, 1.045 + 0.030 * up), right=(0.47 + 0.012 * up, 0.09, 1.015 + 0.030 * wave(k, 1, 0.06)), little=((-0.55, -0.75, 0.25), (0.55, -0.75, 0.25)),
+                off={"l": (-0.105, 0.15 + 0.012 * side, 0.385 + 0.022 * wave(k, 1, 0.12), 34), "r": (0.125, -0.13 - 0.016 * side, 0.165 + 0.022 * wave(k, 1, 0.2), 58)})
+
+
+def soar(k):
+    """One long line from the head to the toes, arms along it, hands behind to push. The game lays him flat."""
+    up, side = wave(k, 2), wave(k, 1)
+    return dict(hips=(0.004 * side, 0.03, 0.010 * up), pelvis=(-4, 5 * side, 0), chest=(-7, 3 * side, 0), head=(-34, 0, 0),
+                left=(-0.335 - 0.012 * up, 0.03, 0.935 + 0.012 * side), right=(0.335 + 0.012 * up, 0.03, 0.935 - 0.012 * side), little=((-0.8, -0.55, 0), (0.8, -0.55, 0)),
+                off={"l": (-0.085, -0.17 + 0.022 * wave(k, 2, 0.1), 0.012, 58), "r": (0.095, -0.27 - 0.022 * wave(k, 2, 0.1), 0.055, 62)})
+
+
+def dizzy(k):
+    """Feet wide to stay up at all, and everything over them goes round. A hand to his head."""
+    x, y = wave(k), wave(k, 1, 0.25)
+    return dict(hips=(0.055 * x, -0.02 + 0.035 * y, -0.135 - 0.018 * wave(k, 2)), pelvis=(6 - 4 * y, 8, 5 * x), chest=(17 - 9 * wave(k, 1, 0.31), 12, 9 * wave(k, 1, 0.06)),
+                head=(27 - 9 * wave(k, 1, 0.38), 5, 15 * wave(k, 1, 0.13)), left=(-0.37 + 0.06 * x, 0.12 + 0.04 * y, 0.90 + 0.02 * x), right=(0.125 + 0.10 * x, 0.235 - 0.03 * y, 1.475 - 0.03 * wave(k, 2)),
+                front=(-0.235, 0.17, -20, 0), back=(0.245, -0.16, 32, 0), little=(HUNG, (0.7, 0.1, -0.7)))
+
+
 def climb(T):
     """Hand over the edge, a knee after it, and up. The fight lifts him past his hands."""
     return acted((0, body(T, **HANGING), None),
@@ -757,12 +853,14 @@ MOVES = {"Idle": idle, "Run": run, "Jab1": jab, "Jab2": cross, "Jab3": palms, "F
          "UpTilt": handstand, "DownTilt": low_kick, "UpSmash": uppercut, "DownSmash": sweep, "Nair": side_kick, "Fair": push, "Bair": back_kick, "Uair": over_back, "Dair": stomp,
          "Bolt": throw(False), "BoltAir": throw(True), "Discharge": discharge(False), "DischargeAir": discharge(True), "Rush": rush, "Rise": rise,
          "SkySpin": spin, "SkyLance": lance, "SkyArc": arc, "SkyDrop": drop,
-         "Shield": still(**SHIELD), "ShieldStun": still(**dict(SHIELD, hips=(0, -0.15, -0.30), pelvis=(-2, 14, 0))), "Lower": lower, "Parry": parry, "SpotDodge": spot_dodge, "AirDodge": air_dodge,
+         "Shield": still(**SHIELD), "ShieldStun": still(**dict(SHIELD, hips=(0, -0.13, -0.38), pelvis=(-2, 14, 0))), "Lower": lower, "Parry": parry, "SpotDodge": spot_dodge, "AirDodge": air_dodge,
          "Helpless": still(**DROPPING), "Grab": grab(False), "GrabAir": grab(True), "Holding": holding(False), "HoldingAir": holding(True),
          "Held": still(**dict(UPRIGHT, pelvis=(-6, 0, 0), chest=(-16, 4, 3), head=(4, 10, 4), left=(-0.40, 0.20, 1.12), right=(0.42, 0.12, 1.06), off={"l": (-0.13, 0.06, 0.16, 58), "r": (0.15, -0.10, 0.28, 62)})),
          "ThrowOut": thrown("out", False), "ThrowUp": thrown("up", False), "ThrowDown": thrown("down", False), "ThrowOutAir": thrown("out", True), "ThrowUpAir": thrown("up", True), "ThrowDownAir": thrown("down", True),
-         "Down": still(**ON_BACK), "Faint": still(**ON_FACE), "GetUp": get_up, "RollAhead": roll(1, 30), "RollBack": roll(-1, 30), "Tech": tech, "TechAhead": roll(1, 34), "TechBack": roll(-1, 34), "Ledge": still(**HANGING), "Climb": climb}
-ROUND = ("Idle", "Run", "Walk", "Crouch")
+         "Down": still(**ON_BACK), "Faint": still(**ON_FACE), "GetUp": get_up, "RollAhead": roll(1, 30), "RollBack": roll(-1, 30), "Tech": tech, "TechAhead": roll(1, 34), "TechBack": roll(-1, 34),
+         "Stand": slowly(ease), "Talk": slowly(talk), "Ponder": slowly(ponder), "Kneel": slowly(kneel), "Listen": slowly(listen), "Gaze": slowly(gaze),
+         "Hover": slowly(hover), "Soar": slowly(soar), "Dizzy": slowly(dizzy), "Ledge": still(**HANGING), "Climb": climb}
+ROUND = ("Idle", "Run", "Walk", "Crouch", "Stand", "Talk", "Ponder", "Kneel", "Listen", "Gaze", "Hover", "Soar", "Dizzy")
 
 
 # --- files ------------------------------------------------------------------------------
@@ -925,7 +1023,7 @@ def look(folder, names):
         for view, at in (("side", (8, 0.1, 1.35)), ("front", (3.5, 7, 1.5))):
             cam.location = at
             cam.rotation_euler = (Vector((0, 0.1, 1.05)) - cam.location).to_track_quat("-Z", "Y").to_euler()
-            for f in range(0, last + 1, 12 if n in ("Idle", "Crouch") else 4 if view == "front" or n == "Run" else 1 if last < 20 else 2):
+            for f in range(0, last + 1, 12 if n in ROUND and n not in ("Run", "Walk") else 4 if view == "front" or n == "Run" else 1 if last < 20 else 2):
                 scene.frame_set(f)
                 scene.render.filepath = os.path.join(folder, f"{n}_{view}_{f:02d}.png")
                 bpy.ops.render.render(write_still=True)

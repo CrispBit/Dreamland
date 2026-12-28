@@ -97,12 +97,14 @@ pub fn fill(
             .fight
             .fighters
             .iter()
-            .map(|f| Actor {
+            .enumerate()
+            .map(|(i, f)| Actor {
                 look: look_of(f.kind, !m.bare),
                 f: f.clone(),
-                manner: Manner::Ready,
+                manner: if i == 0 { m.manner } else { Manner::Ready },
                 slope: Vec2::ZERO,
-                live: true,
+                // The fight poses its fighters itself, and knows nothing of standing about.
+                live: i != 0 || m.manner == Manner::Ready,
             })
             .chain(m.extra.iter().cloned())
             .chain(handlers.actors())

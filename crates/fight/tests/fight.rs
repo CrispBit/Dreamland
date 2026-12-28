@@ -2172,3 +2172,66 @@ fn a_roll_over_the_edge_can_be_saved() {
         assert!(at.y > -1.0 && at.z > edge, "{m:?} ends at {at}");
     }
 }
+
+/// Holding a shield with so much of it left, and somebody far away.
+fn behind_a_shield(kind: Kind, left: f32) -> World {
+    let mut w = World::new([kind, Kind::Third]);
+    for _ in 0..30 {
+        let f = &mut w.fighters[0];
+        f.shield = left;
+        if !f.grounded || !f.shielding() {
+            (f.pos.y, f.vel, f.grounded, f.action) = (0.0, Vec3::ZERO, true, Action::Shield);
+        }
+        w.step([press(b::SHIELD), Input::default()]);
+    }
+    assert!(w.fighters[0].shielding(), "{kind:?} {:?}", w.fighters[0].action);
+    w
+}
+
+/// As in Ultimate: a whole shield covers all of a fighter and is not much more than that, and a worn one does not.
+#[test]
+fn a_shield_fits_who_holds_it() {
+    for kind in Kind::ALL {
+        let out = |left: f32| {
+            let w = behind_a_shield(kind, left);
+            let f = &w.fighters[0];
+            let (at, r) = f.bubble().unwrap();
+            let ends = f
+                .body
+                .hurtboxes(kind, f.pos)
+                .flat_map(|h| [h.a, h.b].map(|p| p.distance(at) + h.half.max_element()));
+            ends.fold(0.0, f32::max) - r
+        };
+        let whole = out(50.0);
+        assert!((-0.20..=0.0).contains(&whole), "{kind:?}: {whole} m out of a whole shield");
+        assert!(out(12.0) > 0.25, "{kind:?} is still covered by next to nothing");
+    }
+}
+
+/// A blow meets the shield before the body, and a worn shield lets one past.
+#[test]
+fn a_worn_shield_can_be_poked() {
+    let kick = |left: f32| {
+        let mut w = behind_a_shield(Kind::Third, left);
+        let (at, face) = (w.fighters[0].pos, w.fighters[0].facing);
+        let f = &mut w.fighters[1];
+        f.pos = at + Vec3::new(face.x, 0.0, face.y) * 1.2;
+        (f.prev, f.facing) = (f.pos, -face);
+        for i in 0..40 {
+            w.step([
+                press(b::SHIELD),
+                Input::new(Vec2::ZERO, Vec2::ZERO, if i == 10 { b::ATTACK } else { 0 }),
+            ]);
+            if let Some(e) = w
+                .events
+                .iter()
+                .find(|e| matches!(e, Event::Block { who: 0, .. } | Event::Hit { by: 1, .. }))
+            {
+                return Some(matches!(e, Event::Block { .. }));
+            }
+        }
+        None
+    };
+    assert_eq!(kick(50.0), Some(true));
+    assert_eq!(kick(4.0), Some(false));
+}

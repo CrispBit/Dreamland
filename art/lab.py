@@ -1,6 +1,6 @@
 """The laboratory where the third wakes up. Blue walls, grey floor, table, red recorder, the machine.
 
-Run one part per process: blender -b --python art/lab.py -- room|machine|props
+Run one part per process: blender -b --python art/lab.py -- room|machine|props|work
 
 The pieces go into the level library, and `levels/lab.blend` puts them together. Both are made by
 `tools/level/make.sh`.
@@ -16,8 +16,8 @@ part = sys.argv[sys.argv.index("--") + 1]
 reset()
 import nature
 from kit import baked
-WALL = material("wall_paint", "#4f6f98", 0.75)
-WAIN = material("wall_lower", "#36495f", 0.7)
+WALL = material("wall_paint", "#5d7a9b", 0.75)
+WAIN = material("wall_lower", "#33434f", 0.7)
 TRIM = material("trim", "#8d9399", 0.5, 0.6)
 CONC = material("concrete", "#6b6d70", 0.85)
 CEIL = material("ceiling", "#565b62", 0.9)
@@ -29,6 +29,7 @@ RED = material("recorder_red", "#8f1d1f", 0.45)
 TIP = material("aerial_blue", "#2f49c9", 0.35)
 LAMP = material("lamp", "#e9f1ff", 0.3, emit=5)
 GLOW = material("energy", "#4f9dff", 0.3, emit=7)
+OUT_ = material("lamp_dead", "#8d9296", 0.35)
 AMBER = material("indicator", "#ffae42", 0.3, emit=5)
 GLASS = material("glass", "#a9cfe6", 0.05, alpha=0.18)
 
@@ -37,6 +38,7 @@ DOOR_W, DOOR_H = 1.3, 2.45  # opening in the -X wall
 Rz = lambda a: Matrix.Rotation(math.radians(a), 3, "Z")
 
 
+DEAD = ((-3.6, 2.2), (3.6, -2.2))        # lights nobody has changed
 BAY, SLAB = 1.32, 3.0        # a bay of wall and a square of floor, both used over and over
 
 
@@ -139,7 +141,7 @@ def room():
             for e in (-1, 1):
                 top.append(box("end", (.38, .05, .11), (x, y + e * 1.15, H - .125), TRIM, .01))
                 top.append(rod("hanger", (x, y + e * .8, H - .08), (x, y + e * .8, H), .012, STEEL, segs=8))
-            top.append(box("tube", (.22, 2.1, .02), (x, y, H - .17), LAMP, .004))
+            top.append(box("tube", (.22, 2.1, .02), (x, y, H - .17), OUT_ if (x, y) in DEAD else LAMP, .004))
     for y, r in ((3.9, .09), (3.66, .055), (3.5, .035)):
         top.append(rod("pipe", (-W, y, H - .38), (W, y, H - .38), r, TRIM, segs=20))
         for x in (-4.5, -1.5, 1.5, 4.5):
@@ -298,6 +300,282 @@ def props():
     weather_bake(frame, 1024, wear=.8, noise_scale=3)
     leaf.parent = frame
     keep("lab_door", [frame])
+
+
+def work():
+    """What somebody worked with here, for years. Each stands on the origin with its back to a wall at +Y."""
+    rnd = random.Random(5)
+    PAPER = material("paper", "#c9c2ae", 0.9)
+    INK = material("ink", "#4a4d55", 0.9)
+    CARD = material("card", "#8b6f4e", 0.9)
+    TAPE = material("tape", "#b59a63", 0.6)
+    WOOD = material("bench_wood", "#7a5c3e", 0.7)
+    GREY = material("instrument", "#6e7672", 0.55)
+    DARK = material("instrument_dark", "#25292c", 0.5)
+    GREEN = material("bottle", "#4b6152", 0.45, .3)
+    TIN = material("tin", "#7d8184", 0.35, .9)
+    SCOPE = material("scope", "#6fe0a8", 0.3, emit=2.2)
+    WARM = material("bulb", "#ffd9a0", 0.3, emit=9)
+    SPINES = [material(f"binder_{i}", c, .75) for i, c in enumerate(("#5d3a34", "#3d4f45", "#3b4a5e", "#7a6a45", "#4a4a4c", "#77705f"))]
+    out = []
+    up = Matrix.Rotation(math.pi / 2, 4, "X")
+
+    def binders(ps, x0, x1, y, z, gap=.12):
+        """A row of binders, one here and there taken out or leaning."""
+        x = x0
+        while x < x1 - .08:
+            w, h = rnd.uniform(.035, .075), rnd.uniform(.27, .315)
+            if rnd.random() < gap:
+                x += rnd.uniform(.05, .12)
+                continue
+            lean = -.16 if rnd.random() < .10 else 0
+            m = SPINES[rnd.randrange(6)]
+            ps.append(box("binder", (w, .24, h), (x + w / 2 + abs(lean) * h / 2, y + rnd.uniform(-.012, .012), z + h / 2 + .002), m, .004, rot=Matrix.Rotation(-lean, 3, "Y") if lean else None))
+            if not lean:
+                ps.append(box("label", (w * .62, .003, .085), (x + w / 2, y - .134, z + h * .68), PAPER, .0))
+            x += w + .004 + abs(lean) * h
+        return x
+
+    def carton(ps, x, y, z, w, d, h, turn=0):
+        R3 = Rz(turn)
+        at_ = lambda a, b, c: Vector((x, y, z)) + R3 @ Vector((a, b, c))
+        ps.append(box("carton", (w, d, h), at_(0, 0, h / 2), CARD, .006, rot=R3))
+        ps.append(box("strip", (w * 1.004, .05, .002), at_(0, 0, h + .001), TAPE, 0, rot=R3))
+        ps.append(box("strip", (.002, .05, h * .3), at_(w / 2 + .001, 0, h * .86), TAPE, 0, rot=R3))
+        ps.append(box("label", (w * .34, .002, h * .3), at_(-w * .2, -d / 2 - .001, h * .55), PAPER, 0, rot=R3))
+
+    def reels(ps, x, y, z, n, r=.09):
+        """Tins of tape, one on the other."""
+        for i in range(n):
+            o = Vector((x + rnd.uniform(-.006, .006), y + rnd.uniform(-.006, .006), z + .021 * i))
+            ps.append(rod("tin", o, o + Vector((0, 0, .019)), r, TIN if rnd.random() < .7 else SPINES[2], segs=32, bevel=.003))
+
+    def sheets(ps, x, y, z, n, spread=.05, turn=0):
+        for i in range(n):
+            R3 = Rz(turn + rnd.uniform(-24, 24) * (n > 1))
+            c = Vector((x + rnd.uniform(-spread, spread), y + rnd.uniform(-spread, spread) * .6, z + .0012 * (i + 1)))
+            ps.append(box("sheet", (.21, .297, .001), c, PAPER, 0, rot=R3))
+            for k in range(9):
+                w = rnd.uniform(.09, .165)
+                ps.append(box("line", (w, .003, .0006), c + R3 @ Vector(((w - .165) / 2, .115 - .026 * k, .0006)), INK, 0, rot=R3))
+
+    def finish(ps, name, size=1024, wear=.7, scale=5):
+        only = os.environ.get("BAKE_ONLY")
+        if only in (None, name):
+            out.append(baked(join(ps, name), size, wear, scale, None))
+        else:
+            for o in ps:
+                bpy.data.objects.remove(o)
+
+    def rack(name, seed):
+        """Open steel shelves, 1.5 m wide."""
+        rnd.seed(seed)
+        ps = []
+        w, d, h = 1.5, .42, 2.02
+        for sx in (-1, 1):
+            for sy in (0, 1):
+                ps.append(box("post", (.035, .035, h), (sx * (w / 2 - .018), -.03 - sy * (d - .035), h / 2), GREY, .003))
+            ps += [rod("brace", (sx * (w / 2 - .018), -.04, .2), (sx * (w / 2 - .018), -d + .01, .95), .006, STEEL, segs=8), rod("brace", (sx * (w / 2 - .018), -d + .01, .2), (sx * (w / 2 - .018), -.04, .95), .006, STEEL, segs=8)]
+        levels = (.12, .58, 1.04, 1.50, 1.98)
+        for z in levels:
+            ps.append(box("shelf", (w - .02, d, .022), (0, -.03 - (d - .035) / 2, z), GREY, .003))
+            ps.append(box("lip", (w - .02, .012, .04), (0, -.03 - d + .024, z - .008), GREY, .003))
+        y = -.24
+        if seed == 1:
+            carton(ps, -.45, y, levels[0] + .012, .48, .34, .30, 2)
+            carton(ps, .22, y, levels[0] + .012, .52, .34, .27, -3)
+            x = binders(ps, -.70, .30, y, levels[1] + .011)
+            reels(ps, .52, y, levels[1] + .011, 9)
+            binders(ps, -.70, .70, y, levels[2] + .011, .05)
+            for i in range(5):
+                reels(ps, -.58 + .2 * i, y, levels[3] + .011, (7, 11, 4, 9, 2)[i])
+            carton(ps, .52, y, levels[3] + .011, .30, .30, .22, 8)
+            carton(ps, -.30, y, levels[4] + .011, .55, .36, .28, -4)
+            sheets(ps, .35, y, levels[4] + .011, 6, .03)
+        else:
+            binders(ps, -.70, .05, y, levels[3] + .011, .2)
+            carton(ps, .42, y, levels[3] + .011, .42, .32, .26, -6)
+            for i, (r, h2) in enumerate(((.06, .17), (.045, .20), (.07, .13), (.05, .18), (.06, .15), (.045, .12))):
+                x = -.60 + .17 * i
+                ps.append(rod("jar", (x, y, levels[2] + .012), (x, y, levels[2] + .012 + h2), r, SPINES[3] if i % 3 == 0 else DARK if i % 3 == 1 else TIN, segs=24, bevel=.006))
+                ps.append(rod("cap", (x, y, levels[2] + .012 + h2), (x, y, levels[2] + .036 + h2), r * .8, DARK, segs=24, bevel=.003))
+            reels(ps, .52, y, levels[2] + .011, 6)
+            for k in range(3):           # leads, coiled
+                c = (-.45 + .38 * k, y, levels[1] + .03)
+                ps.append(cable("coil", [(c[0] + (.105 + .008 * math.sin(i * 1.7)) * math.cos(i * .7), c[1] + .105 * math.sin(i * .7), c[2] + .0016 * i) for i in range(28)], .009, (RUBBER, SPINES[0], RUBBER)[k], sides=2, steps=3))
+            carton(ps, .56, y, levels[1] + .011, .26, .30, .30, 0)
+            ps += [box("chest", (.62, .32, .24), (-.35, y, levels[0] + .135), SPINES[1], .012), box("chest_lid", (.63, .33, .02), (-.35, y, levels[0] + .262), DARK, .006)]
+            ps += [box("hasp", (.04, .012, .06), (-.35 + s * .18, y - .166, levels[0] + .24), STEEL, .003) for s in (-1, 1)]
+            carton(ps, .36, y, levels[0] + .012, .44, .32, .33, 5)
+            carton(ps, .1, y, levels[4] + .011, .60, .36, .22, 3)
+        finish(ps, name, 1024, .7, 5)
+
+    rack("rack_a", 1)
+    rack("rack_b", 2)
+
+    # The bench. Wood on steel, instruments at the back, and what was being mended in front of them.
+    rnd.seed(8)
+    ps = [box("top", (2.1, .72, .05), (0, -.38, .895), WOOD, .008), box("back", (2.1, .03, .12), (0, -.035, .98), WOOD, .006)]
+    for sx in (-1, 1):
+        for y in (-.09, -.67):
+            ps.append(box("leg", (.05, .05, .87), (sx * .98, y, .435), GREY, .004))
+        ps.append(box("side", (.04, .56, .05), (sx * .98, -.38, .20), GREY, .004))
+    ps.append(box("bar", (1.94, .04, .05), (0, -.09, .20), GREY, .004))
+    ps.append(box("drawers", (.46, .60, .56), (.70, -.38, .585), GREY, .008))
+    for k in range(3):
+        z = .775 - .185 * k
+        ps += [box("front", (.43, .014, .17), (.70, -.685 - (.09 if k == 1 else 0), z), GREY, .005), box("pull", (.12, .018, .018), (.70, -.70 - (.09 if k == 1 else 0), z + .03), STEEL, .004)]
+    ps.append(box("tray", (.42, .10, .13), (.70, -.725, .585), DARK, .003))
+    T = .92
+    # A scope, a supply and a meter.
+    ps += [box("scope", (.36, .34, .27), (-.62, -.24, T + .15), GREY, .014), box("face", (.33, .012, .24), (-.62, -.412, T + .15), DARK, .006), box("tube", (.17, .008, .135), (-.68, -.420, T + .175), SCOPE, .012)]
+    for i in range(3):
+        for j in range(2):
+            c = Vector((-.545 + .042 * i, -.418, T + .225 - .06 * j))
+            ps.append(rod("knob", c, c + Vector((0, -.022, 0)), .013, PANEL if j else STEEL, segs=16, bevel=.002))
+    for i in range(4):
+        c = Vector((-.75 + .055 * i, -.418, T + .062))
+        ps.append(rod("knob", c, c + Vector((0, -.020, 0)), .016, STEEL, segs=16, bevel=.002))
+    ps.append(rod("handle", (-.74, -.24, T + .305), (-.50, -.24, T + .305), .009, RUBBER, segs=10))
+    ps += [box("supply", (.30, .28, .16), (-.22, -.22, T + .085), SPINES[2], .010), box("supply_face", (.28, .010, .14), (-.22, -.364, T + .085), DARK, .004), box("dial", (.09, .006, .06), (-.285, -.371, T + .105), PAPER, .003), box("dial", (.09, .006, .06), (-.155, -.371, T + .105), PAPER, .003)]
+    for i in range(4):
+        c = Vector((-.32 + .066 * i, -.369, T + .04))
+        ps.append(rod("post_", c, c + Vector((0, -.022, 0)), .009, (RED, RUBBER, RED, AMBER)[i], segs=12, bevel=.002))
+    ps.append(cable("lead", [(-.32, -.39, T + .04), (-.33, -.46, T + .03), (-.22, -.52, T + .008), (-.05, -.50, T + .008), (.06, -.45, T + .03)], .004, RED))
+    ps.append(cable("lead", [(-.254, -.39, T + .04), (-.25, -.44, T + .02), (-.12, -.47, T + .008), (.02, -.43, T + .008), (.10, -.42, T + .03)], .004, RUBBER))
+    # A chassis with its lid off.
+    ps += [box("chassis", (.34, .24, .045), (.17, -.40, T + .024), TIN, .004), box("board", (.29, .19, .004), (.17, -.40, T + .05), SPINES[1], 0)]
+    for i in range(9):
+        x, y = .05 + .1 * (i % 3) + rnd.uniform(-.02, .02), -.46 + .06 * (i // 3)
+        ps.append(rod("part", (x, y, T + .05), (x, y, T + .05 + rnd.uniform(.02, .055)), rnd.uniform(.008, .016), (TIN, DARK, AMBER if i == 4 else SPINES[0])[i % 3], segs=14, bevel=.002))
+    # An iron in its stand, a cup, a pile of notes.
+    ps += [rod("stand", (.44, -.24, T), (.44, -.24, T + .02), .05, DARK, segs=20, bevel=.004), rod("spring", (.44, -.24, T + .02), (.50, -.24, T + .15), .016, STEEL, segs=14), rod("iron", (.48, -.24, T + .11), (.545, -.24, T + .25), .012, RED, segs=12, bevel=.003)]
+    ps += [lathe("cup", [(0, 0), (.036, 0), (.040, .09), (.036, .09), (.033, .008), (0, .008)], PAPER, loc=(.86, -.52, T), segs=28), rod("dregs", (.86, -.52, T + .02), (.86, -.52, T + .022), .034, RUBBER, segs=24)]
+    ps.append(lathe("ring", [(.034, 0), (.039, 0), (.039, .0006), (.034, .0006), (.034, 0)], DARK, loc=(.73, -.60, T), segs=32))
+    sheets(ps, -.62, -.58, T, 5, .07, 8)
+    sheets(ps, .72, -.36, T, 9, .02, -12)
+    # Above it: a board with what mattered on it. Nothing on it can be read.
+    B = 1.66
+    ps += [box("pin", (1.35, .018, .80), (-.10, -.012, B), CARD, .004)] + [box("frame", (1.39, .028, .03), (-.10, -.014, B + s * .405), WOOD, .004) for s in (-1, 1)] + [box("frame", (.03, .028, .84), (-.10 + s * .68, -.014, B), WOOD, .004) for s in (-1, 1)]
+    for i, (x, z, w, h, a) in enumerate(((-.60, 1.80, .21, .297, 2), (-.36, 1.83, .21, .297, -3), (-.56, 1.47, .297, .21, 1), (-.13, 1.72, .42, .297, 1), (.23, 1.86, .15, .10, -5), (.22, 1.66, .15, .21, 3), (.43, 1.80, .21, .297, -2), (.02, 1.43, .21, .15, 4), (.36, 1.42, .297, .21, -1))):
+        R3 = Matrix.Rotation(math.radians(a), 3, "Y")
+        c = Vector((x, -.024 - .0008 * (i % 2), z))
+        at_ = lambda u, v, e=.001: c + R3 @ Vector((u, -e, v))
+        ps.append(box("sheet", (w, .001, h), c, PAPER, 0, rot=R3))
+        ps.append(ball("tack", at_(0, h / 2 - .015, .004), .006, (RED, TIP, TIN)[i % 3], (1, .7, 1)))
+        if w == .42:             # rings and what joins them
+            for k in range(3):
+                q = Matrix.Rotation(math.pi / 2, 4, "X")
+                ring = lathe("circle", [(.030 + .016 * k, 0), (.032 + .016 * k, 0), (.032 + .016 * k, .0006), (.030 + .016 * k, .0006), (.030 + .016 * k, 0)], INK, segs=36)
+                ring.data.transform(Matrix.Translation(at_(-.09, 0, .0012)) @ q)
+                ps.append(ring)
+            for k in range(5):
+                ps.append(box("line", (.13, .0006, .002), at_(.10, .09 - .04 * k), INK, 0, rot=R3))
+            ps.append(box("line", (.10, .0006, .002), at_(-.02, .0), INK, 0, rot=R3))
+        else:
+            for k in range(int(h / .03) - 2):
+                n = rnd.uniform(.45, .8) * w
+                ps.append(box("line", (n, .0006, .0022), at_((n - .8 * w) / 2, h / 2 - .045 - .028 * k), INK, 0, rot=R3))
+    finish(ps, "bench", 2048, .8, 5)
+
+    # Two bays of instruments that watched the machine.
+    rnd.seed(3)
+    ps = []
+    for b, x0 in enumerate((-.31, .31)):
+        ps += [box("case", (.60, .56, 1.92), (x0, -.31, 1.0), DARK, .012), box("plinth", (.58, .52, .05), (x0, -.31, .025), RUBBER, .004)]
+        for s in (-1, 1):
+            ps.append(box("ear", (.03, .012, 1.80), (x0 + s * .268, -.594, 1.0), TRIM, .002))
+        z, F = 1.88, -.597
+        for h, kind in (((.17, "meters"), (.27, "reels"), (.13, "keys"), (.22, "blank"), (.17, "meters"), (.13, "lights"), (.30, "slats"), (.30, "blank")) if b == 0 else ((.13, "lights"), (.17, "keys"), (.30, "scope"), (.17, "meters"), (.13, "keys"), (.30, "slats"), (.22, "blank"), (.27, "blank"))):
+            c = z - h / 2
+            ps.append(box("unit", (.505, .02, h - .008), (x0, F, c), GREY if kind != "blank" else DARK, .003))
+            for sx in (-1, 1):
+                for sz in (-1, 1):
+                    ps.append(rod("screw", (x0 + sx * .238, F - .008, c + sz * (h / 2 - .02)), (x0 + sx * .238, F - .013, c + sz * (h / 2 - .02)), .006, STEEL, segs=8))
+            f = F - .011
+            if kind == "meters":
+                for k in range(3):
+                    x = x0 - .15 + .15 * k
+                    a = rnd.uniform(-.7, .3)
+                    ps += [box("bezel", (.115, .014, .10), (x, f, c), RUBBER, .006), box("dial", (.095, .006, .08), (x, f - .008, c), PAPER, .003),
+                           rod("needle", (x, f - .012, c - .025), (x + .05 * math.sin(a), f - .012, c - .025 + .05 * math.cos(a)), .0012, RED, segs=6)]
+            elif kind == "reels":
+                for s in (-1, 1):
+                    x = x0 + s * .115
+                    ps += [rod("reel", (x, f, c + .01), (x, f - .012, c + .01), .098, TIN, segs=36, bevel=.002), rod("tape", (x, f - .010, c + .01), (x, f - .018, c + .01), .07 if s < 0 else .05, RUBBER, segs=32), rod("hub", (x, f - .012, c + .01), (x, f - .026, c + .01), .020, PANEL, segs=6)]
+                ps.append(box("head", (.09, .02, .04), (x0, f, c - .105), STEEL, .003))
+            elif kind == "keys":
+                for k in range(8):
+                    for j in range(2):
+                        ps.append(box("key", (.030, .012, .022), (x0 - .175 + .05 * k, f - .004, c + .022 - .044 * j), (PANEL, DARK, PANEL, RED)[rnd.randrange(4)], .003))
+            elif kind == "lights":
+                for k in range(10):
+                    x = x0 - .18 + .04 * k
+                    on = (k * 7 + b * 3) % 5 == 0
+                    ps.append(rod("light", (x, f, c + .012), (x, f - .008, c + .012), .007, AMBER if on else DARK, segs=12, bevel=.002))
+                    ps.append(box("switch", (.008, .016, .022), (x, f - .006, c - .024), STEEL, .002))
+            elif kind == "slats":
+                for k in range(int(h / .026) - 1):
+                    ps.append(box("slat", (.40, .010, .010), (x0, f, c - h / 2 + .03 + .026 * k), DARK, .002))
+            elif kind == "scope":
+                ps += [box("bezel", (.27, .016, .22), (x0 - .08, f, c), RUBBER, .012), box("tube", (.22, .008, .17), (x0 - .08, f - .008, c), SCOPE, .02)]
+                for k in range(4):
+                    ps.append(rod("knob", (x0 + .14 + .055 * (k % 2), f, c + .045 - .08 * (k // 2)), (x0 + .14 + .055 * (k % 2), f - .022, c + .045 - .08 * (k // 2)), .017, STEEL, segs=18, bevel=.002))
+            z -= h
+    for k in range(4):
+        ps.append(cable("loom", [(-.4 + .2 * k, -.25, 1.95), (-.4 + .2 * k, -.22, 2.15), (-.3 + .14 * k, -.10, 2.35), (-.28 + .13 * k, -.05, 2.7), (-.28 + .13 * k, -.045, 3.4)], .013 + .003 * (k % 2), RUBBER))
+    finish(ps, "instruments", 2048, .7, 5)
+
+    # Filing, with a drawer left out.
+    rnd.seed(4)
+    ps = []
+    for b, x0 in enumerate((-.24, .24)):
+        ps.append(box("case", (.47, .58, 1.32), (x0, -.31, .67), GREY if b else SPINES[1], .008))
+        for k in range(4):
+            z, o = 1.17 - .315 * k, .30 if (b, k) == (1, 1) else 0
+            ps += [box("front", (.43, .018, .295), (x0, -.607 - o, z), GREY if b else SPINES[1], .005), box("pull", (.12, .024, .018), (x0, -.622 - o, z + .02), STEEL, .004), box("card", (.08, .004, .04), (x0, -.618 - o, z + .08), PAPER, 0)]
+            if o:
+                ps += [box("tray", (.40, .30, .20), (x0, -.45 - .002, z - .035), DARK, .002)] + [box("folder", (.36, .004, .22), (x0 + rnd.uniform(-.01, .01), -.36 - .024 * i, z + .02 + rnd.uniform(-.012, .02)), CARD if i % 3 else PAPER, 0) for i in range(10)]
+    carton(ps, -.2, -.30, 1.33, .40, .36, .27, 7)
+    reels(ps, .28, -.36, 1.33, 5)
+    finish(ps, "filing", 1024, .8, 5)
+
+    # Bottles of gas, chained to the wall.
+    ps = []
+    for x, m in ((-.15, GREEN), (.15, TIN)):
+        ps += [lathe("bottle", [(0, 0), (.115, 0), (.118, .02), (.118, 1.22), (.10, 1.33), (.045, 1.40), (.035, 1.45), (0, 1.45)], m, loc=(x, -.17, 0), segs=36, bevel=.004),
+               rod("valve", (x, -.17, 1.44), (x, -.17, 1.53), .016, STEEL, segs=14, bevel=.003), rod("wheel", (x, -.17, 1.53), (x, -.17, 1.545), .034, RED if m is GREEN else DARK, segs=20, bevel=.003),
+               rod("out", (x, -.17, 1.48), (x, -.25, 1.48), .012, STEEL, segs=12)]
+    ps += [rod("gauge", (-.15, -.25, 1.48), (-.15, -.272, 1.48), .030, STEEL, segs=22, bevel=.002), rod("face", (-.15, -.272, 1.48), (-.15, -.274, 1.48), .026, PAPER, segs=22)]
+    ps.append(cable("hose", [(-.15, -.22, 1.48), (-.02, -.33, 1.40), (.02, -.34, 1.0), (-.05, -.33, .4), (-.32, -.24, .03), (-.6, -.10, .02)], .009, SPINES[0]))
+    for z in (.55, 1.12):
+        ps += [box("rail", (.62, .03, .05), (0, -.02, z), STEEL, .004), cable("chain", [(-.29, -.03, z), (-.28, -.20, z - .01), (-.15, -.297, z - .02), (0, -.285, z - .035), (.15, -.297, z - .02), (.28, -.20, z - .01), (.29, -.03, z)], .006, STEEL)]
+    finish(ps, "bottles", 1024, .9, 5)
+
+    ps = [rod("seat", (0, 0, .60), (0, 0, .645), .165, RUBBER, segs=36, bevel=.014), rod("post", (0, 0, .10), (0, 0, .60), .022, STEEL, segs=18), rod("sleeve", (0, 0, .10), (0, 0, .36), .032, GREY, segs=18, bevel=.004)]
+    for i in range(5):
+        a = math.tau * i / 5 + .3
+        c, s = math.cos(a), math.sin(a)
+        ps += [rod("arm", (0, 0, .12), (.25 * c, .25 * s, .065), .014, GREY, segs=10), rod("wheel", (.25 * c - .012 * s, .25 * s + .012 * c, .032), (.25 * c + .012 * s, .25 * s - .012 * c, .032), .031, RUBBER, segs=18, bevel=.004), rod("stem", (.25 * c, .25 * s, .04), (.25 * c, .25 * s, .08), .007, STEEL, segs=8)]
+    finish(ps, "stool", 512, .8, 6)
+
+    # For the table by the recorder: a lamp left on, notes, a cup. Stands on the table's middle, its top at 0.
+    rnd.seed(9)
+    ps = [rod("foot", (.50, -.24, 0), (.50, -.24, .022), .085, DARK, segs=32, bevel=.006), rod("stem", (.50, -.24, .02), (.60, -.22, .34), .008, STEEL, segs=10), ball("joint", (.60, -.22, .34), .014, STEEL), rod("arm", (.60, -.22, .34), (.30, -.12, .52), .007, STEEL, segs=10), ball("joint", (.30, -.12, .52), .013, STEEL)]
+    shade = lathe("shade", [(.022, .02), (.030, .03), (.092, -.085), (.088, -.087), (.024, .018), (.022, .02)], SPINES[1], segs=36)
+    bulb = ball("bulb", (0, 0, -.045), .026, WARM)
+    for q in (shade, bulb):
+        q.data.transform(Matrix.Translation((.28, -.115, .505)) @ Matrix.Rotation(.45, 4, "Y") @ (Matrix() if q is shade else Matrix.Translation(q.location)))
+        q.location = (0, 0, 0)
+        ps.append(q)
+    sheets(ps, .22, .10, 0, 6, .05, 14)
+    sheets(ps, -.62, .16, 0, 3, .07, -20)
+    ps += [rod("pencil", (.10, .22, .010), (.25, .16, .010), .0036, SPINES[3], segs=6)]
+    ps += [lathe("cup", [(0, 0), (.036, 0), (.040, .09), (.036, .09), (.033, .008), (0, .008)], PANEL, loc=(.64, .14, 0), segs=28), rod("dregs", (.64, .14, .012), (.64, .14, .014), .034, RUBBER, segs=24)]
+    reels(ps, -.70, -.20, 0, 4, .08)
+    finish(ps, "tabletop", 1024, .6, 6)
+    if not os.environ.get("BAKE_ONLY"):
+        keep("lab_work", out)
 
 
 globals()[part]()

@@ -21,6 +21,14 @@ pub enum Manner {
     Ready,
     Calm,
     Talk,
+    /// A hand at the chin.
+    Ponder,
+    /// On one knee, beside somebody.
+    Kneel,
+    /// Bent over something that makes a sound.
+    Listen,
+    /// Looking at the hands.
+    Gaze,
     /// With a remote in both hands, pressing what is pressed.
     Steer {
         startled: bool,
@@ -1497,7 +1505,7 @@ fn figure(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
     let kind = like(f.kind);
     let rest = match manner {
         Manner::Ready => stance(kind, t),
-        Manner::Calm => relaxed(t),
+        Manner::Calm | Manner::Ponder | Manner::Kneel | Manner::Listen | Manner::Gaze => relaxed(t),
         Manner::Talk => talking(t),
         Manner::Steer { startled } => steering(f, startled, t),
     };

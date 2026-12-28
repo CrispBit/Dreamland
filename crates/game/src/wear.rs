@@ -235,7 +235,8 @@ fn the_legs_stay_under_the_sweater() {
     let d = load("third");
     assert!(d.legs.len() > 250 && d.knit.len() > 1000, "{} {}", d.legs.len(), d.knit.len());
     let still: Vec<Posed> = d.plan.iter().map(|b| Posed { pos: b.pos, ..Posed::REST }).collect();
-    assert!(d.look(&still).through == 0.0);
+    let l = d.look(&still);
+    assert!(l.through == 0.0, "standing still {} up to {} m", l.through, l.worst);
     let all = wear(&d, 1500);
     let (mut sum, mut n) = (Look::default(), 0.0);
     let show = |a: &Look, n: f32| {

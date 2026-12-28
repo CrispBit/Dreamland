@@ -497,6 +497,19 @@ impl Fighter {
         matches!(self.action, Action::Shield | Action::ShieldStun { .. })
     }
 
+    /// The shield as it is now, its middle and its radius. As in Ultimate it covers all of a fighter while it is
+    /// whole and shrinks with what is left of it, so that at last a head or a foot looks out. One that parries
+    /// is always whole.
+    pub fn bubble(&self) -> Option<(Vec3, f32)> {
+        let left = match () {
+            _ if self.parries() => 1.0,
+            _ if self.shielding() => (self.shield / SHIELD_MAX).clamp(0.0, 1.0),
+            _ => return None,
+        };
+        let (at, whole) = crate::data::shield(self.kind);
+        Some((self.local(at, self.pos), whole * (0.15 + 0.85 * left)))
+    }
+
     /// Letting go of a shield right as a hit lands.
     pub fn parries(&self) -> bool {
         self.action == Action::Lower && self.parries && self.frame < PARRY

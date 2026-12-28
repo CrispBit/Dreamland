@@ -118,7 +118,7 @@ impl Plan {
             Some("hits") => Show::Hits(vec![1, 6, 14, 24]),
             Some("film" | "keys" | "tour" | "sky" | "ledge" | "charge" | "acts" | "rolls") => Show::Fight(spans(&ticks()), true),
             // As a player would see it.
-            Some("play") => Show::Fight(ticks(), true),
+            Some("play" | "guard") => Show::Fight(ticks(), true),
             _ => Show::Fight(ticks(), false),
         };
         Some(Self {
@@ -139,6 +139,7 @@ impl Plan {
                 Some("charge") => Some(charge),
                 Some("acts") => Some(acts),
                 Some("rolls") => Some(rolls),
+                Some("guard") => Some(guard),
                 _ => None,
             },
             foe: match args.get(4).map(String::as_str) {
@@ -544,6 +545,11 @@ fn rolls(w: &World) -> Input {
     }
 }
 
+/// Holds a shield until it is worn out, and so does the other: how it fits, and what looks out at last.
+fn guard(w: &World) -> Input {
+    Input::new(Vec2::ZERO, Vec2::ZERO, if w.time > 160 { b::SHIELD } else { 0 })
+}
+
 /// Off the edge and back over it, then up onto a platform by its edge.
 fn ledge(w: &World) -> Input {
     let f = &w.fighters[0];
@@ -573,6 +579,16 @@ fn ledge(w: &World) -> Input {
 fn hold(plan: Res<Plan>, mut m: ResMut<Match>) {
     if let Some(script) = plan.tour {
         m.lead = Some(script(&m.fight));
+        if script as usize == guard as fn(&World) -> Input as usize {
+            m.puppet = m.lead;
+            if m.fight.time == 150 {
+                for (i, f) in m.fight.fighters.iter_mut().enumerate() {
+                    let side = if i == 0 { 1.0 } else { -1.0 };
+                    *f = Fighter::new(f.kind, Vec3::new(0.0, 0.0, side * 1.3), Vec2::new(0.0, -side));
+                    f.grounded = true;
+                }
+            }
+        }
         if script as usize == rolls as fn(&World) -> Input as usize {
             let n = m.fight.time.saturating_sub(150);
             if m.fight.time >= 150 && n.is_multiple_of(60) {

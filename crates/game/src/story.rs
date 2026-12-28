@@ -75,8 +75,8 @@ pub struct Story {
     /// How long the dark has gone on for the sake of loading.
     wait: u32,
     last: Input,
-    /// Where the camera has settled for a close shot.
-    side: Option<Vec2>,
+    /// Which shot of this beat is on, to cut between them.
+    shot: u32,
     orbit: Orbit,
     blocked: u32,
     /// Jabs landed in the first lesson.
@@ -100,6 +100,8 @@ fn flat(v: Vec3) -> Vec2 {
 const OUT: Vec2 = Vec2::new(-0.707, 0.707);
 /// How wide the ring in the yard is, from the middle.
 pub const YARD: f32 = 10.5;
+/// Ticks after he begins to get up: standing, with the gloves on, and the first look at them.
+const GLOVES_ON: u32 = 38;
 const SECOND_AT: Vec3 = Vec3::new(-5.2, 0.0, -11.9);
 /// How high he can fly there: into the crowns of the trees, and not over what keeps him in at the sides (9 m).
 const HEIGHT: f32 = 8.5;
@@ -136,7 +138,7 @@ impl Story {
             saved: 0,
             wait: 0,
             last: default(),
-            side: None,
+            shot: 0,
             orbit: Orbit { pitch: 0.18, ..default() },
             blocked: 0,
             again: false,
@@ -201,7 +203,14 @@ impl Story {
         self.t = 0;
         self.done = false;
         self.goal.clear();
-        self.side = None;
+        self.shot = 0;
+    }
+
+    /// Cut, if this is another shot than the one before.
+    fn cut(&mut self, shot: u32, eye: &mut Eye) {
+        if std::mem::replace(&mut self.shot, shot) != shot {
+            eye.cut();
+        }
     }
 
     fn say(&mut self, lines: &[&'static str]) {
@@ -337,15 +346,20 @@ fn curtain(mut commands: Commands) {
                 width: percent(100),
                 bottom,
                 justify_content: JustifyContent::Center,
-                padding: UiRect::horizontal(vw(16)),
+                padding: UiRect::horizontal(vw(12)),
                 ..default()
             },
         )
     };
-    commands
-        .spawn(line(vh(20), 6))
-        .with_child((Said, plate(), text("", 3.3, Color::WHITE), TextLayout::justify(Justify::Center)));
-    commands.spawn(line(vh(13), 4)).with_child((
+    commands.spawn(line(vh(5), 6)).with_child((
+        Said,
+        plate(),
+        text("", 2.9, Color::WHITE),
+        TextLayout::justify(Justify::Center),
+        // In whole pixels the box can be a hair narrower than its words, and the last one falls off.
+        LayoutConfig { use_rounding: false },
+    ));
+    commands.spawn(line(vh(16), 4)).with_child((
         Prompt,
         plate(),
         text("", 2.6, Color::srgb(0.6, 0.84, 1.0)),
@@ -505,22 +519,14 @@ fn aside(m: &Match) -> Input {
     }
 }
 
-/// A place to film someone from the front that `other` does not stand in the way of.
-fn front(f: &Fighter, other: Vec3, held: Option<Vec2>) -> Vec2 {
-    let clear = |from: Vec2| {
-        let (d, o) = (from.normalize(), flat(other - f.pos));
-        let along = o.dot(d);
-        along < 0.0 || o.distance(d * along) > 1.1
-    };
-    if let Some(v) = held.filter(|v| clear(*v)) {
-        return v;
-    }
+/// Which side of him, as he lies or stands there, the second comes to: the one with more of the yard.
+fn beside(f: &Fighter) -> Vec2 {
     let r = f.right();
-    [0.35, -0.35, 0.9, -0.9, 1.6]
-        .map(|a: f32| (f.facing * a.cos() + r * a.sin()) * 2.0)
-        .into_iter()
-        .find(|v| clear(*v))
-        .unwrap_or(f.facing * 2.0)
+    if r.dot(flat(f.pos)) > 0.0 || (flat(f.pos).length() < 0.5 && r.x > 0.0) {
+        -r
+    } else {
+        r
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -649,6 +655,9 @@ fn direct(
                 walk::fighter(&s.walker, s.clock),
             )
         };
+        if s.beat == Beat::Recording {
+            you.manner = Manner::Listen;
+        }
         if s.walker.grounded {
             you.f.action = if you.f.action == Action::Air { Action::Idle } else { you.f.action };
         }
@@ -709,11 +718,26 @@ fn direct(
                 if act {
                     s.say(&[RECORDING]);
                     s.go(Beat::Recording);
+                    s.walker.vel = Vec3::ZERO;
+                    s.walker.facing = flat(places.level().spot("recorder") - p).normalize_or(Vec2::NEG_Y);
+                    eye.cut();
                 }
             }
         }
         Beat::Recording => {
+            // Across the table: the recorder close by, and him over it. Slowly nearer.
+            let it = places.level().spot("recorder");
+            let way = flat(p - it).normalize_or(Vec2::Y);
+            let side = Vec2::new(-way.y, way.x);
+            let from = -way * 0.80 + side * 0.62;
+            let k = (s.t as f32 / 420.0).min(1.0);
+            eye.aim(
+                it + Vec3::new(from.x, 0.40, from.y) * (1.25 - k * 0.2),
+                it + Vec3::new(way.x, 0.0, way.y) * 0.40 + Vec3::Y * 0.17,
+                1.0,
+            );
             if s.quiet() {
+                eye.swing();
                 s.go(Beat::LabOpen);
             }
         }
@@ -817,13 +841,28 @@ fn direct(
     if s.beat == Beat::Intro && s.t == 1 {
         places.live_mut().shut("house");
     }
-    let gloves = matches!(s.beat, Beat::Walker | Beat::Flyer | Beat::Free | Beat::End) || (s.beat == Beat::Gloves && s.t > 30);
+    let gloves = matches!(s.beat, Beat::Walker | Beat::Flyer | Beat::Free | Beat::End) || (s.beat == Beat::Gloves && s.t >= GLOVES_ON);
     m.bare = !gloves;
     let you = m.fight.fighters[0].pos;
-    let mut watcher = second(SECOND_AT, flat(you - SECOND_AT).normalize_or(Vec2::Y));
-    if !s.quiet() {
-        watcher.manner = Manner::Talk;
-    }
+    let near = beside(&m.fight.fighters[0]);
+    // He comes over once somebody lies on the ground, while the picture is on that.
+    let (at, manner) = match (s.beat, s.shot) {
+        (Beat::Blackout, 1) => (flat(you) + near * 2.1 + m.fight.fighters[0].facing * 0.5, Manner::Ponder),
+        (Beat::Blackout, 2..) => (flat(you) + near * 0.95 + m.fight.fighters[0].facing * 0.35, Manner::Kneel),
+        (Beat::Gloves, _) => (
+            flat(you) + near * 1.35 + m.fight.fighters[0].facing * 0.25,
+            if s.quiet() { Manner::Calm } else { Manner::Talk },
+        ),
+        _ => (flat(SECOND_AT), if s.quiet() { Manner::Calm } else { Manner::Talk }),
+    };
+    let mut watcher = second(Vec3::new(at.x, 0.0, at.y), (flat(you) - at).normalize_or(Vec2::Y));
+    watcher.manner = manner;
+    m.manner = match s.beat {
+        Beat::Gloves if s.lines.len() == 1 => Manner::Calm,
+        Beat::Gloves if s.t >= GLOVES_ON => Manner::Gaze,
+        Beat::Intro => Manner::Calm,
+        _ => Manner::Ready,
+    };
     m.extra = vec![watcher];
     let lesson = matches!(s.beat, Beat::Intro | Beat::Jabs | Beat::Shield | Beat::Blackout | Beat::Gloves);
     if lesson {
@@ -852,14 +891,19 @@ fn direct(
             }
             // The second, then what they mean.
             if s.t < 170 {
-                eye.aim(SECOND_AT + Vec3::new(1.0, 1.55, 2.9), SECOND_AT + Vec3::new(0.35, 1.4, 0.0), 1.0);
+                let k = s.t as f32 / 170.0;
+                eye.aim(
+                    SECOND_AT + Vec3::new(0.95 - k * 0.12, 1.5, 2.7 - k * 0.35),
+                    SECOND_AT + Vec3::new(0.35, 1.32, 0.0),
+                    1.0,
+                );
             } else {
                 if s.t == 170 {
                     eye.cut();
                 }
                 let k = (s.t - 170) as f32 / 150.0;
                 let robot = m.fight.fighters[1].pos;
-                eye.aim(robot + Vec3::new(1.5 - k * 0.4, 0.8, 3.3 - k * 0.7), robot + Vec3::Y * 1.1, 1.0);
+                eye.aim(robot + Vec3::new(-1.6 + k * 0.4, 0.55, 3.2 - k * 0.7), robot + Vec3::Y * 0.95, 1.0);
             }
             if s.t == 50 {
                 s.say(&["\u{201c}Let's see what you can do.\u{201d}"]);
@@ -919,19 +963,28 @@ fn direct(
             if matches!(f.action, Action::Blackout { .. }) {
                 f.frame = f.frame.min(30);
             }
-            eye.hold = true;
-            if s.t == 1 {
-                eye.swing();
+            let (at, ahead, side) = (f.pos, f.facing, beside(f));
+            let place = |a: f32, b: f32, y: f32| {
+                let q = ahead * a + side * b;
+                at + Vec3::new(q.x, y, q.y)
+            };
+            // How he goes down is seen as the fight is. Then from the ground up at who comes to look,
+            // then the two of them.
+            let shot = match (s.t < 48, s.lines.len()) {
+                (true, _) => 0,
+                (_, 0 | 3) => 1,
+                (_, 2) => 2,
+                _ => 3,
+            };
+            s.cut(shot, &mut eye);
+            eye.hold = shot > 0;
+            let k = (s.line_age as f32 / 300.0).min(1.0);
+            match shot {
+                0 => {}
+                1 => eye.aim(place(1.0, -2.2 + k * 0.2, 0.50), place(0.35, 0.9, 0.85), 1.0),
+                2 => eye.aim(place(1.25, -1.15 + k * 0.15, 0.95), place(0.2, 0.55, 0.62), 1.0),
+                _ => eye.aim(place(2.15 - k * 0.2, -0.25, 0.95), place(0.25, 0.62, 0.66), 1.0),
             }
-            let at = f.pos;
-            let toward = flat(SECOND_AT - at).normalize_or(Vec2::NEG_Y);
-            let side = Vec2::new(-toward.y, toward.x);
-            let from = -toward * 2.7 + side * 1.2;
-            eye.aim(
-                at + Vec3::new(from.x, 1.5, from.y),
-                at + Vec3::new(toward.x, 0.8, toward.y) * 0.4,
-                0.05,
-            );
             if s.t == 70 {
                 s.say(&[
                     "\u{201c}Interesting.\u{201d}",
@@ -948,20 +1001,31 @@ fn direct(
         }
         Beat::Gloves => {
             let f = &m.fight.fighters[0];
-            // He turns as he gets up, so pick a side once he stands and stay there.
-            let from = front(f, m.fight.fighters[1].pos, s.side);
-            s.side = (!matches!(f.action, Action::GetUp { .. })).then_some(from);
-            if s.t == 1 {
-                eye.swing();
+            let (at, ahead, side) = (f.pos, f.facing, beside(f));
+            let place = |a: f32, b: f32, y: f32| {
+                let q = ahead * a + side * b;
+                at + Vec3::new(q.x, y, q.y)
+            };
+            // Up again, what is on his hands, and past his shoulder to who made them.
+            let shot = match (s.t < GLOVES_ON, s.lines.len()) {
+                (true, _) => 1,
+                (_, 1) => 3,
+                _ => 2,
+            };
+            s.cut(shot, &mut eye);
+            let k = (s.line_age as f32 / 300.0).min(1.0);
+            match shot {
+                1 => eye.aim(place(2.5, -1.5, 1.15), place(0.1, 0.5, 0.85), 1.0),
+                2 => eye.aim(place(0.98 - k * 0.12, -0.34, 1.50), place(0.22, 0.02, 1.12), 1.0),
+                _ => eye.aim(place(0.62, -1.0 + k * 0.12, 1.62), place(0.22, 1.35, 1.36), 1.0),
             }
-            eye.aim(f.pos + Vec3::new(from.x, 1.55, from.y), f.pos + Vec3::Y * 1.2, 0.08);
-            if s.t == 40 {
+            if s.t == GLOVES_ON + 2 {
                 s.say(&[
                     "\u{201c}I made you these gloves to take energy from the robots.\u{201d}",
                     "\u{201c}I don't feel like explaining right now, but I'm going to teach you to fight so you can do something for me.\u{201d}",
                 ]);
             }
-            if s.t > 40 && s.quiet() {
+            if s.t > GLOVES_ON + 2 && s.quiet() {
                 eye.hold = false;
                 commands.insert_resource(yard(Kind::Robot, Some(Skill::Easy), s.clock));
                 hud::spawn(&mut commands, &art, Screen::Story);

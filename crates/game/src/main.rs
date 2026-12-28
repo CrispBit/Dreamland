@@ -35,6 +35,7 @@ use bevy::prelude::*;
 use dreamland_engine::EnginePlugin;
 use dreamland_engine::place::{Place, Places};
 use dreamland_fight::bot::{Bot, Level, Policy};
+use dreamland_fight::pose::Manner;
 use dreamland_fight::{Arena, Event, Input, Kind, Replay, World as Fight};
 use select::Device;
 
@@ -67,6 +68,8 @@ pub struct Match {
     pub hold: bool,
     /// No gloves yet.
     pub bare: bool,
+    /// How the first fighter carries himself while he only stands there. For the story.
+    pub manner: Manner,
     /// People who are there but not fighting.
     pub extra: Vec<rig::Actor>,
     /// Whether to keep a replay.
@@ -128,6 +131,7 @@ impl Match {
             slow: false,
             hold: false,
             bare: false,
+            manner: Manner::Ready,
             extra: vec![],
             record: true,
             intro: 0,

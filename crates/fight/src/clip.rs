@@ -121,7 +121,24 @@ fn at(name: &str, frame: f32, into: u8) -> Option<Shown> {
 }
 
 /// The clip for what somebody is doing, if there is one.
-fn shown(f: &Fighter, manner: Manner, phase: f32) -> Option<Shown> {
+fn shown(f: &Fighter, manner: Manner, phase: f32, time: u32) -> Option<Shown> {
+    if f.kind == Kind::Third && f.action == Action::Idle && f.grounded {
+        // Slow ones: so many ticks for each of their frames, and how far the hands are closed.
+        let slow = match manner {
+            Manner::Calm => Some(("Stand", 7, 0.32)),
+            Manner::Talk => Some(("Talk", 5, 0.22)),
+            Manner::Ponder => Some(("Ponder", 6, 0.55)),
+            Manner::Kneel => Some(("Kneel", 6, 0.40)),
+            Manner::Listen => Some(("Listen", 6, 0.32)),
+            Manner::Gaze => Some(("Gaze", 5, 0.25)),
+            _ => None,
+        };
+        if let Some((name, ticks, fist)) = slow {
+            let mut s = at(name, (time % (SLOW * ticks)) as f32 / ticks as f32, 16)?;
+            s.pose.fist = fist;
+            return Some(s);
+        }
+    }
     let speed = flat(f.vel).length() * 60.0;
     let own = match manner {
         Manner::Ready => true,
@@ -223,6 +240,16 @@ fn shown(f: &Fighter, manner: Manner, phase: f32) -> Option<Shown> {
         Action::Ledge => at("Ledge", 0.0, 4),
         Action::Climb { .. } => at("Climb", frame, 2),
         Action::Idle => at("Idle", (f.frame % IDLE) as f32, 6),
+        Action::Dizzy if f.grounded => at("Dizzy", (f.frame % IDLE) as f32, 7),
+        Action::Fly => {
+            // Upright when he hovers, laid out flat at speed.
+            let (along, side) = (flat(f.vel).dot(f.facing) / 0.234, flat(f.vel).dot(f.right()) / 0.234);
+            let fast = along.clamp(-0.4, 1.0);
+            let mut s = at(if fast > 0.45 { "Soar" } else { "Hover" }, (f.frame % IDLE) as f32, 9)?;
+            s.pose.lean = Vec3::new(fast * 1.2, 0.0, side * 0.5);
+            s.pose.fist = 0.3;
+            Some(s)
+        }
         Action::Crouch => at("Crouch", (f.frame % IDLE) as f32, 4),
         Action::Walk => {
             let mut s = at("Walk", left * RUN, 6)?;
@@ -319,6 +346,8 @@ pub const FLIP: f32 = 22.0;
 const HIT: u8 = 3;
 /// Ticks in a breath of his guard.
 const IDLE: u16 = 72;
+/// Frames of the slow ones, for when nobody fights.
+const SLOW: u32 = 72;
 /// How many samples a stride is.
 const RUN: f32 = 32.0;
 /// Frames to get out of a clip into a pose, and into one that has to be there soon.
@@ -359,8 +388,8 @@ impl Playing {
     }
 
     /// One frame on. Gives the pose of the clip, and how much of the way to it the body has to go.
-    pub fn tick(&mut self, f: &Fighter, manner: Manner, phase: f32) -> Option<(Pose, f32)> {
-        let Some(s) = shown(f, manner, phase) else {
+    pub fn tick(&mut self, f: &Fighter, manner: Manner, phase: f32, time: u32) -> Option<(Pose, f32)> {
+        let Some(s) = shown(f, manner, phase, time) else {
             if self.id != 0 {
                 let soon = matches!(f.action, Action::Attack { .. } | Action::Hurt { .. } | Action::JumpSquat { .. });
                 (self.id, self.left) = (0, if soon { OUT.1 } else { OUT.0 });

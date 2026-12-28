@@ -78,7 +78,10 @@ fn struck(m: Res<Match>, mut hits: ResMut<Hits>, mut happened: MessageReader<Hap
     }
     for Happened(e) in happened.read() {
         if let Event::Block { who, at, .. } = e {
-            hits.0[*who] = ((*at - m.fight.fighters[*who].centre()).normalize_or(Vec3::Y), 0.0);
+            hits.0[*who] = (
+                (*at - m.fight.fighters[*who].bubble().map_or(m.fight.fighters[*who].centre(), |b| b.0)).normalize_or(Vec3::Y),
+                0.0,
+            );
         }
     }
 }
@@ -87,13 +90,15 @@ fn show(
     m: Option<Res<Match>>,
     hits: Res<Hits>,
     time: Res<Time>,
+    between: Res<crate::pace::Between>,
     mut q: Query<(&ShieldOf, &MeshMaterial3d<Bubble>, &mut Transform, &mut Visibility)>,
     mut materials: ResMut<Assets<Bubble>>,
 ) {
     for (s, h, mut t, mut v) in &mut q {
         let f = m.as_ref().map(|m| &m.fight.fighters[s.0]).filter(|f| f.shielding());
+        let f = f.and_then(|f| f.bubble().map(|b| (f, b)));
         v.set_if_neq(if f.is_some() { Visibility::Visible } else { Visibility::Hidden });
-        let Some(f) = f else { continue };
+        let Some((f, (at, radius))) = f else { continue };
         let left = f.shield / SHIELD_MAX;
         // Snaps open, shrinks as it weakens.
         let open = ((f.frame as f32 + 1.0) / 3.0).min(1.0);
@@ -102,7 +107,9 @@ fn show(
         } else {
             1.0
         };
-        *t = Transform::from_translation(f.centre()).with_scale(Vec3::splat(f.stats().height * (0.34 + 0.26 * left) * open));
+        // Where it is between the last two ticks, as he is.
+        let at = at + (f.prev - f.pos) * (1.0 - between.0);
+        *t = Transform::from_translation(at).with_scale(Vec3::splat(radius * open));
         if let Some(mut b) = materials.get_mut(&h.0) {
             let (at, age) = hits.0[s.0];
             b.shell.hit = at.extend(age);

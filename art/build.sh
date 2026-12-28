@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Rebuild every model and preview. Needs Blender 5.1+, curl and unzip.
-# room, machine, props, tiles and outside are pieces for levels: they go to .cache/pieces, and
+# room, machine, props, work, tiles and outside are pieces for levels: they go to .cache/pieces, and
 # tools/level/make.sh makes the level library from them.
 # moves gets the templates the third's animations started from (see art/moves.py). It builds nothing: they may have
 # been changed by hand since.
-# Usage: art/build.sh [moves|robot|flyer|ball|remote|room|machine|props|tiles|ground|outside|stage|stage_platform|third|second ...]   (default: all)
+# Usage: art/build.sh [moves|robot|flyer|ball|remote|room|machine|props|work|tiles|ground|outside|stage|stage_platform|third|second ...]   (default: all)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cache="$PWD/.cache"
@@ -55,6 +55,9 @@ build() {
         xargs -P 4 -I{} bash -c 'BAKE_ONLY={} threads=4 run "outside_{}" art/outside.py'
       run outside art/outside.py ;;
     stage|stage_platform) run "$1" art/stage.py -- "$1" ;;
+    work)
+      printf '%s\n' bench instruments rack_a rack_b filing bottles stool tabletop | xargs -P 4 -I{} bash -c 'BAKE_ONLY={} threads=4 run "work_{}" art/lab.py -- work'
+      run work art/lab.py -- work ;;
     room|machine|props) run "$1" art/lab.py -- "$1" ;;
     third|second) run "$1" art/characters.py -- "$1" ;;
     *) echo "unknown model: $1"; return 1 ;;
@@ -62,7 +65,7 @@ build() {
 }
 export -f run build; export cache threads
 
-want=("$@"); [ $# -eq 0 ] && want=(third second room machine tiles ground outside stage stage_platform robot flyer ball remote props)
+want=("$@"); [ $# -eq 0 ] && want=(third second room machine tiles ground outside stage stage_platform robot flyer ball remote props work)
 if [[ " ${want[*]} " == *" third "* || " ${want[*]} " == *" second "* ]]; then
   pids=(); for p in shirts01 pants01 shoes01 hair01 glasses01 gloves01 skins02; do fetch "$p" & pids+=($!); done
   for p in "${pids[@]}"; do wait "$p"; done

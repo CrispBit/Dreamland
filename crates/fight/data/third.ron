@@ -43,6 +43,7 @@
         (a: On(thigh_r), b: On(calf_r), radius: 0.1),
         (a: On(calf_r), b: On(foot_r), radius: 0.08),
     ],
+    shield: ((0, 0.72, 0.06), 0.94),
     moves: {
         Jab1: (
             total: 16, iasa: 13,

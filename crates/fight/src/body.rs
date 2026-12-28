@@ -168,7 +168,7 @@ impl Body {
             if reeling || matches!(f.action, Action::Attack { .. }) {
                 let mut g = pose::goal(f, manner, self.phase, t);
                 let mut rate = if reeling { 0.7 } else { 0.55 };
-                if let Some((pose, k)) = self.clip.1.tick(f, manner, self.phase) {
+                if let Some((pose, k)) = self.clip.1.tick(f, manner, self.phase, self.time) {
                     (g.pose, rate) = (pose, k);
                 }
                 self.free = self.free.lerp(&g.pose, rate);
@@ -207,7 +207,7 @@ impl Body {
                 g.spin.x = ball::unwind(self.spin.1).x;
             }
         }
-        let clip = self.clip.1.tick(f, manner, self.phase);
+        let clip = self.clip.1.tick(f, manner, self.phase, self.time);
         if let Some((pose, _)) = clip {
             g.pose = pose;
         }

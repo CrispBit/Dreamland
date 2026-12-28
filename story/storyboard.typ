@@ -51,16 +51,16 @@ A dome that is flat underneath, angry eyes, a leafy sprout on top, thin curved l
 
 = The opening
 
-#scene(1, "The machine", "Laboratory")[The machine opens and the third steps out, faceless. A red recorder sits on the table.]
-#scene(2, "The recording", "Laboratory", says: ["After many years, I've finally replicated the experiment successfully. Today I will release all information regarding it, as it is necessary to further the evolution of technology."], teaches: [moving, looking, interacting])[He listens to it. When it ends, the door opens and he leaves.]
+#scene(1, "The machine", "Laboratory")[The machine opens and the third steps out, faceless. Somebody has worked here for years: shelves of tapes and binders, a bench, a board full of notes nobody can read. A red recorder sits on the table, under a lamp that was left on.]
+#scene(2, "The recording", "Laboratory", says: ["After many years, I've finally replicated the experiment successfully. Today I will release all information regarding it, as it is necessary to further the evolution of technology."], teaches: [moving, looking, interacting])[He bends over it and listens. When it ends, the door opens and he leaves.]
 #scene(3, "The key", "Outside", teaches: [jump, then double jump])[Old, overgrown walls on both sides. Stacked boxes lead up to a key. A tall gate is shut, with a microphone in the wall above it.]
 #scene(4, "Up the wall", "Outside", teaches: [wall jump])[The path ends at a cliff. A narrow shaft between two walls is the way up.]
-#scene(5, "The house", "Dan's house", says: ["Fascinating... so I was right."])[The key opens the door. Dan is behind it.]
+#scene(5, "The house", "Dan's house", says: ["Fascinating... so I was right."])[Curtains, firewood, a barrel for the rain: somebody lives here. The key opens the door. Dan is behind it.]
 #scene(6, "The robot", "The yard", says: ["Let's see what you can do."])[A robot with a sprout on its head. \*stab\* \*stab\*]
 #scene(7, "End lag", "The yard", teaches: [jab, jab, jab while it recovers from a missed attack])[It misses, and is open while it recovers.]
 #scene(8, "Out of shield", "The yard", says: ["He is attacking you, he can't grab, so shield his attack and counterattack from jumping out of your shield."], teaches: [shield, then punish])[The attack is slow and heavy. Blocked, it leaves the robot wide open.]
-#scene(9, "Blackout", "The yard", says: ["Interesting." #linebreak() "You ran out of energy." #linebreak() "I've never seen this before. If you have too much energy you will also black out."], teaches: [the energy meter])[The third collapses.]
-#scene(10, "The gloves", "The yard", says: ["I made you these gloves to take energy from the robots." #linebreak() "I don't feel like explaining right now, but I'm going to teach you to fight so you can do something for me."])[He gets up wearing them.]
+#scene(9, "Blackout", "The yard", says: ["Interesting." #linebreak() "You ran out of energy." #linebreak() "I've never seen this before. If you have too much energy you will also black out."], teaches: [the energy meter])[The third collapses. Dan comes over, a hand at his chin, and kneels beside him.]
+#scene(10, "The gloves", "The yard", says: ["I made you these gloves to take energy from the robots." #linebreak() "I don't feel like explaining right now, but I'm going to teach you to fight so you can do something for me."])[He gets up, and looks at what is on his hands. Dan talks to him face to face.]
 #scene(11, "Training", "The yard")[Lots of it: the walking robot, then the flying one.]
 #scene(12, "In the air", "The yard", teaches: [flying freely])[With the gloves he can fly outside fights too. The yard is his until he goes to Dan.]
 

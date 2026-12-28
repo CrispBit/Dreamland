@@ -47,7 +47,7 @@ with bpy.data.libraries.load(os.path.join(PIECES, "lab_room.blend")) as (src, to
             seen.setdefault(bare(n), n)
     to.meshes = list(seen.values())
 bays = {bare(m.name): m for m in to.meshes}
-lab = {n: load("lab_" + n) for n in ("machine", "table", "recorder", "door")}
+lab = {n: load("lab_" + n) for n in ("machine", "table", "recorder", "door", "work")}
 
 catalogs, drop = {}, []
 
@@ -142,6 +142,14 @@ body = lab["machine"]["machine"]
 body.name = "lab_machine_body"
 put(body.children[0], "Door", turn=-105, seconds=1.2)
 piece("lab_machine", LAB, body, solid("lab_machine", (-.95, -.95, 0), (.95, .60, 2.8)), about="Its open side looks to +Y")
+
+for n, room, about in (("bench", ((-1.08, -.76, 0), (1.08, 0, .92)), "A workbench, with a board above it"), ("instruments", ((-.62, -.62, 0), (.62, 0, 1.96)), "What watched the machine"),
+                         ("rack_a", ((-.76, -.46, 0), (.76, 0, 2.0)), "Shelves of binders and tapes"), ("rack_b", ((-.76, -.46, 0), (.76, 0, 2.0)), "Shelves of jars, leads and cartons"),
+                         ("filing", ((-.49, -.62, 0), (.49, 0, 1.33)), "Cabinets, one drawer left out"), ("bottles", ((-.33, -.32, 0), (.33, 0, 1.45)), "Two bottles of gas, on a chain"),
+                         ("stool", ((-.2, -.2, 0), (.2, .2, .64)), ""), ("tabletop", None, "A lamp, notes and a cup, for a table: the origin is the middle of its top")):
+    o = lab["work"][n]
+    o.name = "lab_" + n + "_mesh"
+    piece("lab_" + n, LAB, o, *([solid("lab_" + n, *room, wall_jump=False)] if room else []), about=about)
 
 DOORS = "Doors"
 frame = lab["door"]["door_frame"]

@@ -34,10 +34,13 @@ STEEL = material("steel", "#a3a8ad", 0.3, 0.95)
 BRASS = material("brass", "#b98a3a", 0.3, 0.9)
 LAMP = material("lamp_warm", "#ffc98a", 0.3, emit=9)
 GLASS = material("window_glass", "#0d1114", 0.10)
+CLOTH = material("curtain", "#8d8570", 0.95)
+IRON = material("iron", "#3a3734", 0.7, 0.7)
+BOOKS = [material(f"book_{i}", c, .85) for i, c in enumerate(("#5b3a32", "#40503f", "#39465a", "#786a48", "#4b4648"))]
 # In the game the ground is painted by ground.wesl. The picture is for previews.
 GROUND = material("ground", "#4c4a30", 0.95)
 TILED, BARK, LEAF = nature.ground_material(), nature.bark_material(), nature.leaf_material()
-for m in (WOOD, SIDE, TRIM, GLASS):
+for m in (WOOD, SIDE, TRIM, GLASS, CLOTH):
     m["wear"] = 0.0
 LOW = -6.0          # the lab's ground, the yard is at 0
 X = 6.5             # half width of the lower path
@@ -373,14 +376,56 @@ for i in range(40):
     boards.board((hd - .1, (2 * hw - .24) / 39 - .004, .04), (x, HY + hd / 2, .27), "pine", Matrix.Rotation(math.pi / 2, 3, "Z"), .003, .9 + .3 * boards.rnd.random())
 for a, b, w_ in ((-hw + .04, HY + .035, 2 * (hw - .82)), (.82, HY + .035, 0)):      # inside, behind the boards
     H(box("lining", (hw - .86, .02, hh - .3), ((a + (-.82 if a < 0 else hw - .04)) / 2, b, hh / 2 + .15), FRAME, 0))
-H(box("lining", (2 * hw - .06, .02, hh), (0, HY + hd - .035, hh / 2 + .1), FRAME, 0))
+lap(hw - .1, -hw + .1, HY + hd - .06, .28, hh)            # what the open door shows of the room
+def away(size, loc, kind, turn=0.0, tone=None):
+    boards.board(size, loc, kind, Matrix.Rotation(turn, 3, "Z"), .006, tone)
+Y = HY + hd - .30
+for x in (-1.75, .35):                                    # shelves on the far wall
+    away((.04, .30, 1.95), (x, Y, 1.27), "pine", 0, .8)
+for z in (.55, 1.0, 1.45, 1.90, 2.24):
+    away((2.1, .30, .035), (-.70, Y, z), "pine", 0, .85)
+r_ = random.Random(77)
+for z in (.57, 1.02, 1.47, 1.92):
+    x = -1.70
+    while x < .28:
+        w_, h_ = r_.uniform(.022, .055), r_.uniform(.19, .29)
+        if r_.random() < .10:
+            x += r_.uniform(.08, .25)
+            continue
+        H(box("book", (w_, .20, h_), (x + w_ / 2, Y - .03 + r_.uniform(-.02, .02), z + h_ / 2), BOOKS[r_.randrange(5)], .002))
+        x += w_ + .002
+away((1.3, .7, .05), (1.15, HY + 3.3, 1.0), "pine")          # a table, and the lamp on it
+for a in (-.58, .58):
+    for b in (-.28, .28):
+        away((.06, .06, .72), (1.15 + a, HY + 3.3 + b, .63), "pine", 0, .8)
+H(rod("table_lamp", (1.2, HY + 3.3, 1.02), (1.2, HY + 3.3, 1.30), .018, IRON))
+H(rod("table_shade", (1.2, HY + 3.3, 1.28), (1.2, HY + 3.3, 1.46), .15, CLOTH, r2=.09))
+H(ball("table_bulb", (1.2, HY + 3.3, 1.30), .05, LAMP))
 for s in (-1, 1):
     H(box("lining", (.02, hd - .06, hh), (s * (hw - .035), HY + hd / 2, hh / 2 + .1), FRAME, 0))
 for s in (-1, 1):
     for y in (HY, HY + hd):
         boards.board((.20, .20, hh), (s * hw, y, hh / 2 + .1), "paint", None, .008, 1)
     # Windows, dark behind.
-    H(box("window", (1.5, .05, 1.2), (s * 2.7, HY - .055, 1.75), GLASS, .003))
+    H(box("window", (1.5, .02, 1.2), (s * 2.7, HY - .032, 1.75), GLASS, .003))
+    for e, wide in ((-1, .46 if s < 0 else .30), (1, .34 if s < 0 else .52)):          # curtains, not quite drawn
+        bm = bmesh.new()
+        n, rows_ = 40, []
+        for z in (2.36, 1.75, 1.15):
+            k = 1.0 - .16 * (z == 1.75)
+            rows_.append([bm.verts.new((s * 2.7 + e * (.75 - wide * k * i / n), HY - .049 - .007 * math.sin(i * 1.15 + z), z)) for i in range(n + 1)])
+        for a, b in zip(rows_, rows_[1:]):
+            for i in range(n):
+                f = bm.faces.new((a[i], b[i], b[i + 1], a[i + 1]))
+        me = bpy.data.meshes.new("curtain")
+        bm.normal_update()
+        if sum(f.normal.y for f in bm.faces) > 0:
+            bmesh.ops.reverse_faces(bm, faces=bm.faces)
+        bm.to_mesh(me)
+        me.materials.append(CLOTH)
+        c_ = bpy.data.objects.new("curtain", me)
+        bpy.context.collection.objects.link(c_)
+        H(c_)
     for k in (-1, 0, 1):
         boards.board((.045 if k == 0 else .10, .05 if k == 0 else .07, 1.25), (s * 2.7 + k * .76, HY - .075, 1.75), "paint", None, .006, .95)
     for z in (1.12, 1.75, 2.38):
@@ -406,6 +451,37 @@ H(box("step", (2.0, .8, .14), (0, HY - .55, .07), CAP, .02))
 H(rod("lamp_arm", (1.15, HY, 2.35), (1.15, HY - .22, 2.42), .018, FRAME))
 H(ball("lamp", (1.15, HY - .24, 2.33), .075, LAMP))
 H(rod("lamp_shade", (1.15, HY - .24, 2.36), (1.15, HY - .24, 2.47), .14, FRAME, r2=.04))
+# What somebody who lives here has about: a stove inside, so its pipe, wood for it, a barrel for the rain, a seat.
+top_ = lambda y: rc.z - math.tan(slope) * (y - rc.y)
+H(rod("pipe", (3.1, HY + 4.4, top_(HY + 4.4) - .1), (3.1, HY + 4.4, top_(HY + 4.4) + 1.25), .10, IRON, segs=24))
+H(rod("collar", (3.1, HY + 4.4, top_(HY + 4.4) + .02), (3.1, HY + 4.4, top_(HY + 4.4) + .16), .19, IRON, r2=.11, segs=24))
+H(rod("cap", (3.1, HY + 4.4, top_(HY + 4.4) + 1.33), (3.1, HY + 4.4, top_(HY + 4.4) + 1.47), .19, IRON, r2=.03, segs=24))
+for a in range(3):
+    c_, s_ = math.cos(a * 2.09) * .085, math.sin(a * 2.09) * .085
+    H(rod("strut", (3.1 + c_, HY + 4.4 + s_, top_(HY + 4.4) + 1.2), (3.1 + c_, HY + 4.4 + s_, top_(HY + 4.4) + 1.36), .008, IRON, segs=6))
+r_ = random.Random(5)
+for row in range(6):                                       # split logs, ends to the yard
+    for i in range(13 - (row % 2)):
+        g = r_.uniform(.095, .125)
+        x, z = -3.72 + .125 * i + .06 * (row % 2) + r_.uniform(-.01, .01), .09 + .108 * row
+        boards.board((g, .40 + r_.uniform(-.03, .03), g), (x, HY - .30 + r_.uniform(-.025, .025), z), "siding", Matrix.Rotation(r_.uniform(0, 1.57), 3, "Y") @ Matrix.Rotation(r_.gauss(0, .03), 3, "Z"), .012, r_.uniform(.62, 1.0))
+for x in (-3.85, -2.10):
+    boards.board((.07, .07, .95), (x, HY - .30, .47), "siding", None, .006, .7)
+bx, by = -4.95, HY - .50
+for i in range(18):
+    a = math.tau * i / 18
+    for z, r0, tilt in ((.25, .315, .10), (.70, .315, -.10)):
+        boards.board((.112, .024, .47), (bx + r0 * math.cos(a), by + r0 * math.sin(a), z), "siding", Matrix.Rotation(a + math.pi / 2, 3, "Z") @ Matrix.Rotation(tilt, 3, "X"), .003, .55 + .2 * r_.random())
+for z, r0 in ((.10, .315), (.36, .350), (.60, .350), (.86, .315)):
+    H(lathe("hoop", [(r0, 0), (r0 + .008, 0), (r0 + .008, .045), (r0, .045), (r0, 0)], IRON, loc=(bx, by, z), segs=40))
+H(rod("water", (bx, by, .85), (bx, by, .86), .29, GLASS, segs=36))
+for k in range(2):
+    away((1.7, .17, .045), (2.7, HY - .62 + .19 * k, .46), "pine", 0, .85 + .1 * k)
+for x in (2.05, 3.35):
+    away((.07, .34, .44), (x, HY - .53, .22), "pine", 0, .7)
+solid(-3.9, HY - .55, 0, -2.0, HY, .75)
+solid(bx - .33, by - .33, 0, bx + .33, by + .33, .95)
+solid(1.85, HY - .72, 0, 3.55, HY - .32, .48)
 solid(-hw, HY - .1, 0, -.62, HY + hd, 6)
 solid(.62, HY - .1, 0, hw, HY + hd, 6)
 solid(-.7, HY + .3, 0, .7, HY + 1, 6)

@@ -3,6 +3,7 @@
 use crate::data::*;
 use crate::fighter::{Action, Cue, Fighter, GRAB_REST, START_ENERGY, flat};
 use crate::pose::Manner;
+use crate::shape::Solid;
 use crate::stage::Arena;
 use crate::{Input, button as b, stage};
 use glam::{Vec2, Vec3};
@@ -97,6 +98,15 @@ fn touches(was: [Vec3; 2], now: [Vec3; 2], radius: f32, f: &Fighter) -> Option<V
         .map(|(_, p)| p)
 }
 
+/// The same for a blow, which meets a shield first, and whether it did. What it catches outside the shield it hits.
+fn meets(was: [Vec3; 2], now: [Vec3; 2], radius: f32, f: &Fighter) -> Option<(Vec3, bool)> {
+    let shield = f.bubble().and_then(|(at, r)| Solid::round(at, at, r).swept(was, now, radius));
+    match shield {
+        Some((_, p)) => Some((p, true)),
+        None => touches(was, now, radius, f).map(|p| (p, false)),
+    }
+}
+
 /// One hit about to be dealt.
 #[derive(Clone, Copy)]
 struct Blow {
@@ -111,6 +121,8 @@ struct Blow {
     id: u8,
     again: bool,
     touch: Touch,
+    /// It met a shield.
+    blocked: bool,
 }
 
 /// How a blow reaches its target, which decides what a parry is worth and how long a shield is held.
@@ -174,6 +186,7 @@ fn broken(f: &Fighter) -> bool {
 
 /// A hit about to be dealt, and what its owner was doing.
 struct Landed {
+    blocked: bool,
     hit: Hit,
     at: Vec3,
     behind: bool,
@@ -402,11 +415,12 @@ impl World {
                 continue;
             }
             *landed = Self::live_hits(f).find_map(|l| {
-                let at = touches(l.was, l.now, l.hit.radius, o)?;
+                let (at, blocked) = meets(l.was, l.now, l.hit.radius, o)?;
                 let behind = flat(l.now[1] - f.pos).dot(f.facing) < -0.2;
                 Some(Landed {
                     hit: l.hit,
                     at,
+                    blocked,
                     behind,
                     m: f.move_data()?.0,
                     charge: f.charge,
@@ -421,6 +435,7 @@ impl World {
             let Some(Landed {
                 hit: h,
                 at: point,
+                blocked,
                 behind,
                 m,
                 charge,
@@ -457,8 +472,9 @@ impl World {
                 id: m.id(),
                 again,
                 touch: Touch::Body(m),
+                blocked,
             };
-            let clean = !self.fighters[1 - i].shielding() && !self.fighters[1 - i].parries();
+            let clean = !blocked;
             self.strike(i, 1 - i, blow, away, point);
             if h.drag > 0 && clean {
                 let [f, o] = [&self.fighters[i], &self.fighters[1 - i]];
@@ -494,7 +510,7 @@ impl World {
         let damage = blow.damage * f.fresh;
         let lag = hitlag(damage, electric);
         let o = &mut self.fighters[who];
-        if o.parries() {
+        if blow.blocked && o.parries() {
             let more = blow.touch.parried().map(|n| lag.saturating_add_signed(n));
             o.parry();
             o.hitlag = more[1].max(1);
@@ -503,7 +519,7 @@ impl World {
             self.events.push(Event::Block { who, at, perfect: true });
             return;
         }
-        if o.shielding() {
+        if blow.blocked && o.shielding() {
             {
                 o.shield -= damage * SHIELD_WEAR;
                 o.set(Action::ShieldStun {
@@ -681,6 +697,7 @@ impl World {
                             id: t.id(),
                             again: false,
                             touch: Touch::Burst,
+                            blocked: false,
                         };
                         self.strike(i, j, blow, away, at);
                     }
@@ -732,7 +749,7 @@ impl World {
                     Cue::Discharge(spent) => {
                         let radius = 1.1 + spent * 0.03;
                         let (at, o) = (self.fighters[i].centre(), &self.fighters[1 - i]);
-                        if o.alive() && !o.intangible() && touches([at; 2], [at; 2], radius, o).is_some() {
+                        if let Some((_, blocked)) = (o.alive() && !o.intangible()).then(|| meets([at; 2], [at; 2], radius, o)).flatten() {
                             let away = flat(o.pos - at).normalize_or(self.fighters[i].facing);
                             let point = at.lerp(o.centre(), 0.6);
                             let blow = Blow {
@@ -746,6 +763,7 @@ impl World {
                                 id: Move::Discharge.id(),
                                 again: false,
                                 touch: Touch::Burst,
+                                blocked,
                             };
                             self.strike(i, 1 - i, blow, away, point);
                         }
@@ -763,10 +781,10 @@ impl World {
             p.pos += p.vel;
             p.life = p.life.saturating_sub(1);
             let o = &self.fighters[1 - p.owner];
-            let struck = (o.alive() && !o.intangible()).then(|| touches(was, p.ends(), BOLT_RADIUS, o));
-            if let Some(at) = struck.flatten() {
+            let struck = (o.alive() && !o.intangible()).then(|| meets(was, p.ends(), BOLT_RADIUS, o));
+            if let Some((at, blocked)) = struck.flatten() {
                 p.life = 0;
-                hits.push((p.owner, at, flat(p.vel).normalize_or(Vec2::X)));
+                hits.push((p.owner, at, blocked, flat(p.vel).normalize_or(Vec2::X)));
             } else if p.pos.y < 0.0 && o.arena.over_main(p.pos) {
                 p.life = 0;
             }
@@ -775,7 +793,7 @@ impl World {
             }
         }
         self.bolts.retain(|p| p.life > 0);
-        for (by, at, away) in hits {
+        for (by, at, blocked, away) in hits {
             let lag = self.fighters[by].hitlag;
             let blow = Blow {
                 damage: 6.0,
@@ -788,6 +806,7 @@ impl World {
                 id: Move::Bolt.id(),
                 again: false,
                 touch: Touch::Bolt,
+                blocked,
             };
             self.strike(by, 1 - by, blow, away, at);
             self.fighters[by].hitlag = lag; // the shooter is far away, no freeze

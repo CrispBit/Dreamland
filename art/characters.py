@@ -752,8 +752,27 @@ def hem_pin(ob):
     return lambda c: .6 * max(0, min(1, (low + .22 - c.z) / .18))
 
 
+def fitted(top, flesh, rig, keep=.35, close=.010):
+    """Take the sleeves in: a knit hangs on the shoulder and the arm, it does not stand off them. The cuffs stay."""
+    out = max(abs(v.co.x) for v in top.data.vertices)
+    for s, sx in (("l", 1), ("r", -1)):
+        a, b = bone(rig, "upperarm_" + s)
+        d = (b - a).normalized()
+        for v in top.data.vertices:
+            if v.co.x * sx < .1:
+                continue
+            along = (v.co - a).dot(d)
+            k = ease(along, -.03, .09) * ease(out - .075 - abs(v.co.x), 0, .06)
+            if k <= 0:
+                continue
+            q, n, _, gap = flesh.find_nearest(v.co)
+            if gap > close and (v.co - q).dot(n) > 0:
+                v.co = v.co.lerp(q + (v.co - q) / gap * (close + (gap - close) * keep), k)
+
+
 def drape_fix(body, top, legs, rig, smooth_legs):
     flesh = keep_tree(body, weights(body, ["body"]) > .5)
+    fitted(top, flesh, rig)
     settle(legs, smooth_legs, hem_pin(legs), [(flesh, 9)], .003)
     # The waistband under the sweater must not press its edge through.
     settle(top, 8, sweater_pin(top, rig), [(flesh, 9), (tree_of(legs), max(v.co.z for v in legs.data.vertices) - .03)], .004)
@@ -765,6 +784,15 @@ def tuck(legs, top, deep=.016):
     ns = [v.normal.copy() for v in legs.data.vertices]
     for v, n in zip(legs.data.vertices, ns):
         v.co -= n * deep * ease(v.co.z - low, -.012, .030)
+    # A waistband or a button whose own normal looks elsewhere would still come through: behind the knit with it.
+    knit = tree_of(top)
+    for v in legs.data.vertices:
+        k = ease(v.co.z - low, .010, .040)
+        if k > 0:
+            q, n, _, _ = knit.find_nearest(v.co)
+            out = (v.co - q).dot(n) + .004
+            if .004 < out < .05 and abs(n.z) < .8:            # through already, or all but
+                v.co -= n * out * k
 
 
 def limb_frame(points, ref):
@@ -1908,6 +1936,12 @@ def second():
         g = c.mean(2, keepdims=True)
         tint = c - g
         c = g + soft(tint, n // 170) * .52 + tint.mean((0, 1)) * .20 + tint * .10
+        # The body in this picture is far redder than the face. Both get the tone of the face.
+        y, x = np.mgrid[0:n, 0:n] / n
+        head_ = (np.clip((x - .632) / .006, 0, 1) * np.clip((y - .13) / .01, 0, 1) * np.clip((.83 - y) / .01, 0, 1))[..., None]
+        face_ = c[int(n * .35):int(n * .6), int(n * .72):int(n * .9)].mean((0, 1))
+        broad = soft(c, n // 24)
+        c = c * (1 + ((face_ / np.maximum(broad, .05)) ** .8 - 1) * (1 - head_))
         c = c * np.array([1.05, 1.045, 1.06]) + .035
         a[:, :3], a[:, 3] = c.reshape(-1, 3), 1
         return a

@@ -12,7 +12,7 @@ for a in "$@"; do [ "$a" = --force ] && force=(--force) || want+=("$a"); done
 root=$PWD
 mkdir -p .cache/logs levels
 
-pieces() { art/build.sh room machine props tiles outside; }
+pieces() { art/build.sh room machine props work tiles outside; }
 make() { # name, script
   local log=.cache/logs/make-$1.log
   if blender -b --python-exit-code 1 --python tools/level/start.py --python "$2" -- "$1" "${force[@]}" >"$log" 2>&1; then
@@ -21,7 +21,7 @@ make() { # name, script
     grep -E "Error|is there already" "$log" | head -5 >&2; echo "FAILED $1, see $log" >&2; return 1
   fi
 }
-if [[ " ${want[*]} " == *" pieces "* ]] || [ ! -e .cache/pieces/outside.blend ] || [ ! -e .cache/pieces/lab_door.blend ] || [ ! -e .cache/pieces/tiles.blend ]; then pieces; fi
+if [[ " ${want[*]} " == *" pieces "* ]] || [ ! -e .cache/pieces/outside.blend ] || [ ! -e .cache/pieces/lab_door.blend ] || [ ! -e .cache/pieces/tiles.blend ] || [ ! -e .cache/pieces/lab_work.blend ]; then pieces; fi
 ./level tools
 blender() { .cache/level-tools/bin/blender "$@"; }
 export BLENDER_USER_RESOURCES=$root/.cache/level

@@ -373,6 +373,8 @@ struct Sheet {
     /// Name, parent, and where it starts in the model as made. Parents come first.
     bones: Vec<(Bone, Option<Bone>, Vec3)>,
     hurt: Vec<Hurt>,
+    /// The middle of its shield, from where it stands, and how far that reaches while it is whole.
+    shield: (Vec3, f32),
     moves: HashMap<Move, MoveData>,
     #[serde(default)]
     same: HashMap<Move, (Kind, Move)>,
@@ -396,6 +398,10 @@ pub fn move_data(kind: Kind, m: Move) -> Option<MoveData> {
         Some(&(k, m)) => move_data(k, m),
         None => sheet.moves.get(&m).copied(),
     }
+}
+
+pub fn shield(kind: Kind) -> (Vec3, f32) {
+    SHEETS[kind as usize].shield
 }
 
 pub fn hurtboxes(kind: Kind) -> &'static [Hurt] {

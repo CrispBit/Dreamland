@@ -9,6 +9,7 @@ import os
 import sys
 
 import bpy
+import numpy as np
 from mathutils import Matrix, Vector
 
 import bl_ext.user_default.dreamland_level as level
@@ -112,6 +113,34 @@ def light(name, kind, p, amount, srgb, reach=None, shadow=False, toward=None):
     return o
 
 
+def view():
+    """What a pair of eyes used to a dark room makes of the way out: haze, leaves either side, a path."""
+    w, h = 384, 320
+    v, u = np.mgrid[0:h, 0:w] / np.array([h, w]).reshape(2, 1, 1)
+    rnd = np.random.default_rng(4)
+    up = np.clip((v - .30) / .7, 0, 1)[..., None]
+    a = np.array([.86, .90, .84]) * (1 - up) + np.array([.62, .80, 1.0]) * up
+    side = np.abs(u - .5) * 2
+    for k in range(7):                       # leaves, the nearer the darker
+        edge = .34 + .07 * k + sum(rnd.uniform(.02, .06) * np.sin(v * f + rnd.uniform(0, 6)) for f in (9, 17, 31, 53))
+        top = .92 - .05 * k + .05 * np.sin(u * 23 + k)
+        m = (np.clip((side - edge) / .06, 0, 1) * np.clip((top - v) / .08, 0, 1))[..., None]
+        tone = np.array([.60, .72, .50]) * (1 - k * .10) * rnd.uniform(.9, 1.1)
+        a = a * (1 - m) + tone * m
+    m = np.clip((.31 - v + .02 * np.sin(u * 11)) / .05, 0, 1)[..., None]
+    path = np.clip(1 - (side - .10 - (.31 - v) * 1.1) / .12, 0, 1)[..., None]
+    a = a * (1 - m) + (np.array([.42, .55, .28]) * (1 - path) + np.array([.86, .80, .66]) * path) * m
+    for _ in range(3):                       # out of focus
+        for ax in (0, 1):
+            a = sum(np.roll(a, i, ax) for i in range(-4, 5)) / 9
+    glare = np.exp(-(((u - .5) / .30) ** 2 + ((v - .55) / .38) ** 2))[..., None]
+    a = np.clip(a + glare * .30, 0, 1)
+    img = bpy.data.images.new("daylight", w, h)
+    img.pixels.foreach_set(np.concatenate([a, np.ones((h, w, 1))], 2).astype("f").ravel())
+    img.pack()
+    return img
+
+
 def lab():
     rooms, _ = bring("lab_room")
     place(rooms, "Room")
@@ -127,6 +156,13 @@ def lab():
         (o,), _ = bring(file)
         place([o], "Things", m)
         o.name = name
+    # What was worked with here. Backs to the walls, and the way from the machine to the door left free.
+    work = {bare(o.name): o for o in bring("lab_work")[0]}
+    n, s, e = 0, math.pi, -math.pi / 2
+    walls = {"bench": (.55, 0, -4.36, n), "rack_a": (-3.0, 0, -4.36, n), "filing": (-4.75, 0, -4.36, n), "instruments": (5.86, 0, .75, e), "bottles": (5.86, 0, -3.3, e), "rack_b": (2.7, 0, 4.36, s)}
+    for name, m in [*((k, at(*v)) for k, v in walls.items()), ("stool", at(-.75, 0, -1.85, .4)), ("tabletop", at(-.6, .9, -.9))]:
+        place([work[name]], "Things", m)
+        work[name].name = "lab_" + name
     door, _ = bring("lab_door")
     frame = next(o for o in door if o.parent is None)
     place(door, "Things", at(-6.02, 0, 0, math.pi / 2))
@@ -136,7 +172,9 @@ def lab():
     for i, (x0, y0, z0, x1, y1, z1) in enumerate((
             (-9.0, -1.0, -5.0, 7.0, 0.0, 5.0), (-7.0, 0.0, -5.5, 7.0, 4.0, -4.42), (-7.0, 0.0, 4.42, 7.0, 4.0, 5.5), (5.92, 0.0, -5.0, 7.0, 4.0, 5.0),
             (-9.0, 0.0, -5.0, -5.92, 4.0, -0.62), (-9.0, 0.0, 0.62, -5.92, 4.0, 5.0), (-1.56, 0.0, -1.33, 0.36, 0.9, -0.47), (2.75, 0.0, -2.45, 4.45, 3.0, -0.75),
-            (-9.0, 3.6, -5.5, 7.0, 4.6, 5.5))):
+            (-9.0, 3.6, -5.5, 7.0, 4.6, 5.5),
+            (-.53, 0, -5.0, 1.63, .92, -3.6), (-3.76, 0, -5.0, -2.24, 2.0, -3.9), (-5.24, 0, -5.0, -4.26, 1.33, -3.74), (5.24, 0, .13, 6.5, 1.96, 1.37),
+            (5.54, 0, -3.63, 6.5, 1.45, -2.97), (1.94, 0, 3.9, 3.46, 2.0, 5.0), (-.92, 0, -2.02, -.58, .64, -1.68))):
         solid(i, (x0, y0, z0), (x1, y1, z1))
     bpy.context.view_layer.update()
     solid("door", (-9.0, 0.0, -0.62), (-5.92, 4.0, 0.62), leaf)
@@ -148,17 +186,34 @@ def lab():
     n = 0
     for x in (-3.6, 0.0, 3.6):
         for z in (-2.2, 2.2):
-            light(f"ceiling_light_{n}", "POINT", (x, 3.1, z), 85_000, (.86, .93, 1), 11, x == 0)
+            if (x, z) not in ((-3.6, -2.2), (3.6, 2.2)):        # `DEAD` in lab.py
+                light(f"ceiling_light_{n}", "POINT", (x, 3.1, z), 95_000, (.93, .97, 1), 11, x == 0)
             n += 1
     light("machine_light", "POINT", (3.6, 2.2, -1.6), 60_000, (.4, .65, 1), 5)
+    light("table_lamp", "POINT", (-.33, 1.33, -1.0), 21_000, (1, .74, .44), 4.5)
+    light("scope_light", "POINT", (-.1, 1.25, -3.75), 2_500, (.45, 1, .75), 2)
     # Daylight past the door.
     m = bpy.data.materials.new("daylight")
     m.use_nodes = True
     b = m.node_tree.nodes["Principled BSDF"]
     b.inputs["Base Color"].default_value = (0, 0, 0, 1)
-    b.inputs["Emission Color"].default_value, b.inputs["Emission Strength"].default_value = (5 / 5.8, 5.6 / 5.8, 1, 1), 5.8
+    b.inputs["Emission Strength"].default_value = 9.0
+    tex = m.node_tree.nodes.new("ShaderNodeTexImage")
+    tex.image = view()
+    m.node_tree.links.new(tex.outputs["Color"], b.inputs["Emission Color"])
     me = bpy.data.meshes.new("daylight")
-    me.from_pydata([(-8.6, -3, -.5), (-8.6, 3, -.5), (-8.6, 3, 4.5), (-8.6, -3, 4.5)], [], [(0, 1, 2, 3)])
+    # Bent round the doorway, since the room sees it from the side, with a floor to step out on.
+    n, around = 24, []
+    for i in range(n + 1):
+        a = math.pi * i / n
+        around.append((-6.16 - 2.5 * math.sin(a), -2.5 * math.cos(a)))
+    points = [(x, y, z) for z in (-.02, 4.2) for x, y in around]
+    me.from_pydata(points, [], [(i, i + 1, n + 2 + i, n + 1 + i) for i in range(n)] + [tuple(range(n + 1))])
+    uv = me.uv_layers.new(name="UVMap")
+    for f in me.polygons:
+        for k in f.loop_indices:
+            v = me.loops[k].vertex_index
+            uv.data[k].uv = (.5, .06) if f.index == n else (.8 - .6 * (v % (n + 1)) / n, .12 + .86 * (v > n))
     me.materials.append(m)
     group("Lights").objects.link(bpy.data.objects.new("daylight", me))
     put(scene, "Air", sky="Plain", backdrop=(.01, .012, .018), ambient=(.7, .8, 1.0), ambient_brightness=170.0, reflections=0.0, fog=0.0, music="lab")
@@ -201,8 +256,9 @@ def outside():
             put(leaf, "Door", turn=100, seconds=.9, opens_on="house")
     h = Vector(spots["house_door"])
     light("house_lamp", "POINT", h + Vector((1.15, 2.0, .5)), 45_000, (1, .72, .42), 9)
+    light("room_lamp", "POINT", h + Vector((.6, 2.0, -3.6)), 32_000, (1, .74, .46), 4.2)
     light("porch_lamp", "POINT", h + Vector((-.6, 2.2, -2.2)), 60_000, (1, .76, .5), 7)
-    light("sun", "SUN", (9, 14, 11), 19_000, (1, .88, .7), shadow=True, toward=(0, 0, 0))
+    light("sun", "SUN", (9, 14, 11), 19_500, (1, .91, .76), shadow=True, toward=(0, 0, 0))
     put(scene, "Air", sky="Day", fog=170.0)
     heights(notes["fields"])
 

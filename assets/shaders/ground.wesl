@@ -61,7 +61,7 @@ fn ground(world: vec3<f32>, up: vec3<f32>, painted: vec4<f32>, distance: f32) ->
     let swap = cloud(world.xz * 0.55) * 0.65 + cloud(world.xz * 1.7 + 9.0) * 0.35;
 
     // The corners are far apart, so break the edges up in between.
-    let ragged = (cloud(world.xz * 2.3) + cloud(world.xz * 6.1) * 0.5 - 0.75) * 0.34;
+    let ragged = (cloud(world.xz * 2.3) + cloud(world.xz * 6.1) * 0.6 + cloud(world.xz * 17.0) * 0.4 - 1.0) * 0.42;
     let some = painted.rgb * (1.0 - painted.rgb) * 4.0;
     let p = clamp(painted.rgb + ragged * some, vec3(0.0), vec3(1.0));
     var weight = vec4(0.0);
@@ -71,7 +71,7 @@ fn ground(world: vec3<f32>, up: vec3<f32>, painted: vec4<f32>, distance: f32) ->
     weight.x = max(1.0 - weight.y - weight.z - weight.w, 0.0);
 
     // Under a warm sun, fresh grass and clay come out louder than they are.
-    var toned = array<vec3<f32>, 4>(vec3(0.70, 0.66, 0.78), vec3(0.80, 0.82, 0.88), vec3(1.0), vec3(1.0));
+    var toned = array<vec3<f32>, 4>(vec3(0.62, 0.66, 0.72), vec3(0.70, 0.74, 0.82), vec3(1.0), vec3(1.0));
     var layers: array<Layer, 4>;
     var high = array<f32, 4>(-9.0, -9.0, -9.0, -9.0);
     var top = -9.0;
@@ -79,7 +79,7 @@ fn ground(world: vec3<f32>, up: vec3<f32>, painted: vec4<f32>, distance: f32) ->
         if weight[i] > 0.01 {
             layers[i] = layer(i, at, dx, dy, swap);
             layers[i].color *= toned[i];
-            high[i] = layers[i].shape.z * 0.55 + weight[i] * 1.5;
+            high[i] = layers[i].shape.z * 0.85 + weight[i] * 1.35;
             top = max(top, high[i]);
         }
     }
@@ -103,7 +103,10 @@ fn ground(world: vec3<f32>, up: vec3<f32>, painted: vec4<f32>, distance: f32) ->
     // Broad patches that are drier, greener or darker, larger than any picture.
     let broad = cloud(world.xz * 0.13 + 4.0);
     let patches = cloud(world.xz * 0.42 + 17.0);
-    color *= mix(vec3(0.66, 0.74, 0.66), vec3(1.04, 0.94, 0.84), broad * 0.6 + patches * 0.4);
+    color *= mix(vec3(0.58, 0.70, 0.62), vec3(1.08, 0.98, 0.84), smoothstep(0.12, 0.88, broad * 0.6 + patches * 0.4));
+    // Clumps an arm wide, lusher in the middle: they show most from where the fight is seen.
+    let clump = cloud(world.xz * 1.15 + 31.0) * 0.6 + cloud(world.xz * 3.1 + 5.0) * 0.4;
+    color *= mix(vec3(1.0), mix(vec3(0.72, 0.84, 0.74), vec3(1.10, 1.05, 0.98), smoothstep(0.25, 0.75, clump)), clamp(weight.x * 1.2, 0.0, 1.0));
     // Damp shade under walls and boxes.
     color *= painted.a * painted.a;
     let wet = 1.0 - painted.a;

@@ -180,7 +180,7 @@ def wood_material():
         y = np.arange(k)[:, None] / k
         w, f, c, b, fl = warp[s], fibre[s], split[s], blot[s], flake[s]
         bend, dark = np.zeros((k, n)), np.zeros((k, n))
-        for _ in range({0: 1, 1: 0, 2: 1, 3: 3, 4: 2, 5: 4, 6: 0, 7: 0}[row]):     # knots
+        for _ in range({0: 1, 1: 0, 2: 1, 3: 1, 4: 1, 5: 2, 6: 0, 7: 0}[row]):     # knots
             kx, ky, a = r.random(), .12 + .76 * r.random(), .008 + .012 * r.random()
             dx = np.abs(x - kx)
             dx = np.minimum(dx, 1 - dx)
@@ -192,13 +192,13 @@ def wood_material():
         crack = np.clip((.115 - c) * 18, 0, 1) * .8
         if row < 3:
             grain, crack, dark = .5 + (grain - .5) * .55, crack * .55, dark * .6
-            t = ramp(grain, "#4d4135", "#75644f", "#8f7d67")
-            grey = np.clip((b - .36) * 2.6, 0, .75)[..., None]
+            t = ramp(grain, "#483f36", "#6d604f", "#877967")
+            grey = np.clip((b - .30) * 2.6, .15, .88)[..., None]
             t = t * (1 - grey) + ramp(grain, "#55524c", "#7f7b72", "#a09b90") * grey
             hh = grain * .0022 - crack * .004
         elif row < 6:
-            t = ramp(grain, "#554231", "#80684b", "#9a8363")
-            grey = np.clip((b - .45) * 2.2, 0, .5)[..., None]
+            t = ramp(grain, "#4a3e31", "#73634d", "#8d7d65")
+            grey = np.clip((b - .36) * 2.4, .12, .8)[..., None]
             t = t * (1 - grey) + ramp(grain, "#534b40", "#857a69", "#a1978a") * grey
             hh = grain * .0018 - crack * .003
         elif row == 6:
