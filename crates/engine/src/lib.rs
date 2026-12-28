@@ -5,6 +5,7 @@
 //! - [`level`]: what levels are made of, reading them, walking in them, and finding mistakes in them.
 //! - [`place`]: puts levels on screen and swaps between them.
 //! - [`toon`], [`sky`], [`mips`], [`view`]: how it all looks, and [`quality`] how much of it there is.
+//! - [`rays`]: light traced with rays, on cards that can.
 //! - [`fx`]: many small pictures in two meshes.
 
 pub mod fx;
@@ -14,6 +15,8 @@ pub mod level;
 pub mod mips;
 pub mod place;
 pub mod quality;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod rays;
 pub mod sky;
 pub mod smaller;
 pub mod toon;
@@ -39,6 +42,8 @@ impl Plugin for EnginePlugin {
             lawn::plugin,
             smaller::plugin,
         ));
+        #[cfg(not(target_arch = "wasm32"))]
+        app.add_plugins(rays::plugin);
     }
 }
 

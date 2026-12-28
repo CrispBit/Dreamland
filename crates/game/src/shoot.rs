@@ -74,6 +74,10 @@ pub struct Plan {
     heard: String,
     /// Frames since the story was over.
     after: u32,
+    /// Pictures that are not saved yet.
+    waiting: Vec<String>,
+    /// Frames since there was nothing more to do.
+    leaving: Option<u32>,
 }
 
 /// Every other tick from the first number to the second, then from the third to the fourth, and so on.
@@ -129,6 +133,8 @@ impl Plan {
             blow: 0,
             seen: 0,
             heard: String::new(),
+            waiting: vec![],
+            leaving: None,
             pressed: String::new(),
             typist: None,
             after: 0,
@@ -703,13 +709,27 @@ fn run(
 ) {
     plan.frame += 1;
     let frame = plan.frame;
+    plan.waiting.retain(|p| !std::fs::exists(p).unwrap_or(true));
+    if let Some(since) = plan.leaving {
+        // Saving takes a moment.
+        if plan.waiting.is_empty() || since > 600 {
+            exit.write(AppExit::Success);
+        }
+        plan.leaving = Some(since + 1);
+        return;
+    }
     let (dir, show) = (plan.dir.clone(), plan.show.clone());
     let mut heard = String::new();
+    let mut taken = vec![];
     let mut shot = |commands: &mut Commands, name: String| {
         heard += &format!("{frame} shot {name} 0 0\n");
+        let path = format!("{dir}/{name}.png");
+        // One from before would look as if it were this one.
+        let _ = std::fs::remove_file(&path);
         commands
             .spawn(Screenshot::image(target.0.clone()))
-            .observe(save_to_disk(format!("{dir}/{name}.png")));
+            .observe(save_to_disk(path.clone()));
+        taken.push(path);
     };
     let mut done = false;
     match &show {
@@ -939,6 +959,7 @@ fn run(
         }
     }
     plan.heard += &heard;
+    plan.waiting.extend(taken);
     if done {
         if plan.typist.is_some() {
             let _ = std::fs::write(format!("{dir}/keys.txt"), &plan.pressed);
@@ -946,6 +967,6 @@ fn run(
         if let Err(e) = std::fs::write(format!("{dir}/sounds.txt"), &plan.heard) {
             warn!("no list of sounds: {e}");
         }
-        exit.write(AppExit::Success);
+        plan.leaving = Some(0);
     }
 }

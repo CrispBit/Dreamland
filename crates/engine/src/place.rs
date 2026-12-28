@@ -79,6 +79,8 @@ pub struct Places {
     here: Place,
     loaded: bool,
     drawn: bool,
+    /// Frames since the graphics card last had something new to learn.
+    quiet: u32,
 }
 
 impl Default for Places {
@@ -96,6 +98,7 @@ impl Default for Places {
             here: Place::HOME,
             loaded: false,
             drawn: false,
+            quiet: 0,
         }
     }
 }
@@ -191,6 +194,11 @@ impl Places {
     /// The graphics card is ready to draw it, so nothing will pop in.
     pub fn drawn(&self) -> bool {
         self.drawn
+    }
+
+    /// Nothing new has been needed for a few frames.
+    pub fn quiet(&self) -> bool {
+        self.quiet > 8
     }
 
     /// The brightest sun, as the way toward it.
@@ -359,6 +367,7 @@ fn ready(
     let e = &mut places.bypass_change_detection().all[place.0];
     e.built = true;
     let params = look();
+    let inside = e.live.level.air.sky == Sky::Plain;
     let mut soil: Option<Handle<Soil>> = None;
     let (mut tufts, mut ground) = (vec![], vec![]);
     for c in children.iter_descendants(on.entity) {
@@ -418,6 +427,11 @@ fn ready(
         let h = made.0.entry((m.0.id(), place)).or_insert_with(|| {
             let mut base = base.clone();
             base.reflectance = 0.25;
+            // Sealed and swept, so the lamps show in it.
+            if inside && material.is_some_and(|n| n.0.starts_with("floor_")) {
+                base.perceptual_roughness *= 0.38;
+                base.reflectance = 0.6;
+            }
             let leaf = material.is_some_and(|n| n.0.starts_with("leaf"));
             if leaf {
                 // Sunlight comes through.
@@ -549,21 +563,22 @@ struct Haze;
 
 /// A place counts as drawn once nothing new has been needed for a few frames. If something never
 /// comes, carry on without it.
-fn settle(busy: Res<Busy>, mut places: ResMut<Places>, mut quiet: Local<u32>, mut all: Local<u32>, mut last: Local<Option<Place>>) {
+fn settle(busy: Res<Busy>, mut places: ResMut<Places>, mut all: Local<u32>, mut last: Local<Option<Place>>) {
     let places = places.bypass_change_detection();
     if *last != Some(places.here) {
         *last = Some(places.here);
-        (*quiet, *all) = (0, 0);
+        *all = 0;
+        places.quiet = 0;
         places.drawn = false;
     }
     *all += 1;
-    *quiet = if busy.0.load(Ordering::Relaxed) || !places.loaded {
+    places.quiet = if busy.0.load(Ordering::Relaxed) || !places.loaded {
         0
     } else {
-        *quiet + 1
+        places.quiet + 1
     };
     // Once it is, it stays so: somebody new walking in is no reason to go dark again.
-    places.drawn = *quiet > 8 || *all > 1200 || (places.drawn && places.loaded);
+    places.drawn = places.quiet() || *all > 1200 || (places.drawn && places.loaded);
 }
 
 /// Never drawn yet. The first time, a place is drawn whole, also what is behind the camera: the

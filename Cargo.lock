@@ -3049,6 +3049,7 @@ dependencies = [
  "bevy",
  "bevy_skein",
  "block_compression",
+ "bytemuck",
  "libc",
  "serde",
  "serde_json",

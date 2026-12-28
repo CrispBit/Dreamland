@@ -9,7 +9,7 @@ use crate::{Screen, Setup};
 use bevy::picking::events::{PointerOver, PointerPress};
 use bevy::prelude::*;
 use bevy::window::{MonitorSelection, PrimaryWindow, VideoModeSelection, WindowMode};
-use dreamland_engine::quality::{Dlaa, Dlss, Edges, Quality, Shadows, points};
+use dreamland_engine::quality::{Dlaa, Dlss, Edges, Quality, RayCard, Shadows, points};
 use dreamland_engine::view::Target;
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +18,7 @@ const FILE: &str = "graphics.ron";
 pub fn plugin(app: &mut App) {
     app.init_resource::<Quality>()
         .init_resource::<Dlss>()
+        .init_resource::<RayCard>()
         .init_resource::<Shake>()
         .init_resource::<Display>()
         .add_systems(Startup, load)
@@ -103,6 +104,13 @@ fn read() -> Option<(Quality, Shake, Display)> {
 }
 
 fn parse(text: &str) -> Option<(Quality, Shake, Display)> {
+    let (mut q, s, d) = whole(text)?;
+    // From before there were any: not for those who had chosen less than the best.
+    q.rays &= text.contains("rays:") || q.shadows == Shadows::High;
+    Some((q, s, d))
+}
+
+fn whole(text: &str) -> Option<(Quality, Shake, Display)> {
     ron::from_str(text).ok().or_else(|| {
         // Before there were three ways, it said whether it was one of two, and began in a window.
         #[derive(Deserialize)]
@@ -139,6 +147,7 @@ struct Now {
     full: Display,
     screen: UVec2,
     dlss: Dlss,
+    rays: RayCard,
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -147,6 +156,7 @@ struct Settings<'w, 's> {
     shake: ResMut<'w, Shake>,
     full: ResMut<'w, Display>,
     dlss: Res<'w, Dlss>,
+    rays: Res<'w, RayCard>,
     window: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     shot: Option<Res<'w, Target>>,
     images: Option<Res<'w, Assets<Image>>>,
@@ -160,6 +170,7 @@ impl Settings<'_, '_> {
             shake: *self.shake,
             full: *self.full,
             dlss: *self.dlss,
+            rays: *self.rays,
             screen: shot
                 .or(self.window.single().ok().map(Window::physical_size))
                 .unwrap_or(UVec2::new(1920, 1080)),
@@ -193,6 +204,8 @@ enum Line {
     Glow,
     Grass,
     #[cfg(not(target_arch = "wasm32"))]
+    Rays,
+    #[cfg(not(target_arch = "wasm32"))]
     Corners,
     Shafts,
     Focus,
@@ -213,6 +226,8 @@ const LINES: &[Line] = &[
     Line::Glow,
     Line::Grass,
     #[cfg(not(target_arch = "wasm32"))]
+    Line::Rays,
+    #[cfg(not(target_arch = "wasm32"))]
     Line::Corners,
     Line::Shafts,
     Line::Focus,
@@ -222,6 +237,14 @@ const LINES: &[Line] = &[
     Line::Frames,
     Line::Back,
 ];
+
+/// Those there are on this computer.
+fn lines(#[allow(unused)] rays: RayCard) -> Vec<Line> {
+    let all = LINES.iter().copied();
+    #[cfg(not(target_arch = "wasm32"))]
+    let all = all.filter(|l| *l != Line::Rays || rays.0);
+    all.collect()
+}
 
 /// Lines of the usual resolutions. The first stands for all the screen has.
 const LINES_OF: [u32; 9] = [0, 2160, 1440, 1200, 1080, 900, 720, 540, 480];
@@ -285,6 +308,8 @@ impl Line {
             Self::Glow => "Glow",
             Self::Grass => "Grass",
             #[cfg(not(target_arch = "wasm32"))]
+            Self::Rays => "Ray tracing",
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Corners => "Ambient occlusion",
             Self::Shafts => "Light shafts",
             Self::Focus => "Depth of field",
@@ -311,6 +336,11 @@ impl Line {
             Self::Glow => on(q.glow),
             Self::Grass => on(q.grass),
             #[cfg(not(target_arch = "wasm32"))]
+            Self::Rays => on(q.rays),
+            // They find that by the way.
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Corners if q.rays && now.rays.0 => "Ray traced",
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Corners => on(q.corners),
             Self::Shafts => on(q.shafts),
             Self::Focus => on(q.focus),
@@ -335,6 +365,8 @@ impl Line {
             Self::Smoothing => q.edges = next(edges(now.dlss), q.edges.here(now.dlss), step),
             Self::Glow => q.glow = !q.glow,
             Self::Grass => q.grass = !q.grass,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Rays => q.rays = !q.rays,
             #[cfg(not(target_arch = "wasm32"))]
             Self::Corners => q.corners = !q.corners,
             Self::Shafts => q.shafts = !q.shafts,
@@ -425,6 +457,7 @@ fn work(
     mut sounds: MessageWriter<Play>,
 ) {
     let clicked = page.clicked.take();
+    let lines = lines(*settings.rays);
     // Not the press that opened it.
     if page.is_added() {
         return;
@@ -440,14 +473,14 @@ fn work(
     }
     page.pushed = push.is_some();
     if y != 0 {
-        page.row = (page.row as i32 + y).rem_euclid(LINES.len() as i32) as usize;
+        page.row = (page.row as i32 + y).rem_euclid(lines.len() as i32) as usize;
         sounds.write(Play::new("menu_move"));
     }
     if let Some(i) = clicked {
         page.row = i;
     }
     let go = go || clicked.is_some();
-    let line = LINES[page.row];
+    let line = lines[page.row];
     if back || start || go && line == Line::Back || pads.iter().any(|p| p.just_pressed(GamepadButton::East)) {
         sounds.write(Play::new("menu_back"));
         return close(&mut commands);
@@ -461,7 +494,7 @@ fn work(
     }
 }
 
-fn build(art: &Art, commands: &mut Commands) {
+fn build(art: &Art, rays: RayCard, commands: &mut Commands) {
     // Solid behind the words. The other side stays clear, to see what a setting does.
     let shade = |a| Color::srgba(0.004, 0.008, 0.025, a);
     commands
@@ -474,7 +507,7 @@ fn build(art: &Art, commands: &mut Commands) {
                 height: percent(100),
                 flex_direction: FlexDirection::Column,
                 justify_content: JustifyContent::Center,
-                row_gap: vh(0.6),
+                row_gap: vh(0.4),
                 ..default()
             },
             BackgroundGradient::from(LinearGradient::to_right(vec![
@@ -492,12 +525,12 @@ fn build(art: &Art, commands: &mut Commands) {
                     ..default()
                 },
             ));
-            for (i, line) in LINES.iter().enumerate() {
+            for (i, line) in lines(rays).into_iter().enumerate() {
                 p.spawn((
                     Bar(i),
                     Node {
                         width: vw(54),
-                        height: vh(6.0),
+                        height: vh(5.4),
                         align_items: AlignItems::Center,
                         padding: UiRect::left(vw(7)),
                         border: UiRect::left(vh(0.9)),
@@ -545,7 +578,7 @@ fn draw(
     mut commands: Commands,
 ) {
     if shown.is_empty() {
-        return build(&art, &mut commands);
+        return build(&art, *settings.rays, &mut commands);
     }
     for (b, mut fill, mut edge) in &mut bars {
         let on = b.0 == page.row;
@@ -557,8 +590,9 @@ fn draw(
         edge.set_if_neq(BorderColor::all(if on { Color::srgb(0.45, 0.78, 1.0) } else { Color::NONE }));
     }
     let now = settings.now();
+    let lines = lines(now.rays);
     for (v, mut t) in &mut values {
-        let s = LINES[v.0].value(&now, &setup);
+        let s = lines[v.0].value(&now, &setup);
         t.set_if_neq(Text(if v.0 == page.row && !s.is_empty() {
             format!("\u{2039}  {s}  \u{203a}")
         } else {
@@ -579,5 +613,8 @@ mod tests {
         assert_ne!(old, new);
         assert_eq!(parse(&old), Some((Quality::LOW, Shake(0.5), Display::Borderless)));
         assert_eq!(parse("nonsense"), None);
+        let before = new.replace("rays:false,", "");
+        assert_ne!(before, new);
+        assert_eq!(parse(&before), parse(&new));
     }
 }

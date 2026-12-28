@@ -90,6 +90,8 @@ pub struct Story {
     /// Everyone who comes later, loaded from the start so nobody turns up late.
     #[allow(dead_code)]
     cast: Vec<Handle<bevy::world_serialization::WorldAsset>>,
+    /// Frames they have been there in the dark, so the graphics card knows them all.
+    met: u32,
 }
 
 fn flat(v: Vec3) -> Vec2 {
@@ -147,6 +149,7 @@ impl Story {
             auto,
             pilot: Bot::new(Skill::Hard, 41),
             cast: vec![],
+            met: 0,
         }
     }
 
@@ -575,9 +578,22 @@ fn direct(
             return;
         }
     }
-    let met = |all: &[Handle<_>]| !all.iter().any(|h| assets.recursive_dependency_load_state(h).is_loading());
+    let dark = s.fade >= 1.0 && s.fade_to == 0.0 && s.t > 3;
+    let here = places.drawn() && !s.cast.iter().any(|h| assets.recursive_dependency_load_state(h).is_loading());
+    // Everybody who comes later is drawn once, far below, or they would be a hole in the picture
+    // for a moment when they do.
+    if dark && here && !s.cast.is_empty() && s.met < 600 {
+        if s.met == 0 {
+            let at = Vec3::NEG_Y * 60.0;
+            let of = |look, kind| Actor::calm(look, Fighter::new(kind, at, Vec2::Y));
+            cast.actors
+                .extend([second(at, Vec2::Y), of(Look::Robot, Kind::Robot), of(Look::Flyer, Kind::Flyer)]);
+        }
+        s.met = if s.met > 20 && places.quiet() { 600 } else { s.met + 1 };
+    }
+    let met = s.cast.is_empty() || s.met >= 600;
     // Stay dark while it loads, and until the place can be drawn whole.
-    if (s.clock == 0 && !places.loaded()) || (s.fade >= 1.0 && s.fade_to == 0.0 && s.t > 3 && !(places.drawn() && met(&s.cast))) {
+    if (s.clock == 0 && !places.loaded()) || (dark && !(here && met)) {
         // Nobody fights in the dark.
         if let Some(m) = &mut m {
             m.paused = true;

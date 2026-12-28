@@ -7,8 +7,8 @@ use bevy::anti_alias::smaa::{Smaa, SmaaPreset};
 use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::camera::{ImageRenderTarget, RenderTarget};
 use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass};
-use bevy::light::VolumetricFog;
 use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap};
+use bevy::light::{ShadowFilteringMethod, VolumetricFog};
 use bevy::pbr::{ContactShadows, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel};
 use bevy::post_process::bloom::Bloom;
 use bevy::post_process::dof::{DepthOfField, DepthOfFieldMode};
@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Quality>()
+        .init_resource::<RayCard>()
         .add_systems(Startup, find)
         .add_systems(Update, ((switch, fit).chain(), shade, mow))
         .init_resource::<Focus>()
@@ -64,6 +65,10 @@ pub struct Focus(pub Option<f32>);
 #[derive(Resource, Clone, Copy, Default, PartialEq)]
 pub struct Dlss(pub bool);
 
+/// Whether this computer can follow rays of light: an RTX card, or another that is made for it.
+#[derive(Resource, Clone, Copy, Default, PartialEq)]
+pub struct RayCard(pub bool);
+
 /// Before Bevy's own plugins: DLSS has to be there when the graphics card is opened.
 pub fn before(app: &mut App) {
     #[cfg(feature = "dlss")]
@@ -86,6 +91,8 @@ pub struct Quality {
     pub grass: bool,
     /// Shade in corners, in folds and right under feet.
     pub corners: bool,
+    /// Follow rays of light, where there is a card for it: what shines on what, and what is mirrored in what.
+    pub rays: bool,
     /// Light that shows in the air.
     pub shafts: bool,
     /// Out of focus, what nobody is meant to look at. Only while people talk.
@@ -100,12 +107,14 @@ impl Quality {
         glow: true,
         grass: true,
         corners: true,
+        rays: true,
         shafts: true,
         focus: true,
     };
     pub const MEDIUM: Self = Self {
         lines: 1080,
         shadows: Shadows::Low,
+        rays: false,
         shafts: false,
         ..Self::HIGH
     };
@@ -116,6 +125,7 @@ impl Quality {
         glow: false,
         grass: false,
         corners: false,
+        rays: false,
         shafts: false,
         focus: false,
     };
@@ -201,22 +211,33 @@ fn into(picture: &Handle<Image>, points: UVec2, size: UVec2, unit: f32) -> Rende
     })
 }
 
-fn find(#[cfg(feature = "dlss")] there: Option<Res<bevy::anti_alias::dlss::DlssSuperResolutionSupported>>, mut dlss: ResMut<Dlss>) {
+fn find(
+    #[cfg(feature = "dlss")] there: Option<Res<bevy::anti_alias::dlss::DlssSuperResolutionSupported>>,
+    mut dlss: ResMut<Dlss>,
+    device: Option<Res<bevy::render::renderer::RenderDevice>>,
+    mut card: ResMut<RayCard>,
+) {
     #[cfg(feature = "dlss")]
     dlss.set_if_neq(Dlss(there.is_some()));
     #[cfg(not(feature = "dlss"))]
     dlss.set_if_neq(Dlss(false));
-    info!("DLSS: {}", dlss.0);
+    #[cfg(not(target_arch = "wasm32"))]
+    card.set_if_neq(RayCard(device.is_some_and(|d| crate::rays::able(&d))));
+    #[cfg(target_arch = "wasm32")]
+    let _ = (device, &mut card);
+    info!("DLSS: {}, rays: {}", dlss.0, card.0);
 }
 
 fn switch(
     quality: Res<Quality>,
     dlss: Res<Dlss>,
-    mut done: Local<Option<(Quality, Dlss)>>,
+    card: Res<RayCard>,
+    mut done: Local<Option<(Quality, Dlss, RayCard)>>,
     cam: Single<Entity, With<Camera3d>>,
     mut commands: Commands,
 ) {
-    if done.replace((*quality, *dlss)) == Some((*quality, *dlss)) {
+    let now = (*quality, *dlss, *card);
+    if done.replace(now) == Some(now) {
         return;
     }
     let mut e = commands.entity(*cam);
@@ -269,13 +290,23 @@ fn switch(
                 ..default()
             });
         }
+        let rays = quality.rays && card.0;
+        #[cfg(not(target_arch = "wasm32"))]
+        if rays {
+            e.insert((crate::rays::Rays::default(), MotionVectorPrepass));
+        } else {
+            e.remove::<crate::rays::Rays>();
+        }
+        e.remove::<(ContactShadows, ScreenSpaceAmbientOcclusion)>();
         if quality.corners {
             e.insert(ContactShadows {
                 linear_steps: 20,
                 thickness: 0.12,
                 length: 0.22,
             });
-            // Not in a browser yet.
+        }
+        if quality.corners || rays {
+            // Not in a browser yet. The rays come to the materials in its place.
             if cfg!(not(target_arch = "wasm32")) {
                 e.insert(ScreenSpaceAmbientOcclusion {
                     quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Ultra,
@@ -283,9 +314,12 @@ fn switch(
                     constant_object_thickness: 0.3,
                 });
             }
-        } else {
-            e.remove::<(ContactShadows, ScreenSpaceAmbientOcclusion)>();
         }
+        // Whoever puts many pictures together can have another part of each shadow from every one.
+        e.insert(match edges {
+            Edges::Dlss(_) | Edges::Temporal => ShadowFilteringMethod::Temporal,
+            _ => ShadowFilteringMethod::Gaussian,
+        });
         if quality.shafts {
             e.insert(VolumetricFog {
                 ambient_intensity: 0.0,
@@ -460,6 +494,11 @@ fn shade(
             Casts::Sun { parts, first, far } => {
                 if let Some(mut l) = sun {
                     l.shadow_maps_enabled = how != Shadows::Off;
+                    // A little larger than the real sun, so it shows.
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        l.soft_shadow_size = (how == Shadows::High).then_some(0.016);
+                    }
                     l.contact_shadows_enabled = how != Shadows::Off;
                 }
                 if let Some(mut c) = cascades {

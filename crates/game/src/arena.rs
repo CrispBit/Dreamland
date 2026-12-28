@@ -3,6 +3,7 @@
 
 use crate::camera::Eye;
 use bevy::camera::primitives::Aabb;
+use bevy::gltf::GltfMaterialName;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::world_serialization::WorldInstanceReady;
@@ -161,7 +162,7 @@ fn ready(
     on: On<WorldInstanceReady>,
     slabs: Query<&Slab>,
     children: Query<&Children>,
-    meshes: Query<&MeshMaterial3d<StandardMaterial>>,
+    meshes: Query<(&MeshMaterial3d<StandardMaterial>, Option<&GltfMaterialName>)>,
     standard: Res<Assets<StandardMaterial>>,
     close: Res<Close>,
     mut toons: ResMut<Assets<Toon>>,
@@ -169,12 +170,14 @@ fn ready(
 ) {
     let Ok(slab) = slabs.get(on.entity) else { return };
     for e in children.iter_descendants(on.entity) {
-        let Some(base) = meshes.get(e).ok().and_then(|m| standard.get(&m.0)) else {
-            continue;
-        };
+        let Ok((base, name)) = meshes.get(e) else { continue };
+        let Some(base) = standard.get(&base.0) else { continue };
+        // Worn smooth, so whoever fights on it shows in it.
+        let smooth = name.is_some_and(|n| n.0.starts_with("stage_top"));
         let h = toons.add(Toon {
             base: StandardMaterial {
-                reflectance: 0.3,
+                reflectance: if smooth { 0.55 } else { 0.3 },
+                perceptual_roughness: base.perceptual_roughness * if smooth { 0.55 } else { 1.0 },
                 ..base.clone()
             },
             extension: ToonExt {

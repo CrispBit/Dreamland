@@ -23,6 +23,9 @@ import bevy_pbr::render::pbr_prepass_functions::prepass_sample_color_and_alpha_d
 @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS)
 import bevy_pbr::render::pbr_prepass_functions::calculate_motion_vector;
 
+@if(!PREPASS_PIPELINE && SCREEN_SPACE_AMBIENT_OCCLUSION)
+import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture as traced;
+
 @if(GROUND)
 import package::shaders::ground::ground;
 @if(!GROUND && !PREPASS_PIPELINE)
@@ -52,6 +55,20 @@ fn fade(at: vec2<f32>) {
             discard;
         }
     }
+}
+
+// How rough it is, for what it mirrors. There is room for four steps, so the points in between take turns.
+fn dull(rough: f32, at: vec2<f32>) -> f32 {
+    let steps = saturate((rough - 0.08) / 0.66) * 3.0;
+    return min(floor(steps + fract(52.9829189 * fract(dot(floor(at), vec2(0.06711056, 0.00583715))))), 3.0) / 3.0;
+}
+
+// How much of the light from ahead a surface gives back, a good guess by Karis.
+fn gives_back(f0: vec3<f32>, rough: f32, facing: f32) -> vec3<f32> {
+    let r = rough * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
+    let a = min(r.x * r.x, exp2(-9.28 * facing)) * r.x + r.y;
+    let ab = vec2(-1.04, 1.04) * a + r.zw;
+    return f0 * ab.x + ab.y;
 }
 
 // For a shadow, where only holes matter.
@@ -99,7 +116,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var out: FragmentOutput;
 @if(PREPASS_PIPELINE) {
 @if(NORMAL_PREPASS)
-    out.normal = vec4(pbr.N * 0.5 + 0.5, 1.0);
+    out.normal = vec4(pbr.N * 0.5 + 0.5, dull(pbr.material.perceptual_roughness, in.position.xy));
 @if(MOTION_VECTOR_PREPASS)
     out.motion_vector = calculate_motion_vector(in.world_position, in.previous_world_position);
 @if(UNCLIPPED_DEPTH_ORTHO_EMULATION)
@@ -147,6 +164,24 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         }
     }
 }
+    // Light that was followed with rays (`rays.rs`), if there is any: what comes from things around, and what is
+    // mirrored. Bevy has already taken how open it is here for its own ambient occlusion.
+    var bounced = vec3(0.0);
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
+    if textureNumLevels(traced) > 1u {
+        let at = vec2<i32>(in.position.xy - view.viewport.xy);
+        let soft = textureLoad(traced, at, 0);
+        let sharp = textureLoad(traced, at + vec2(0, i32(textureDimensions(traced).y) / 2), 0);
+        let rough = pbr.material.perceptual_roughness;
+        // The rougher, the less there is to see in it, until nobody looks any more.
+        let clear = 1.0 - smoothstep(0.56, 0.72, rough);
+        // Things stand between it and the sky, so it cannot mirror that there.
+        pbr.specular_occlusion = min(pbr.specular_occlusion, 1.0 - sharp.x * clear);
+        let f0 = mix(0.16 * pbr.material.reflectance * pbr.material.reflectance, pbr.material.base_color.rgb, pbr.material.metallic);
+        bounced = soft.yzw * pbr.material.base_color.rgb * (1.0 - pbr.material.metallic)
+            + sharp.yzw * clear * gives_back(f0, rough, saturate(dot(pbr.N, pbr.V)));
+    }
+}
     out.color = apply_pbr_lighting(pbr);
 
     // Band the light, not the texture: divide by the surface colour's own brightness first.
@@ -156,7 +191,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let x = sqrt(max(light, 0.0)) * toon.style.y;
     let banded = (floor(x) + smoothstep(0.35, 0.65, fract(x))) / toon.style.y;
     let scale = mix(1.0, banded * banded / max(light, 0.001), toon.style.x);
-    var rgb = out.color.rgb * clamp(scale, 0.0, 2.0);
+    var rgb = out.color.rgb * clamp(scale, 0.0, 2.0) + bounced;
 
     // The shape's own outline, not every stitch of the fabric.
     let shape = normalize(in.world_normal);

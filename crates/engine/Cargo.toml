@@ -18,3 +18,8 @@ serde_json = "1"
 
 [target."cfg(unix)".dependencies]
 libc = "0.2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Shadows that get softer the further they fall. A browser has no room for what that takes.
+bevy = { version = "0.20.1", features = ["experimental_pbr_pcss"] }
+bytemuck = { version = "1", features = ["derive"] }
