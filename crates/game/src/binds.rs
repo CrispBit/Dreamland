@@ -252,7 +252,7 @@ impl Binds {
     }
 
     pub fn keyboard_name(&self) -> &'static str {
-        if self.box_layout { "Box" } else { "Standard" }
+        if self.box_layout { "Box" } else { "Simple" }
     }
 
     pub fn switch_keys(&mut self) {
