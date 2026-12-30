@@ -12,12 +12,14 @@
   canvas { display: block; outline: none; }
   #front { position: fixed; inset: 0; display: grid; place-content: safe center; justify-items: center; gap: min(18px, 2.4vh);
     text-align: center; padding: min(24px, 3vmin); overflow: auto;
-    background: radial-gradient(ellipse at 50% 120%, #7a4a35 0%, #2a2440 38%, #04060d 75%); }
+    background: linear-gradient(#030912, #0f1224 65%, #2e223b); }
+  #studio { width: 60vmin; height: auto; }
+  .done #studio { width: min(25vmin, 200px); }
+  #front:not(.done) :is(h1, #large, .hint), #play:disabled, .done #bar { display: none; }
   h1 { font: 900 clamp(42px, min(11vw, 16vh), 130px)/1 Heavy, sans-serif; margin: 0; color: #fff; }
   p { margin: 0; color: #a9b8d2; max-width: 34em; }
   button { font: 900 34px/1 Heavy, sans-serif; color: #fff; background: #1c58c8; border: 2px solid #74c4ff; border-radius: 10px; padding: 14px 46px; cursor: pointer; }
   button:hover, button:focus-visible { background: #2c6fe8; }
-  button:disabled { visibility: hidden; }
   #large { font: 600 16px/1 system-ui, sans-serif; color: #a9b8d2; background: none; border: 1px solid #3a4a6c; padding: 9px 18px; }
   #large:hover, #large:focus-visible { color: #fff; background: #1a2238; }
   #large[hidden] { display: none; }
@@ -27,12 +29,12 @@
   [data-at="story"] .able #get { display: block; }
   p.get { display: none; }
   .able p.get { display: block; }
-  #bar, #play { grid-area: 3 / 1; align-self: center; }
-  #bar { width: min(420px, 70vw); height: 6px; border-radius: 3px; background: #1a2238; overflow: hidden; }
-  #bar i { display: block; height: 100%; width: 0; background: #74c4ff; }
-  .done #bar { visibility: hidden; }
+  #bar { width: clamp(160px, 32vmin, 70vw); height: max(3px, .48vmin); border-radius: 3px; background: #2b3859; overflow: hidden; }
+  #bar i { display: block; height: 100%; width: 0; background: #47f2bf; }
   .starting #bar i { width: 28%; margin-left: 36%; }
   @media (prefers-reduced-motion: no-preference) {
+    #front:not(.done) #studio { animation: breathe 1.412s ease-in-out infinite; }
+    @keyframes breathe { 0%, 100% { transform: scale(.988); } 50% { transform: scale(1.012); } }
     .starting #bar i { animation: slide 1.15s ease-in-out infinite alternate; }
     @keyframes slide { from { transform: translateX(-128%); } to { transform: translateX(128%); } }
   }
@@ -42,12 +44,13 @@
 <body>
 <div id="room"><canvas id="dreamland" tabindex="0"></canvas></div>
 <div id="front">
+  <img id="studio" src="assets/crispbit.svg?v=VERSION" width="1024" height="1024" alt="CrispBit" fetchpriority="high">
   <h1>DREAMLAND</h1>
-  <p id="say" role="status">Loading game</p>
+  <p id="say" role="status">Loading Dreamland</p>
   <div id="bar"><i></i></div>
   <button id="play" disabled>PLAY</button>
   <button id="large" hidden>Fullscreen</button>
-  <p>Click through menus. Fight with a keyboard or controller. On foot, move the mouse to look around.</p>
+  <p class="hint">Click through menus. Fight with a keyboard or controller. On foot, move the mouse to look around.</p>
   <p class="get"><a href="https://github.com/CrispBit/Dreamland/releases/tag/nightly" target="_blank" rel="noopener">Download it for Windows or Linux</a></p>
 </div>
 <div id="get">For full graphics and performance, play the story in the installed game: <a href="https://github.com/CrispBit/Dreamland/releases/tag/nightly" target="_blank" rel="noopener">download for Windows or Linux</a></div>
@@ -129,10 +132,13 @@
     const status = document.documentElement.dataset.loading;
     if (status === "ready") {
       loading.disconnect();
-      requestAnimationFrame(() => {
+      requestAnimationFrame(async () => {
         if (!front.classList.contains("starting")) return;
-        front.style.display = "none";
         $("dreamland").focus();
+        if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+          await front.animate({ opacity: [1, 0] }, { duration: 353, easing: "ease-in-out" }).finished;
+        }
+        if (front.classList.contains("starting")) front.style.display = "none";
       });
     } else if (status === "failed") {
       fail("Some game files could not be loaded. Reload the page to try again.");

@@ -121,10 +121,15 @@ jobs:
             gh release delete nightly --cleanup-tag --yes
           fi
           gh release create nightly --prerelease --title "Nightly" --target "$commit" --notes "$(cat <<END
-          The newest build of Dreamland, made on $(date -u +%F) from ${commit:0:12}. Every push to main replaces it.
+          The newest build of Dreamland, made on $(date -u +%F) from ${commit:0:12}. Each successful build of main replaces it.
 
           - **Windows:** unpack \`Dreamland-windows.zip\` and start \`Dreamland.exe\`. It is not signed, so Windows may warn you first.
           - **Linux:** unpack \`Dreamland-linux.tar.gz\` and start \`dreamland\`. It needs a Vulkan driver.
+          - **NixOS (x86-64):** With flakes enabled, pick a channel below. Nix builds the game from source on the first run.
+            - Nightly: \`nix run --refresh https://github.com/CrispBit/Dreamland/archive/refs/tags/nightly.tar.gz\`
+            - Stable: \`nix run --refresh https://github.com/CrispBit/Dreamland/archive/refs/heads/stable.tar.gz\`
+
+          To install on NixOS, use either URL for \`inputs.dreamland.url\` in your flake and add \`inputs.dreamland.packages.x86_64-linux.default\` to \`environment.systemPackages\`. Stable only changes when we pick a build for it.
 
           With an NVIDIA RTX card it uses DLSS, whose library comes with it under NVIDIA's own licence.
 

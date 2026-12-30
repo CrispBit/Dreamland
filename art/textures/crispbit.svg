@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>CrispBit</title>
+  <!-- rsvg-convert art/textures/crispbit.svg -o assets/crispbit.png -->
+  <defs>
+    <linearGradient id="top" x2=".95" y2=".6">
+      <stop stop-color="#e5fff0"/><stop offset=".52" stop-color="#76ffaf"/><stop offset="1" stop-color="#00eda3"/>
+    </linearGradient>
+    <linearGradient id="side" x2=".15" y2="1">
+      <stop stop-color="#43f8b3"/><stop offset=".58" stop-color="#05cdab"/><stop offset="1" stop-color="#1697ae"/>
+    </linearGradient>
+    <linearGradient id="return" x2=".9" y2=".45">
+      <stop stop-color="#1480ac"/><stop offset="1" stop-color="#37eee2"/>
+    </linearGradient>
+    <linearGradient id="ice" x2="0" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#c0e6ee"/>
+    </linearGradient>
+    <radialGradient id="light">
+      <stop stop-color="#00ffc8" stop-opacity=".19"/><stop offset=".52" stop-color="#00ddb7" stop-opacity=".08"/><stop offset="1" stop-color="#00ceb2" stop-opacity="0"/>
+    </radialGradient>
+    <path id="one" d="M-8 -7L0 -14H4V14M-7 14H12"/>
+    <rect id="zero" x="-10" y="-14" width="20" height="28" rx="7"/>
+    <g id="ones">
+      <use xlink:href="#one" x="302"/><use xlink:href="#one" x="422"/>
+      <use xlink:href="#one" x="542"/><use xlink:href="#one" x="662"/>
+    </g>
+    <g id="zeros">
+      <use xlink:href="#zero" x="302"/><use xlink:href="#zero" x="422"/>
+      <use xlink:href="#zero" x="542"/><use xlink:href="#zero" x="662"/>
+    </g>
+    <path id="corner" d="M150 407V224L220 154H251"/>
+    <path id="i" d="M0 0H33V122H0Z"/>
+  </defs>
+  <circle cx="512" cy="417" r="417" fill="url(#light)"/>
+  <g stroke="#54eab9" fill="none">
+    <g stroke-width="5">
+      <use xlink:href="#ones" y="154"/><use xlink:href="#zeros" x="60" y="154"/>
+      <use xlink:href="#zeros" y="870"/><use xlink:href="#ones" x="60" y="870"/>
+    </g>
+    <g stroke-width="3" opacity=".68">
+      <use xlink:href="#corner"/><use xlink:href="#corner" transform="translate(1024) scale(-1 1)"/>
+      <path d="M150 805L215 870H251M874 805L809 870H773"/>
+    </g>
+    <path stroke-width="7" d="M150 421V447M874 421V447M150 469V477M874 469V477"/>
+  </g>
+  <g id="mark">
+    <path fill="url(#side)" d="M333 314L417 363V465L507 517L507 615L333 514Z"/>
+    <path fill="url(#return)" d="M417 465L507 517L596 466L680 515L507 615L417 563Z"/>
+    <path fill="url(#top)" d="M333 314L507 214L680 314L596 363L507 312L417 363Z"/>
+    <path fill="#fff" opacity=".38" d="M333 314L507 214L680 314L507 221Z"/>
+    <path fill="#025375" opacity=".45" d="M417 363L507 312L596 363L507 329Z"/>
+    <path fill="#6cfff1" d="M417 465L507 517L596 466L507 524Z"/>
+    <path fill="#048995" d="M590 384L642 354L694 384V444L642 474L590 444Z"/>
+    <path fill="#29e5b8" d="M590 384L642 414V474L590 444Z"/>
+    <path fill="#f1fff8" d="M590 384L642 354L694 384L642 414Z"/>
+  </g>
+  <g transform="translate(85 656) skewX(-9)" fill="url(#ice)" fill-rule="evenodd">
+    <path d="M115 0L106 29H42L33 38V84L42 93H115L106 122H26L0 96V26L26 0Z"/>
+    <path transform="translate(129)" d="M0 0H95L116 21V62L96 82L123 122H85L60 84H33V122H0ZM33 28V56H76L83 49V35L76 28Z"/>
+    <use xlink:href="#i" x="263"/>
+    <path transform="translate(313)" d="M115 0L106 28H40L33 35V42L39 48H94L115 69V100L93 122H0L9 94H75L82 87V80L76 74H21L0 53V22L22 0Z"/>
+    <path transform="translate(445)" d="M0 0H94L115 21V66L94 87H33V122H0ZM33 28V59H75L82 52V35L75 28Z"/>
+    <g fill="url(#top)">
+      <path transform="translate(577)" d="M0 0H93L113 20V48L100 60L116 74V102L96 122H0ZM33 26V48H75L81 42V32L75 26ZM33 73V96H77L83 90V79L77 73Z"/>
+      <use xlink:href="#i" x="710"/>
+      <path transform="translate(758)" d="M0 0H116L107 29H73V122H40V29H0Z"/>
+    </g>
+  </g>
+</svg>

@@ -23,6 +23,7 @@ make() { # NAME [cargo arguments]
 make webgl
 make webgpu --features webgpu
 
+cp art/textures/crispbit.svg "$out/assets/"
 cp -r assets/{fonts,portraits,saves,shaders,sounds,stages} $out/assets/
 cp assets/music/*.ogg $out/assets/music/
 # The page only gets a level when somebody goes there, but it still has to be small enough to wait for.
@@ -39,6 +40,6 @@ for j in $(jobs -p); do wait "$j"; done
 cp LICENSE* $out/
 
 size() { stat -c %s "$out/$1/dreamland_bg.wasm"; }
-version=$(cat "$out"/web*/dreamland_bg.wasm | sha256sum | cut -c1-12)
+version=$(cat "$out"/web*/dreamland_bg.wasm "$out"/assets/crispbit.svg | sha256sum | cut -c1-12)
 sed "s/VERSION/$version/g; s/SIZE_GL/$(size webgl)/; s/SIZE_GPU/$(size webgpu)/" web/index.html > "$out/index.html"
 du -sh "$out" "$out"/web*

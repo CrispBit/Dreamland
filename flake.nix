@@ -40,27 +40,56 @@
         LIBCLANG_PATH = "${lib.getLib pkgs.libclang}/lib";
       };
 
+      buildTools = with pkgs; [ pkg-config clang mold ];
       crate = args: rust.buildRustPackage ({
         version = "0.1.0";
         src = source;
         cargoLock.lockFile = ./Cargo.lock;
-        nativeBuildInputs = with pkgs; [ pkg-config clang mold makeWrapper ];
+        nativeBuildInputs = buildTools;
         buildInputs = runtime;
       } // args);
 
-      dreamland = crate {
+      dreamland = crate (with-dlss // {
         pname = "dreamland";
         cargoBuildFlags = [ "-p" "dreamland" ];
+        buildFeatures = [ "dlss" ];
+        nativeBuildInputs = buildTools ++ (with pkgs; [ makeWrapper copyDesktopItems removeReferencesTo rustPlatform.bindgenHook ]);
+        CARGO_PROFILE_RELEASE_STRIP = "symbols";
+        disallowedReferences = [ toolchain ];
+        desktopItems = [
+          (pkgs.makeDesktopItem {
+            name = "dreamland";
+            desktopName = "Dreamland";
+            exec = "dreamland";
+            icon = "dreamland";
+            categories = [ "Game" "ActionGame" ];
+          })
+        ];
         doCheck = false; # `checks` runs the tests
         postInstall = ''
-          mkdir -p $out/share/dreamland
-          cp -r ${./assets} $out/share/dreamland/assets
-          wrapProgram $out/bin/dreamland \
+          mkdir -p $out/libexec/dreamland $out/share/{dreamland,doc/dreamland,icons/hicolor/256x256/apps}
+          mv $out/bin/dreamland $out/libexec/dreamland/
+          cp "$DLSS_SDK/LICENSE.txt" $out/share/doc/dreamland/NVIDIA-DLSS-LICENSE.txt
+          cp ${./tools/dlss-notices.txt} $out/share/doc/dreamland/NVIDIA-DLSS-NOTICES.txt
+          cp ${./LICENSE} $out/share/doc/dreamland/LICENSE
+          cp ${./LICENSE-ASSETS.md} $out/share/doc/dreamland/LICENSE-ASSETS.md
+          ln -s ${./assets} $out/share/dreamland/assets
+          ${pkgs.librsvg}/bin/rsvg-convert -i mark -h 236 --page-width 256 --page-height 256 --left 22 --top 10 \
+            ${./art/textures/crispbit.svg} -o $out/share/icons/hicolor/256x256/apps/dreamland.png
+          makeWrapper $out/libexec/dreamland/dreamland $out/bin/dreamland \
             --set BEVY_ASSET_ROOT $out/share/dreamland \
-            --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtime}
+            --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtime}:/run/opengl-driver/lib
+        '';
+        postFixup = ''
+          remove-references-to -t ${toolchain} $out/libexec/dreamland/dreamland
+          cp "$DLSS_SDK"/lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.* $out/libexec/dreamland/
+        '';
+        doInstallCheck = true;
+        installCheckPhase = ''
+          (cd "$TMPDIR" && $out/bin/dreamland --check-levels)
         '';
         meta.mainProgram = "dreamland";
-      };
+      });
 
       # The novel and the storyboard as PDFs.
       story = pkgs.runCommand "dreamland-story" { nativeBuildInputs = [ pkgs.typst ]; } ''
