@@ -285,7 +285,7 @@ fn begin(
     };
     let ready = load::fetch(first, &assets);
     if ready == Ok(false) {
-        if crate::menu::pressed(&keys, &pads).4 {
+        if crate::menu::start_pressed(&keys, &pads) {
             next.set(Screen::Menu);
         }
         return;

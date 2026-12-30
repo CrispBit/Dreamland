@@ -494,11 +494,11 @@ mod tests {
         };
         assert_eq!(take(&mut app).map(|i| i.buttons), [0, b::ATTACK]);
         button(&mut app, pad, GamepadButton::South, 0.0);
-        key(&mut app, KeyCode::Digit3, ButtonState::Pressed);
+        key(&mut app, KeyCode::KeyA, ButtonState::Pressed);
         app.update();
         let [a, c] = take(&mut app).map(|i| i.stick());
         assert!(a.dot(right) < -0.9 && c == Vec2::ZERO, "{a} {c}");
-        key(&mut app, KeyCode::Digit3, ButtonState::Released);
+        key(&mut app, KeyCode::KeyA, ButtonState::Released);
         axis(&mut app, pad, GamepadAxis::LeftStickX, 1.0);
         app.update();
         let [a, c] = take(&mut app).map(|i| i.stick());
@@ -572,17 +572,36 @@ mod tests {
     fn the_walk_key_forces_tilts_without_faking_a_c_stick() {
         use KeyCode::*;
         let mut app = plugged().0;
-        for k in [Digit0, Digit4, Digit3, KeyR] {
-            let a = hold(&mut app, &[k, KeyM]);
+        for k in [KeyW, KeyS, KeyA, KeyD] {
+            let a = hold(&mut app, &[k, KeyU]);
             assert_eq!((a.buttons, a.cstick()), (b::ATTACK, Vec2::ZERO));
-            let light = hold(&mut app, &[k, KeyC, KeyM]);
+            let light = hold(&mut app, &[k, KeyC, KeyU]);
             assert_eq!((light.buttons, light.cstick()), (b::ATTACK | b::TILT, Vec2::ZERO));
             assert!(light.stick().dot(a.stick()) > 0.55);
         }
-        let walk = hold(&mut app, &[KeyR, KeyC]).stick().length();
+        let walk = hold(&mut app, &[KeyD, KeyC]).stick().length();
         assert!((walk - WALK).abs() < 0.02 && walk < dreamland_fight::fighter::GO);
         app.world_mut().resource_mut::<Eye>().walk = true;
-        assert!((hold(&mut app, &[Digit0, KeyC]).stick().length() - WALK).abs() < 0.02);
+        assert!((hold(&mut app, &[KeyW, KeyC]).stick().length() - WALK).abs() < 0.02);
+    }
+
+    #[test]
+    fn both_keyboards_keep_neutral_attacks_separate_from_the_c_keys() {
+        use KeyCode::*;
+        let mut app = plugged().0;
+        for (attack, special, grab) in [(KeyU, KeyO, Semicolon), (KeyN, Semicolon, KeyU)] {
+            let air = hold(&mut app, &[Space, attack]);
+            assert_eq!(
+                (air.buttons, air.stick(), air.cstick()),
+                (b::JUMP | b::ATTACK, Vec2::ZERO, Vec2::ZERO)
+            );
+            let drift = hold(&mut app, &[KeyD, KeyJ]);
+            assert_eq!((drift.stick(), drift.cstick()), (Vec2::X, Vec2::NEG_X));
+            for (key, button) in [(special, b::SPECIAL), (grab, b::GRAB), (ShiftLeft, b::SHIELD)] {
+                assert_eq!(hold(&mut app, &[key]).buttons, button);
+            }
+            app.world_mut().resource_mut::<Binds>().switch_keys();
+        }
     }
 
     #[test]
@@ -593,7 +612,7 @@ mod tests {
             let mut binds = app.world_mut().resource_mut::<Binds>();
             binds.key_tilt = tilt;
             binds.pad_tilt[0] = !tilt;
-            for (key, dir) in [(KeyJ, Vec2::Y), (Space, Vec2::NEG_Y), (KeyN, Vec2::NEG_X), (Comma, Vec2::X)] {
+            for (key, dir) in [(KeyI, Vec2::Y), (KeyK, Vec2::NEG_Y), (KeyJ, Vec2::NEG_X), (KeyL, Vec2::X)] {
                 let i = hold(&mut app, &[key]);
                 assert_eq!((i.cstick(), i.held(b::TILT)), (dir, tilt));
                 hold(&mut app, &[]);
@@ -619,7 +638,7 @@ mod tests {
         let (mut app, _) = plugged();
         app.world_mut().resource_mut::<Binds>().key_tilt = true;
         assert!(hold(&mut app, &[KeyJ]).held(b::TILT));
-        assert_eq!(hold(&mut app, &[KeyJ, KeyR, KeyM]).buttons, b::ATTACK);
+        assert_eq!(hold(&mut app, &[KeyJ, KeyD, KeyU]).buttons, b::ATTACK);
     }
 
     #[test]
@@ -675,7 +694,7 @@ mod tests {
         app.add_systems(
             PreUpdate,
             (|mut keys: ResMut<ButtonInput<KeyCode>>| {
-                for key in [KeyCode::Digit0, KeyCode::KeyM] {
+                for key in [KeyCode::KeyW, KeyCode::KeyU] {
                     keys.press(key);
                     keys.release(key);
                 }

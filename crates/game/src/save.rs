@@ -189,6 +189,7 @@ fn warm(page: Res<Slots>, saves: Res<Saves>, assets: Res<AssetServer>, mut had: 
 #[allow(clippy::too_many_arguments)]
 fn work(
     keys: Res<ButtonInput<KeyCode>>,
+    binds: Res<crate::binds::Binds>,
     pads: Query<&Gamepad>,
     mut page: ResMut<Slots>,
     mut saves: ResMut<Saves>,
@@ -202,7 +203,7 @@ fn work(
     if page.is_added() {
         return;
     }
-    let (_, mut y, mut go, back, start) = crate::menu::pressed(&keys, &pads);
+    let (_, mut y, mut go, back, start) = crate::menu::pressed(&keys, &pads, &binds);
     let push = pads.iter().map(|p| p.left_stick().y).find(|y| y.abs() > 0.6);
     if let (Some(s), false) = (push, *stick) {
         y = -s.signum() as i32;

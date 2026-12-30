@@ -409,6 +409,7 @@ const SLOW: f32 = 90.0;
 #[allow(clippy::too_many_arguments)]
 fn work(
     keys: Res<ButtonInput<KeyCode>>,
+    binds: Res<crate::binds::Binds>,
     pads: Query<&Gamepad>,
     mut o: ResMut<Online>,
     mut clipboard: ResMut<Clipboard>,
@@ -422,7 +423,7 @@ fn work(
     if o.is_added() {
         return;
     }
-    let (mut x, mut y, mut go, back, start) = pressed(&keys, &pads);
+    let (mut x, mut y, mut go, back, start) = pressed(&keys, &pads, &binds);
     let s = pads.iter().map(|p| p.left_stick()).find(|s| s.length() > 0.6);
     if let (Some(s), false) = (s, *stick) {
         if s.x.abs() > s.y.abs() {
@@ -784,6 +785,7 @@ fn away(mut o: ResMut<Online>, mut m: ResMut<Match>, mut commands: Commands) {
 /// Stop, go on, again, and back to the page.
 fn keys(
     keys: Res<ButtonInput<KeyCode>>,
+    binds: Res<crate::binds::Binds>,
     pads: Query<&Gamepad>,
     mouse: Mouse<hud::After>,
     mut options: Query<(&hud::After, &mut Node)>,
@@ -793,7 +795,7 @@ fn keys(
     page: Option<Res<Pause>>,
     mut commands: Commands,
 ) {
-    let (_, _, go, back, start) = pressed(&keys, &pads);
+    let (_, _, go, back, start) = pressed(&keys, &pads, &binds);
     let go = go || mouse.click() == Some(hud::After::Again);
     let back = back || mouse.click() == Some(hud::After::Back);
     let o = o.bypass_change_detection();

@@ -531,6 +531,7 @@ fn keep(
 #[allow(clippy::too_many_arguments)]
 fn work(
     keys: Res<ButtonInput<KeyCode>>,
+    binds: Res<crate::binds::Binds>,
     pads: Query<&Gamepad>,
     mut page: ResMut<Graphics>,
     mut settings: Settings,
@@ -544,7 +545,7 @@ fn work(
     if page.is_added() {
         return;
     }
-    let (mut x, mut y, go, back, start) = pressed(&keys, &pads);
+    let (mut x, mut y, go, back, start) = pressed(&keys, &pads, &binds);
     let push = pads.iter().map(|p| p.left_stick()).find(|s| s.length() > 0.6);
     if let (Some(s), false) = (push, page.pushed) {
         if s.x.abs() > s.y.abs() {

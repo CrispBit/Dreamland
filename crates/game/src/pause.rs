@@ -99,7 +99,7 @@ fn stop(
     mut sounds: MessageWriter<Play>,
 ) {
     let freed = pad.freed && std::mem::take(&mut pad.freed);
-    let (.., start) = pressed(&keys, &pads);
+    let start = crate::menu::start_pressed(&keys, &pads);
     let remote = mouse.click().is_some() && m.as_ref().is_some_and(|m| m.paused && m.net.is_some());
     if !start && !freed && !remote {
         return;
@@ -137,6 +137,7 @@ fn stop(
 #[allow(clippy::too_many_arguments)]
 fn work(
     keys: Res<ButtonInput<KeyCode>>,
+    binds: Res<crate::binds::Binds>,
     pads: Query<&Gamepad>,
     mut page: ResMut<Pause>,
     (controls, graphics): (Option<Res<Pads>>, Option<Res<Graphics>>),
@@ -159,7 +160,7 @@ fn work(
     if std::mem::take(&mut page.away) {
         return;
     }
-    let (mut x, mut y, go, back, start) = pressed(&keys, &pads);
+    let (mut x, mut y, go, back, start) = pressed(&keys, &pads, &binds);
     let push = pads.iter().map(|p| p.left_stick()).find(|s| s.length() > 0.6);
     if let (Some(s), false) = (push, *pushed) {
         if s.x.abs() > s.y.abs() {
@@ -439,15 +440,22 @@ pub mod tests {
 
     #[test]
     fn a_key_used_in_the_menu_does_nothing_in_the_fight() {
-        let mut app = paused();
-        key(&mut app, KeyCode::KeyM, true);
-        assert!(!open(&app));
-        assert!(!app.world().resource::<Controls>().peek().held(b::ATTACK));
-        app.update();
-        assert!(!app.world().resource::<Controls>().peek().held(b::ATTACK));
-        key(&mut app, KeyCode::KeyM, false);
-        key(&mut app, KeyCode::KeyM, true);
-        assert!(app.world().resource::<Controls>().peek().held(b::ATTACK));
+        for attack in [KeyCode::KeyU, KeyCode::KeyN] {
+            let mut app = paused();
+            if attack == KeyCode::KeyN {
+                app.world_mut().resource_mut::<Binds>().switch_keys();
+                press(&mut app, KeyCode::KeyU);
+                assert!(open(&app), "grab must not confirm");
+            }
+            key(&mut app, attack, true);
+            assert!(!open(&app));
+            assert!(!app.world().resource::<Controls>().peek().held(b::ATTACK));
+            app.update();
+            assert!(!app.world().resource::<Controls>().peek().held(b::ATTACK));
+            key(&mut app, attack, false);
+            key(&mut app, attack, true);
+            assert!(app.world().resource::<Controls>().peek().held(b::ATTACK));
+        }
     }
 
     #[test]

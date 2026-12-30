@@ -125,7 +125,7 @@ fn work(
         return;
     }
     let click = page.bypass_change_detection().clicked.take();
-    let before = binds.clone();
+    let before = binds.last_changed();
     let rows = rows();
     let at = rows[page.row.min(rows.len() - 1)];
     if let (true, Row::Act(act)) = (page.listen, at) {
@@ -169,7 +169,7 @@ fn work(
             }
         }
     } else if let Some(mut pick) = page.pick {
-        let (x, y, mut go, back, start) = pressed(&keys, &pads);
+        let (x, y, mut go, back, start) = pressed(&keys, &pads, &binds);
         let acts: Vec<_> = Act::ALL.into_iter().map(Some).chain([None]).collect();
         let n = acts.len() as i32;
         if (x, y) != (0, 0) {
@@ -199,7 +199,7 @@ fn work(
             sounds.write(Play::new("menu_back"));
         }
     } else {
-        let (x, mut y, mut go, back, start) = pressed(&keys, &pads);
+        let (x, mut y, mut go, back, start) = pressed(&keys, &pads, &binds);
         let s = pads.iter().map(|p| p.left_stick().y).find(|y| y.abs() > 0.6);
         if let (Some(s), false) = (s, *pushed) {
             y = -s.signum() as i32;
@@ -233,7 +233,7 @@ fn work(
             || pads.iter().any(|p| p.just_pressed(GamepadButton::West));
         // These have two sides.
         let at = rows[page.row];
-        go |= x != 0 && matches!(at, Row::CStick(_) | Row::Swap | Row::Pad);
+        go |= x != 0 && matches!(at, Row::CStick(_) | Row::Swap | Row::Keys | Row::Pad);
         if go {
             sounds.write(Play::new("menu_ok"));
             page.said.clear();
@@ -255,15 +255,12 @@ fn work(
                 binds.pad_tilt[i] = !binds.pad_tilt[i];
             }
             Row::Swap if go => binds.swap = !binds.swap,
+            Row::Keys | Row::Pad if clear => {
+                binds.reset(at == Row::Pad);
+                page.said = "Back to how it was at first".into();
+            }
+            Row::Keys if go => binds.switch_keys(),
             Row::Pad if go => binds.cube = !binds.cube,
-            Row::Keys if go || clear => {
-                binds.reset(false);
-                page.said = "Back to how it was at first".into();
-            }
-            Row::Pad if clear => {
-                binds.reset(true);
-                page.said = "Back to how it was at first".into();
-            }
             Row::Done if go => {
                 shown.iter().for_each(|e| commands.entity(e).despawn());
                 commands.remove_resource::<Pads>();
@@ -271,7 +268,7 @@ fn work(
             _ => {}
         }
     }
-    if *binds != before && shoot.is_none() {
+    if binds.last_changed() != before && shoot.is_none() {
         binds.save();
     }
 }
@@ -527,6 +524,7 @@ fn said(name: &str, changed: bool) -> String {
 /// Every action, and what it is on.
 fn list(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
     let rows = rows();
+    let changed = b.changed();
     for (i, r) in rows.iter().copied().enumerate() {
         let on = i == page.row;
         let y = 118.0 + i as f32 * 32.4 + if matches!(r, Row::Act(_)) { 0.0 } else { 14.0 };
@@ -554,8 +552,15 @@ fn list(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
                 }
                 .into(),
             ),
-            Row::Keys => ("Keyboard and mouse", if b.changed().0 { "changed" } else { "as at first" }.into()),
-            Row::Pad => ("Controller", said(if b.cube { "GameCube" } else { "standard" }, b.changed().1)),
+            Row::Keys => {
+                let layout = b.keyboard_name();
+                let name = match b.keys(Act::Attack).first() {
+                    Some(k) => format!("{layout}: {} to attack", key_name(*k)),
+                    None => layout.into(),
+                };
+                ("Keyboard", said(&name, changed.0))
+            }
+            Row::Pad => ("Controller", said(if b.cube { "GameCube" } else { "Standard" }, changed.1)),
             Row::Done => ("Done", String::new()),
         };
         p.spawn((
@@ -605,13 +610,17 @@ fn list(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
         })
         .observe(click(Click::Row(i)));
     }
-    if let Some(i) = rows.iter().position(|r| *r == Row::Pad).filter(|_| page.pick.is_none()) {
-        let (label, i, x) = if page.listen {
-            ("Clear this action", page.row, 272.0)
-        } else {
-            ("Reset controller", i, 52.0)
+    if page.pick.is_some() {
+        return;
+    }
+    for (i, r) in rows.iter().enumerate() {
+        let (label, x) = match r {
+            _ if page.listen && page.row == i => ("Clear this action", 276.0),
+            Row::Keys if !page.listen => ("Reset keyboard", 52.0),
+            Row::Pad if !page.listen => ("Reset controller", 276.0),
+            _ => continue,
         };
-        let mut node = pen.block(x, 800.0, 220.0, 34.0, 6.0);
+        let mut node = pen.block(x, 800.0, 216.0, 34.0, 6.0);
         node.align_items = AlignItems::Center;
         node.justify_content = JustifyContent::Center;
         p.spawn((node, BackgroundColor(SHELL), BorderColor::all(EDGE)))
@@ -700,7 +709,7 @@ fn keys(p: &mut ChildSpawnerCommands, pen: Pen, b: &Binds) {
                 let act = b.of(Press::Key(key));
                 let mut node = pen.block(x, top + r as f32 * KEY, wide * KEY - 4.0, KEY - 4.0, 6.0);
                 node.flex_direction = FlexDirection::Column;
-                node.padding = UiRect::axes(px(5.0 * pen.k), px(2.0 * pen.k));
+                node.padding = UiRect::axes(px(3.0 * pen.k), px(2.0 * pen.k));
                 node.overflow = Overflow::clip();
                 let name = match key {
                     KeyCode::Insert => "Ins".into(),
@@ -898,10 +907,8 @@ fn words(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
         format!(
             "Press a key or button for \u{201c}{act}\u{201d}, or click one. Press one it has to take it off.    Esc / Start: never mind"
         )
-    } else if rows()[page.row] == Row::Keys {
-        "Enter / A: as it was at first      Esc / B: back".into()
-    } else if rows()[page.row] == Row::Pad {
-        "Enter / A: the other one      Backspace / X: as it was at first      Esc / B: back".into()
+    } else if matches!(rows()[page.row], Row::Keys | Row::Pad) {
+        "Enter / A: switch layout      Backspace / X: reset this layout      Esc / B: back".into()
     } else {
         "Click a key to change it      Enter / A: change this line      Backspace / X: take all off      Esc / B: back".into()
     };
@@ -980,7 +987,11 @@ mod tests {
                 app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
             };
             press(&mut app, KeyCode::Enter);
-            assert!(*app.world().resource::<Binds>() == Binds::default());
+            assert_eq!(app.world().resource::<Binds>().keys(Act::Attack), [KeyCode::KeyN]);
+            press(&mut app, KeyCode::ArrowLeft);
+            assert_eq!(app.world().resource::<Binds>().of(Press::Key(KeyCode::KeyG)), Some(Act::Jump));
+            press(&mut app, KeyCode::Backspace);
+            assert_eq!(*app.world().resource::<Binds>(), Binds::default());
             let row = find(row);
             app.world_mut().resource_mut::<Pads>().row = row;
             press(&mut app, out);
@@ -1031,7 +1042,7 @@ mod tests {
         click(&mut app, key(KeyCode::Space));
         click(&mut app, Click::Off);
         assert!(app.world().resource::<Pads>().pick.is_none());
-        assert_eq!(of(&app, KeyCode::Space), Some(Act::CDown));
+        assert_eq!(of(&app, KeyCode::Space), Some(Act::Jump));
         let row = |r| Click::Row(rows().iter().position(|x| *x == r).unwrap());
         click(&mut app, row(Row::CStick(true)));
         click(&mut app, row(Row::Pad));
@@ -1043,6 +1054,9 @@ mod tests {
         click(&mut app, row(Row::Keys));
         let binds = app.world().resource::<Binds>();
         assert!(!binds.key_tilt && binds.c_tilt(true));
+        assert_eq!(of(&app, KeyCode::KeyN), Some(Act::Attack));
+        click(&mut app, row(Row::Keys));
+        assert!(app.world().resource::<Binds>().key_tilt);
         // The list still works the other way round.
         let i = nth(Act::Shield);
         click(&mut app, Click::Row(i));

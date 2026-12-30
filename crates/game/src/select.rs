@@ -170,15 +170,14 @@ impl Select {
 }
 
 /// What the keyboard asks for.
-fn typed(keys: &ButtonInput<KeyCode>) -> Ask {
-    use KeyCode as K;
-    let any = |k: &[K]| keys.any_just_pressed(k.iter().copied());
-    let axis = |less: &[K], more: &[K]| any(more) as i32 - any(less) as i32;
+fn typed(keys: &ButtonInput<KeyCode>, binds: &crate::binds::Binds) -> Ask {
+    use crate::binds::Act;
+    let held = crate::menu::typed(keys, binds);
     Ask {
-        x: axis(&[K::KeyA, K::ArrowLeft, K::Digit3], &[K::KeyD, K::ArrowRight, K::KeyR]),
-        y: axis(&[K::KeyW, K::ArrowUp, K::Digit0], &[K::KeyS, K::ArrowDown, K::Digit4]),
-        go: any(&[K::Enter, K::Space, K::KeyM]),
-        back: any(&[K::Escape, K::KeyQ, K::Backspace]),
+        x: held.has(Act::Right) as i32 - held.has(Act::Left) as i32,
+        y: held.has(Act::Down) as i32 - held.has(Act::Up) as i32,
+        go: held.has(Act::Attack),
+        back: keys.any_just_pressed([KeyCode::Escape, KeyCode::KeyQ, KeyCode::Backspace]),
     }
 }
 
@@ -225,6 +224,7 @@ fn close(q: Query<Entity, With<Page>>, mut commands: Commands) {
 #[allow(clippy::too_many_arguments)]
 fn work(
     keys: Res<ButtonInput<KeyCode>>,
+    binds: Res<crate::binds::Binds>,
     pads: Query<(Entity, &Gamepad)>,
     mut page: ResMut<Select>,
     mut setup: ResMut<Setup>,
@@ -239,7 +239,7 @@ fn work(
     let mut asks = pads
         .iter()
         .map(|(e, p)| (Device::Pad(e), pushed(e, p, &mut held)))
-        .chain([(Device::Desk, typed(&keys))]);
+        .chain([(Device::Desk, typed(&keys, &binds))]);
     // The press that opened the page is still down.
     if page.is_added() {
         asks.for_each(drop);
@@ -569,6 +569,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default(), crate::menu::pointer))
             .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<crate::binds::Binds>()
             .init_resource::<NextState<Screen>>()
             .init_resource::<Setup>()
             .init_resource::<Places>()

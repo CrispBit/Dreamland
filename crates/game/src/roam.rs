@@ -141,8 +141,7 @@ fn end(mut commands: Commands, mut places: ResMut<Places>, mut feet: ResMut<Feet
 }
 
 fn leave(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut next: ResMut<NextState<Screen>>) {
-    let (.., start) = crate::menu::pressed(&keys, &pads);
-    if start {
+    if crate::menu::start_pressed(&keys, &pads) {
         next.set(Screen::Menu);
     }
 }

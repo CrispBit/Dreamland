@@ -282,6 +282,7 @@ enum Click {
 #[allow(clippy::too_many_arguments)]
 fn choose(
     keys: Res<ButtonInput<KeyCode>>,
+    binds: Res<Binds>,
     pads: Query<&Gamepad>,
     mut t: ResMut<Training>,
     mut m: ResMut<Match>,
@@ -300,7 +301,7 @@ fn choose(
     {
         t.by_pad = true;
     }
-    let (_, mut y, mut go, back, start) = pressed(&keys, &pads);
+    let (_, mut y, mut go, back, start) = pressed(&keys, &pads, &binds);
     let click = mouse.click();
     let s = pads.iter().map(|p| p.left_stick().y).find(|y| y.abs() > 0.6);
     if let (Some(s), false) = (s, *pushed) {

@@ -1,4 +1,6 @@
 use crate::arena::enter;
+use crate::binds::{Act, Binds, Press};
+use crate::controls::Held;
 use crate::graphics::Graphics;
 use crate::hud::{self, Art, text};
 use crate::online::Online;
@@ -239,20 +241,42 @@ fn build(mut commands: Commands, art: Res<Art>) {
         });
 }
 
-/// (x, y, confirm, back, pause) pressed this frame.
-pub fn pressed(keys: &ButtonInput<KeyCode>, pads: &Query<&Gamepad>) -> (i32, i32, bool, bool, bool) {
-    let key = |k: &[KeyCode]| keys.any_just_pressed(k.iter().copied());
-    let pad = |b: GamepadButton| pads.iter().any(|p| p.just_pressed(b));
-    use GamepadButton as G;
+/// Keep menu shortcuts available even when the player has moved or cleared an action.
+pub fn typed(keys: &ButtonInput<KeyCode>, binds: &Binds) -> Held {
     use KeyCode as K;
+    let mut held = Held::default();
+    for &key in keys.get_just_pressed() {
+        let act = match key {
+            K::ArrowLeft | K::KeyA => Some(Act::Left),
+            K::ArrowRight | K::KeyD => Some(Act::Right),
+            K::ArrowUp | K::KeyW => Some(Act::Up),
+            K::ArrowDown | K::KeyS => Some(Act::Down),
+            K::Enter | K::Space => Some(Act::Attack),
+            K::KeyQ | K::Escape | K::Backspace | K::Delete => None,
+            _ => binds.of(Press::Key(key)),
+        };
+        if let Some(act) = act {
+            held = held.with(act);
+        }
+    }
+    held
+}
+
+pub fn start_pressed(keys: &ButtonInput<KeyCode>, pads: &Query<&Gamepad>) -> bool {
+    keys.just_pressed(KeyCode::Escape) || pads.iter().any(|p| p.just_pressed(GamepadButton::Start))
+}
+
+/// (x, y, confirm, back, pause) pressed this frame.
+pub fn pressed(keys: &ButtonInput<KeyCode>, pads: &Query<&Gamepad>, binds: &Binds) -> (i32, i32, bool, bool, bool) {
+    use GamepadButton as G;
+    let held = typed(keys, binds);
+    let pad = |b: GamepadButton| pads.iter().any(|p| p.just_pressed(b));
     (
-        (key(&[K::KeyD, K::ArrowRight, K::KeyR]) || pad(G::DPadRight)) as i32
-            - (key(&[K::KeyA, K::ArrowLeft, K::Digit3]) || pad(G::DPadLeft)) as i32,
-        (key(&[K::KeyS, K::ArrowDown, K::Digit4]) || pad(G::DPadDown)) as i32
-            - (key(&[K::KeyW, K::ArrowUp, K::Digit0]) || pad(G::DPadUp)) as i32,
-        key(&[K::Enter, K::Space, K::KeyM]) || pad(G::South),
-        key(&[K::KeyQ]) || pad(G::Select),
-        key(&[K::Escape]) || pad(G::Start),
+        (held.has(Act::Right) || pad(G::DPadRight)) as i32 - (held.has(Act::Left) || pad(G::DPadLeft)) as i32,
+        (held.has(Act::Down) || pad(G::DPadDown)) as i32 - (held.has(Act::Up) || pad(G::DPadUp)) as i32,
+        held.has(Act::Attack) || pad(G::South),
+        keys.just_pressed(KeyCode::KeyQ) || pad(G::Select),
+        start_pressed(keys, pads),
     )
 }
 
@@ -283,7 +307,7 @@ pub fn setting(what: &str, setup: &Setup) -> Option<&'static str> {
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn navigate(
-    keys: Res<ButtonInput<KeyCode>>,
+    (keys, binds): (Res<ButtonInput<KeyCode>>, Res<Binds>),
     pads: Query<&Gamepad>,
     mut cursor: ResMut<Cursor>,
     (mut setup, mut places): (ResMut<Setup>, ResMut<Places>),
@@ -299,7 +323,7 @@ fn navigate(
     held: Query<(Entity, &Gamepad)>,
     mouse: Mouse<Bar>,
 ) {
-    let (mut x, mut y, mut go, _, start) = pressed(&keys, &pads);
+    let (mut x, mut y, mut go, _, start) = pressed(&keys, &pads, &binds);
     // The stick moves one line per push.
     let s = pads.iter().map(|p| p.left_stick()).find(|s| s.length() > 0.6);
     if let (Some(s), false) = (s, *stick) {
@@ -392,7 +416,7 @@ fn navigate(
 }
 
 fn in_fight(
-    keys: Res<ButtonInput<KeyCode>>,
+    (keys, binds): (Res<ButtonInput<KeyCode>>, Res<Binds>),
     pads: Query<&Gamepad>,
     m: Res<Match>,
     setup: Res<Setup>,
@@ -400,7 +424,7 @@ fn in_fight(
     mut commands: Commands,
     mut next: ResMut<NextState<Screen>>,
 ) {
-    let (_, _, go, back, pause) = pressed(&keys, &pads);
+    let (_, _, go, back, pause) = pressed(&keys, &pads, &binds);
     let done = m.over > 110;
     if done && (pause || back || mouse.click() == Some(hud::After::Back)) {
         // Back to choosing, with the same players.
