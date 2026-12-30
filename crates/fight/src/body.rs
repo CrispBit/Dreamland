@@ -92,22 +92,50 @@ impl Body {
             clip: (Playing::NONE, Playing::NONE),
             bones: [[Posed::REST; BONES]; 2],
         };
-        b.solve(kind);
+        b.solve(kind, None);
         b.bones[0] = b.bones[1];
         b
     }
 
-    fn solve(&mut self, kind: Kind) {
+    pub fn between<'a>(&'a self, f: &'a Fighter, k: f32, slope: Vec2) -> (Pose, Extra<'a>) {
+        let mut pose = if k == 1.0 { self.now } else { self.last.lerp(&self.now, k) };
+        if slope != Vec2::ZERO {
+            // Each foot finds its own height, and the hips come down so the lower one reaches.
+            for foot in &mut pose.feet {
+                foot.y += slope.x * foot.x + slope.y * foot.z;
+            }
+            pose.hips.y -= slope.length() * 0.10;
+        }
+        let extra = Extra {
+            previous: Some((&self.bones[0], f)),
+            between: (k < 1.0 && slope == Vec2::ZERO).then_some((&self.bones[1], k)),
+            spin: self.spin.0.lerp(self.spin.1, k),
+            rotor: self.rotor.0 + (self.rotor.1 - self.rotor.0) * k,
+            phase: self.phase,
+            slope,
+            clip: if k == 1.0 {
+                self.clip.1
+            } else {
+                self.clip.0.between(&self.clip.1, k)
+            },
+        };
+        (pose, extra)
+    }
+
+    fn solve(&mut self, kind: Kind, fighter: Option<&Fighter>) {
         let (bones, hips) = skeleton(kind);
         self.bones[0] = self.bones[1];
+        let [old, now] = &mut self.bones;
         let x = Extra {
+            previous: fighter.map(|f| (&*old, f)),
+            between: None,
             spin: self.spin.1,
             rotor: self.rotor.1,
             phase: self.phase,
             slope: Vec2::ZERO,
             clip: self.clip.1,
         };
-        solve(bones, hips, &self.now, &x, &mut self.bones[1]);
+        solve(bones, hips, &self.now, &x, now);
     }
 
     /// The fighter was put this much higher, onto a floor its feet had reached: leave them there.
@@ -179,7 +207,7 @@ impl Body {
         }
         let (tall, wide) = (self.spring.0, 1.0 / self.spring.0.sqrt());
         self.stretch.1 = self.now.body * Vec3::new(wide, tall, wide);
-        self.solve(f.kind);
+        self.solve(f.kind, Some(f));
     }
 
     fn advance(&mut self, f: &Fighter, manner: Manner, t: f32) {
@@ -304,8 +332,13 @@ impl Body {
         };
         // He is on his way somewhere: feet are put where he will be, not where he is.
         let v = flat(f.vel);
-        let own = matches!(f.action, Action::Attack { .. }) && f.move_data().is_some_and(|(_, d)| d.plant.is_some());
-        let slide = if own {
+        let attack = f.move_data().map(|(_, d)| d);
+        let lunge = attack.filter(|d| f.kind == Kind::Third && d.plant.is_none()).and_then(|d| {
+            let (start, _, _) = d.push?;
+            let hit = d.hits.first()?.frames.0;
+            (f.frame >= start).then_some(hit)
+        });
+        let slide = if attack.is_some_and(|d| d.plant.is_some()) {
             Vec2::ZERO
         } else {
             v * (v.length() / (2.0 * f.stats().traction)).min(9.0)
@@ -316,14 +349,13 @@ impl Body {
         let still = f.hitlag > 0;
         // A foot that strikes is no foot to stand on, however low it goes.
         let strikes = |leg: [Bone; 2]| {
-            matches!(f.action, Action::Attack { .. })
-                && f.move_data().is_some_and(|(_, d)| {
-                    let with = |h: &&Hit| leg.contains(&h.a.bone()) || leg.contains(&h.b.bone());
-                    let mine = || d.hits.iter().filter(with);
-                    let first = mine().map(|h| h.frames.0).min().unwrap_or(u16::MAX);
-                    let last = mine().map(|h| h.frames.1).max().unwrap_or(0);
-                    f.frame + 3 >= first && f.frame <= last + 2
-                })
+            attack.is_some_and(|d| {
+                let with = |h: &&Hit| leg.contains(&h.a.bone()) || leg.contains(&h.b.bone());
+                let mine = || d.hits.iter().filter(with);
+                let first = mine().map(|h| h.frames.0).min().unwrap_or(u16::MAX);
+                let last = mine().map(|h| h.frames.1).max().unwrap_or(0);
+                f.frame + 3 >= first && f.frame <= last + 2
+            })
         };
         let strikes = [strikes([Bone::CalfL, Bone::FootL]), strikes([Bone::CalfR, Bone::FootR])];
         for (i, strikes) in strikes.into_iter().enumerate() {
@@ -333,7 +365,8 @@ impl Body {
             let want = c + to * (model(goal.feet[i]) - c);
             let mut pitch = self.now.toes[i] + self.now.lean.x;
             let mut real = free + s.off;
-            let spot = ground(want) + slide;
+            let lead = lunge.is_some() && i == 0;
+            let spot = ground(want) + if lead { slide.clamp_length_max(0.21) } else { slide };
             if s.down && (s.at - spot).length() > 1.6 {
                 s = Foot::default();
             }
@@ -357,15 +390,20 @@ impl Body {
                 }
                 let far = (spot - s.at).length();
                 let other = self.soles[1 - i];
-                // Whoever strikes pushes off the back foot: its toes stay, and drag after him when the leg is out.
-                let least = match f.action {
-                    Action::Idle => 0.09,
-                    Action::Attack { .. } if want.z > 0.0 && slide.length() > 0.03 => f32::MAX,
-                    _ => 0.14,
+                let least = if f.action == Action::Idle { 0.09 } else { 0.14 };
+                // Step into a punch, then lift the trailing heel as the front foot takes the weight.
+                let step = match lunge {
+                    Some(hit) if lead && f.frame <= hit => Some((hit - f.frame + 1) as u8),
+                    Some(hit) if !lead && f.frame == hit => Some(7),
+                    Some(hit) if f.frame < hit + 7 => None,
+                    _ if slide.length() > 0.03 && want.z > 0.0 && attack.is_some() => None,
+                    _ if far > least && (other.step.0 == 0 || far > 0.45) => Some((3.0 + far * 7.0).clamp(4.0, 7.0) as u8),
+                    _ => None,
                 };
-                // One after the other, unless there is no time for that.
-                if s.down && !still && far > least && (other.step.0 == 0 || far > 0.45) {
-                    let frames = (3.0 + far * 7.0).clamp(4.0, 7.0) as u8;
+                if !still
+                    && let Some(frames) = step
+                    && (s.down || lunge == Some(f.frame))
+                {
                     (s.down, s.step, s.from) = (false, (frames, frames), s.at);
                 }
                 let rest = (want.y - sole).clamp(0.0, 0.10) / ball;
@@ -395,9 +433,17 @@ impl Body {
                 }
                 .clamp(0.0, 1.0);
                 s.pitch += (heel - s.pitch) * if still { 0.0 } else { 0.35 };
-                s.pitch = s.pitch.clamp(0.0, 1.15);
-                while (hip(&self.now) - ankle(s.pitch)).length() > long && s.pitch < 1.15 {
-                    s.pitch += 0.05;
+                let limit = if f.kind == Kind::Third { 1.0 } else { 1.15 };
+                s.pitch = s.pitch.clamp(0.0, limit);
+                let reach = |pitch| hip(&self.now).distance_squared(ankle(pitch));
+                let mut distance = reach(s.pitch);
+                while s.pitch < limit && distance > long * long {
+                    let next = (s.pitch + 0.05).min(limit);
+                    let shorter = reach(next);
+                    if shorter >= distance {
+                        break;
+                    }
+                    (s.pitch, distance) = (next, shorter);
                 }
                 // Still too far: he sinks a little, and after that the toes drag.
                 let mut sunk = 0.0;
@@ -480,5 +526,190 @@ impl Body {
                 )
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 48,
+            rng_seed: proptest::test_runner::RngSeed::Fixed(741),
+            ..Default::default()
+        })]
+
+        #[test]
+        fn limbs_do_not_turn_over_when_interrupted(
+            interrupt in 0u16..24,
+            tumble in proptest::bool::ANY,
+            knock in [-100i16..=100, -100i16..=100],
+        ) {
+            check_limbs(interrupt, tumble, Vec3::new(0.0, knock[0] as f32, knock[1] as f32) * 0.004);
+        }
+    }
+
+    #[test]
+    fn limbs_do_not_turn_over_on_impact() {
+        check_limbs(15, true, Vec3::ZERO);
+    }
+
+    fn check_limbs(interrupt: u16, tumble: bool, knock: Vec3) {
+        use crate::Move::*;
+        for (kind, m, air) in [
+            (Kind::Third, Jab2, false),
+            (Kind::Third, ForwardSmash, false),
+            (Kind::Third, Discharge, false),
+            (Kind::Third, DownTilt, false),
+            (Kind::Third, SkyDrop, true),
+            (Kind::Third, Bair, true),
+            (Kind::Ball, ForwardTilt, false),
+            (Kind::Ball, Bair, true),
+            (Kind::Robot, ForwardTilt, false),
+            (Kind::Flyer, Bair, true),
+        ] {
+            let mut f = Fighter::new(kind, Vec3::ZERO, Vec2::NEG_Y);
+            for _ in 0..20 {
+                f.pose(Manner::Ready);
+            }
+            f.grounded = !air;
+            f.set(Action::Attack { m, air });
+            for frame in 0..24 {
+                if frame == interrupt {
+                    f.set(Action::Hurt { frames: 32, tumble });
+                    f.knock = knock;
+                }
+                f.pose(Manner::Ready);
+                use Bone::*;
+                let check = |base: Bone, bone: Bone| {
+                    let [from, to] = f
+                        .body
+                        .bones
+                        .each_ref()
+                        .map(|b| b[base as usize].turn.inverse() * b[bone as usize].turn);
+                    assert!(from.dot(to).abs() > 0.79, "{kind:?} {m:?} frame {frame} {base:?} to {bone:?}");
+                };
+                for (base, top, middle, tip) in [
+                    (Pelvis, ThighL, CalfL, FootL),
+                    (Pelvis, ThighR, CalfR, FootR),
+                    (Spine3, UpperArmL, LowerArmL, HandL),
+                    (Spine3, UpperArmR, LowerArmR, HandR),
+                ] {
+                    if base == Spine3 && matches!(kind, Kind::Robot | Kind::Flyer) {
+                        continue;
+                    }
+                    check(base, top);
+                    check(base, middle);
+                    check(top, middle);
+                    check(middle, tip);
+                }
+                f.frame += 1;
+            }
+        }
+    }
+
+    #[test]
+    fn ankles_follow_the_leg_when_he_falls_or_climbs() {
+        for action in [
+            Action::Blackout { over: true },
+            Action::Climb {
+                from: Vec3::ZERO,
+                to: Vec3::Y,
+            },
+        ] {
+            let mut f = Fighter::new(Kind::Third, Vec3::ZERO, Vec2::NEG_Y);
+            f.grounded = matches!(action, Action::Blackout { .. });
+            f.set(action);
+            for frame in 0..30 {
+                f.frame = frame;
+                f.pose(Manner::Ready);
+                let p = &f.body.bones[1];
+                for (shin, foot) in [(Bone::CalfL, Bone::FootL), (Bone::CalfR, Bone::FootR)] {
+                    assert!(
+                        p[shin as usize].turn.dot(p[foot as usize].turn).abs() > 0.6,
+                        "{action:?} {frame} {foot:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn drawing_between_ticks_keeps_the_solved_knee() {
+        let mut f = Fighter::new(Kind::Third, Vec3::ZERO, Vec2::NEG_Y);
+        f.set(Action::Down);
+        let (bones, hips) = skeleton(f.kind);
+        let mut drawn = [Posed::REST; BONES];
+        for frame in 0..8 {
+            f.frame = frame;
+            f.pose(Manner::Ready);
+            let y = &f.body;
+            for k in [0.0, 0.5] {
+                let (pose, extra) = y.between(&f, k, Vec2::ZERO);
+                solve(bones, hips, &pose, &extra, &mut drawn);
+                let local = |p: &[Posed]| p[Bone::Pelvis as usize].turn.inverse() * p[Bone::ThighL as usize].turn;
+                let expected = local(&y.bones[0]).slerp(local(&y.bones[1]), k);
+                assert!(local(&drawn).dot(expected).abs() > 0.9999, "frame {frame} + {k}");
+            }
+        }
+    }
+
+    #[test]
+    fn waiting_moves_the_upper_body_without_moving_the_support() {
+        for (kind, manner, bone) in [
+            (Kind::Third, Manner::Ready, Bone::HandL),
+            (Kind::Third, Manner::Calm, Bone::Head),
+            (Kind::Robot, Manner::Ready, Bone::Body),
+            (Kind::Flyer, Manner::Ready, Bone::Body),
+            (Kind::Ball, Manner::Ready, Bone::HandL),
+        ] {
+            let mut f = Fighter::new(kind, Vec3::ZERO, Vec2::NEG_Y);
+            if kind == Kind::Flyer {
+                f.action = Action::Fly;
+                f.grounded = false;
+            }
+            let mut body = Body::new(kind, f.facing);
+            let mut low = Vec3::MAX;
+            let mut high = Vec3::MIN;
+            let mut last: Option<Vec3> = None;
+            let mut feet = None;
+            for tick in 0..360 {
+                body.tick(&f, manner);
+                if tick < 60 {
+                    continue;
+                }
+                let at = |b| body.spot(Spot::On(b), f.pos, false).0;
+                let p = at(bone);
+                low = low.min(p);
+                high = high.max(p);
+                if let Some(before) = last.replace(p) {
+                    assert!(p.distance(before) < 0.025, "{kind:?} {manner:?} snapped at {tick}");
+                }
+                if f.grounded {
+                    let now = [Bone::FootL, Bone::FootR].map(at);
+                    for (a, b) in now.into_iter().zip(*feet.get_or_insert(now)) {
+                        assert!(a.distance(b) < 0.025, "{kind:?} {manner:?} stepped at {tick}");
+                    }
+                }
+            }
+            assert!((high - low).length() > 0.065, "{kind:?} {manner:?}: {low} to {high}");
+        }
+    }
+
+    #[test]
+    fn the_aerial_fits_inside_the_rolling_tread() {
+        let mut f = Fighter::new(Kind::Ball, Vec3::ZERO, Vec2::NEG_Y);
+        f.set(Action::Run);
+        f.vel.z = -0.15;
+        for frame in 0..48 {
+            f.frame = frame;
+            f.pose(Manner::Ready);
+            if frame >= 5 {
+                let (tip, size) = f.body.spot(Spot::Near(Bone::Head, Vec3::new(0.105, 0.288, -0.135)), f.pos, false);
+                let (centre, _) = f.body.spot(Spot::On(Bone::Spine2), f.pos, false);
+                assert!((tip - centre).with_x(0.0).length() + size * 0.0145 < 0.484);
+            }
+        }
     }
 }

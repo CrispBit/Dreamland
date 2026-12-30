@@ -337,7 +337,8 @@ def comb(hair, body, rig, loose):
             # Ends that found no surface are pulled into line with the rest.
             for _ in range(2):
                 pts = [pts[0]] + [(pts[j - 1] + pts[j] * 2 + pts[j + 1]) / 4 for j in range(1, n - 1)] + [pts[-1]]
-            paths.append((pts, outs, rnd.uniform(.0009, .0023) * (.5 if stray else 1), rnd.random()))
+            path = (pts, outs, rnd.uniform(.0009, .0023) * (.5 if stray else 1), rnd.random())
+            paths.append((path, k, u0, u1))
     for v, c in zip(me.vertices, co):
         v.co = c
     me.attributes.new("strand", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", np.array(strand, np.float32).ravel())
@@ -403,10 +404,10 @@ def comb(hair, body, rig, loose):
             fine.append((pts, [n] * 4, rnd.uniform(.00025, .0006), rnd.random()))
     # Nothing may float: a strand keeps to its lock, and a wisp must reach the hair.
     off = lambda p: (wig.find_nearest(p)[3] or 9)
-    paths = [q for q in paths if max(off(p) for p in q[0]) < .0065]
+    paths = [(path, k, a, b) for path, k, a, b in paths if max(off(p) for p in path[0]) < .0065]
     fine = [q for q in fine if off(q[0][-1]) < .005]
     out = []
-    for name, group_ in (("strands", paths), ("wisps", fine)):
+    for name, group_ in (("strands", [p for p, *_ in paths]), ("wisps", fine)):
         V, F, C = blades(group_)
         o = new_mesh(name, V, F, loose)
         uv = o.data.uv_layers.new(name="UVMap")
@@ -414,6 +415,7 @@ def comb(hair, body, rig, loose):
             uv.data[l.index].uv = C[l.vertex_index]
         out.append(o)
         print("HAIR", name, len(group_), "tris", len(F) * 2)
+    swing(hair, out[0], paths, rig)
     for o in [cap] + out:       # outward, whichever way each ribbon was built
         bm = edit(o)
         bm.normal_update()
@@ -467,6 +469,7 @@ def edit(ob):
 
 def commit(ob, bm):
     # Garments are open shells, so "outside" is ambiguous. Settle it on the upper torso or hips.
+    bm.normal_update()
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     zs = [v.co.z for v in bm.verts]
     mid = min(zs) + (max(zs) - min(zs)) * .6
@@ -596,17 +599,15 @@ def turn_in(ob, depth=0.02, thick=0.005, skip_small=8):
             for v in e.verts:
                 inward.setdefault(v.co.copy().freeze(), []).append((d.normalized(), v.normal.copy()))
         edges = lp
-        for n_off, d_off in ((thick, 0.0), (thick, depth)):
-            src = {v: v.co.copy() for e in edges for v in e.verts}
+        for fold in (False, True):
             r = bmesh.ops.extrude_edge_only(bm, edges=edges)["geom"]
             edges = [g for g in r if isinstance(g, bmesh.types.BMEdge) and g.is_boundary]
-            for v in {v for g in r if isinstance(g, bmesh.types.BMVert) for v in (g,)}:
-                key = min(inward, key=lambda k: (k - v.co).length_squared)
-                ds = inward[key]
-                d = sum((x[0] for x in ds), Vector()).normalized()
-                n = sum((x[1] for x in ds), Vector()).normalized()
-                v.co = key - n * n_off + d * d_off if d_off else key - n * n_off
-                if not d_off:
+            for v in (g for g in r if isinstance(g, bmesh.types.BMVert)):
+                ds = inward[v.co.copy().freeze()]
+                if fold:
+                    v.co += sum((d for d, _ in ds), Vector()).normalized() * depth
+                else:
+                    v.co -= sum((n for _, n in ds), Vector()).normalized() * thick
                     inward[v.co.copy().freeze()] = ds
     bm.normal_update()
     bm.to_mesh(ob.data)
@@ -653,6 +654,7 @@ def roll_collar(top, body, rig, mat, height=.060, flare=0.0):
         for k in range(len(prof)):
             m_ = (k + 1) % len(prof)
             bm.faces.new((A[k], B[k], B[m_], A[m_])).smooth = True
+    bm.normal_update()
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     me = bpy.data.meshes.new("collar")
     bm.to_mesh(me)
@@ -674,14 +676,14 @@ def roll_collar(top, body, rig, mat, height=.060, flare=0.0):
     return ob
 
 
-def sweater(body, rig, collar, sleeve, hem, fit):
+def sweater(body, rig, collar, hem, fit):
     ob = wear(body, "x_shirts01/clothes/toigo_fisherman_sweater/toigo_fisherman_sweater.mhclo")
     bm = edit(ob)
     bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-4)
     for lp in [l for l in loops(bm) if len(l) >= 8]:
         c = centre(lp)
         if abs(c.x) > .2:
-            trim(bm, lp, .055, .16)
+            trim(bm, lp, .110, .20)
         elif c.z < 1.4:
             trim(bm, lp, .06, .4)
     z_sh, z_hem = bone(rig, "upperarm_l")[0].z, bone(rig, "pelvis")[0].z
@@ -705,9 +707,9 @@ def sweater(body, rig, collar, sleeve, hem, fit):
             wrist = bone(rig, "hand_" + s)[0]
             # The cuff is a level ribbed band that grips the wrist, and the sleeve blouses over it.
             reach = max((q - wrist - d * (q - wrist).dot(d)).length for q, w in zip(skin_co, on_hand) if w and (q - wrist).length < .07 and -.035 < (q - wrist).dot(d) < -.008)
-            cuff, far = reach + .0065, sleeve + .055
-            print("CUFF", round(cuff, 4))
-            rows = [(far - .100, .97), (far - .084, .90), (far - .068, .80)] if far > .1 else [(far - .074, .94), (far - .062, .82)]
+            # Stop before the wrist turns, clear of the thumb and the glove strap.
+            cuff, far = reach + .008, (wrist - c).dot(d) - .012
+            rows = [(far - .100, .97), (far - .084, .90), (far - .068, .80)]
             ringed(bm, lp, d, rows + [(far - .055, -cuff * 1.03), (far - .035, -cuff), (far - .015, -cuff), (far, -cuff * 1.03)], axis=wrist, soft=5)
         elif c.z > z_sh:
             extend(bm, lp, collar, tidy=True)
@@ -720,7 +722,6 @@ def sweater(body, rig, collar, sleeve, hem, fit):
         near = [v for v in bm.verts if zn - .11 < v.co.z < zn + .03 and abs(v.co.x) < .13 and not v.is_boundary]
         bmesh.ops.smooth_vert(bm, verts=near, factor=.5, use_axis_x=True, use_axis_y=True, use_axis_z=True)
     commit(ob, bm)
-    # New cuff rings copy the wrist weights, collar rings copy the neckline. Both are what we want.
     subdivide(ob)
     remember(ob)
     return ob
@@ -1212,6 +1213,20 @@ def boot_coords(boots, rig):
 
 def glove_parts(gloves, rig, plate_mat, steel, glow):
     """Armour on the knuckles and the back of the hand, with lit channels feeding a disc."""
+    # The glove mesh stops on the palm. Continue it under the strap into the sleeve.
+    bm = edit(gloves)
+    for lp in loops(bm):
+        c = centre(lp)
+        s = "l" if c.x > 0 else "r"
+        wrist = bone(rig, "hand_" + s)[0]
+        d = (bone(rig, "lowerarm_" + s)[0] - wrist).normalized()
+        lip = ringed(bm, lp, d, [((wrist - c).dot(d), -.027), ((wrist - c).dot(d) + .040, -.028)], axis=wrist, soft=1)
+        for v in {v for e in lip for v in e.verts}:
+            w = v[bm.verts.layers.deform.active]
+            w.clear()
+            w[gloves.vertex_groups["lowerarm_" + s].index] = 1
+    bm.to_mesh(gloves.data)
+    bm.free()
     tree, out = tree_of(gloves), []
     for s in "lr":
         H = "hand_" + s
@@ -1246,7 +1261,7 @@ def glove_parts(gloves, rig, plate_mat, steel, glow):
             q = on(a, 0)
             face = Matrix((d.cross(nn), d, nn)).transposed().to_4x4()
             out.append(plate("knuckle", [(-.0085 * k, -.010), (0, -.0135), (.0085 * k, -.010), (.0092 * k, .006), (.004, .0125), (-.004, .0125), (-.0092 * k, .006)], .016, plate_mat,
-                             Matrix.Translation(q) @ face, .0042, bone=f"{f}_01_" + s))
+                             Matrix.Translation(q) @ face, .0036, bone=f"{f}_01_" + s))
             r_ = on(a.lerp(b, .62), 0)
             out.append(plate("fingerplate", [(-.0075 * k, -.011), (.0075 * k, -.011), (.0062 * k, .011), (-.0062 * k, .011)], .007, plate_mat,
                              Matrix.Translation(r_) @ face, .002, bone=f"{f}_01_" + s))
@@ -1260,8 +1275,8 @@ def glove_parts(gloves, rig, plate_mat, steel, glow):
         for k in range(21):
             a = math.tau * k / 20
             d = across * math.cos(a) + n * math.sin(a)
-            h = tree.ray_cast(w + d * .12, -d)
-            ring.append((h[0] if h[0] and (h[0] - w).length < .06 else w + d * .034) + d * .0025)
+            hit = tree.ray_cast(w, d)[0]
+            ring.append(hit + d * .0025)
         out.append(cable("strap", ring, .0062, plate_mat, bone=H, sides=2, steps=2))
         out.append(cable("light", [q + (q - w).normalized() * .0055 for q in ring[2:9]], .0030, glow, bone=H, sides=2, steps=2))
     return out
@@ -1278,13 +1293,16 @@ def test_poses(name, rig, height):
     aim(rig, "thigh_r", (.05, 1, .25)), aim(rig, "calf_r", (.02, 1, .15)), aim(rig, "thigh_l", (-.1, -.1, -1)), aim(rig, "calf_l", (-.05, -.3, -1))
     aim(rig, "upperarm_l", (-.3, .1, 1)), aim(rig, "lowerarm_l", (-.05, .1, 1)), aim(rig, "upperarm_r", (.6, -.5, -.7)), aim(rig, "lowerarm_r", (.2, .8, .1))
     aim(rig, "spine_01", (0, -.25, 1))
+    heel, toe = bone(rig, "foot_l")
+    aim(rig, "foot_l", toe - heel)
+    ground(rig)
     shot(f"{name}_kick", (4.2, 2.2, 1.3), (0, .25, height * .52), 52, (1000, 1000))
     clear()
     for s, k in (("l", -1), ("r", 1)):
         aim(rig, "thigh_" + s, (k * .45, .95, -.10)), aim(rig, "calf_" + s, (k * .1, -.65, -1)), aim(rig, "foot_" + s, (0, 1, -.35))
         aim(rig, "upperarm_" + s, (k * .5, .5, -.6)), aim(rig, "lowerarm_" + s, (-k * .4, .8, .9))
     aim(rig, "spine_01", (0, .5, 1)), aim(rig, "head", (0, .1, 1))
-    rig.location.z = -.36
+    ground(rig)
     shot(f"{name}_crouch", (3.4, 3.0, 1.2), (0, .1, .75), 55, (1000, 1000))
     clear()
 
@@ -1526,7 +1544,7 @@ def skirt(top, rig, n=24):
     reweigh(top, own)
 
 
-def swing(hair, strands, rig, n=11):
+def swing(hair, strands, paths, rig, n=11):
     """Give the ends of the locks, gathered into bunches, a bone each."""
     data = np.array([d.vector for d in hair.data.attributes["lock"].data])
     co = np.array([hair.matrix_world @ v.co for v in hair.data.vertices])
@@ -1546,10 +1564,28 @@ def swing(hair, strands, rig, n=11):
         if (of == g).any():
             root = co[(of == g) & (abs(u - .30) < .12)].mean(0)
             add_chain(rig, f"hair_{g}", "head", [root, co[(of == g) & (u > .9)].mean(0)])
-    reweigh(hair, [{f"hair_{g}_1": .95 * ease(t, .25, .85)} if g >= 0 and t > .25 else {} for g, t in zip(of, u)])
+    # The three vertices across a ribbon must follow the same lock, even where two locks cross.
+    def bind(ob, samples):
+        ob.vertex_groups.clear()
+        head = ob.vertex_groups.new(name="head")
+        bones = {g: ob.vertex_groups.new(name=f"hair_{g}_1") for g in set(near)}
+        for indices, k, t in samples:
+            w = .95 * ease(t, .25, .85) if k in group else 0
+            head.add(indices, 1 - w, "REPLACE")
+            if w:
+                bones[group[k]].add(indices, w, "REPLACE")
+
+    def ribbons():
+        i = 0
+        for path, k, a, b in paths:
+            for t in np.linspace(a, b, len(path[0])):
+                yield range(i, i + 3), k, t
+                i += 3
+        assert i == len(strands.data.vertices)
+
+    bind(hair, (([i], k, t) for i, (k, t) in enumerate(zip(lock, u))))
+    bind(strands, ribbons())
     print("LOCKS", len(ks), "in", len(mids))
-    for o in strands:
-        copy_weights(o, hair)
 
 
 def finish(name, rig, parts):
@@ -1613,14 +1649,18 @@ def stance(rig, fists=True):
                     pb = rig.pose.bones[f"{f}_0{i}_{s}"]
                     pb.rotation_mode = "XYZ"
                     pb.rotation_euler = (math.radians(a), 0, 0)
+    ground(rig)
+
+
+def ground(rig):
     bpy.context.view_layer.update()
-    dg = bpy.context.evaluated_depsgraph_get()
-    low = min((o.matrix_world @ v.co).z for o in rig.children if o.type == "MESH" for v in o.evaluated_get(dg).data.vertices)
-    rig.location.z -= low
+    clothes = bpy.data.objects["clothes"].evaluated_get(bpy.context.evaluated_depsgraph_get())
+    rig.location.z -= min((clothes.matrix_world @ v.co).z for v in clothes.data.vertices)
 
 
 def shots(name, rig, height, extra=()):
     studio()
+    ground(rig)
     key_lights(1.25)
     shot(f"{name}_front", (1.15, 5.2, 1.45), (0, 0, height * .5), 68)
     shot(f"{name}_back", (-1.6, -5.0, 1.6), (0, 0, height * .5), 68)
@@ -1639,7 +1679,7 @@ def third():
     trousers = wear(body, "x_pants01/clothes/toigo_wool_pants/toigo_wool_pants.mhclo")
     boots = wear(body, "x_shoes01/clothes/toigo_ankle_boots_male/toigo_ankle_boots_male.mhclo")
     gloves = wear(body, "x_gloves01/clothes/toigo_gloves_short/toigo_gloves_short.mhclo")
-    top = sweater(body, rig, collar=STAND, sleeve=.060, hem=.115, fit=(.011, .027))
+    top = sweater(body, rig, collar=STAND, hem=.115, fit=(.011, .027))
     TargetService.bake_targets(body)
     shape_trousers(trousers, rig, fit=.004, flare=.001)
     head = blank_head(body, rig, porcelain)
@@ -1885,8 +1925,7 @@ def second():
     boots = wear(body, "x_shoes01/clothes/toigo_ankle_boots_male/toigo_ankle_boots_male.mhclo")
     hair = wear(body, "x_hair01/hair/culturalibre_hair_05/culturalibre_hair_05.mhclo")
     glasses = wear(body, "x_glasses01/clothes/spamrakuen_sagerfrogs_glasses_02/spamrakuen_sagerfrogs_glasses_02.mhclo")
-    top = sweater(body, rig, collar=STAND,
-                  sleeve=.030, hem=.13, fit=(.011, .036))
+    top = sweater(body, rig, collar=STAND, hem=.13, fit=(.011, .036))
     TargetService.bake_targets(body)
     for m in list(body.modifiers):
         if m.type == "MASK" and m.name != "Hide helpers":
@@ -1915,7 +1954,6 @@ def second():
     loose = image_mat("second_strands", hair_picture(tone), rough=.48)
     loose.use_backface_culling = False
     cap, strands = comb(hair, body, rig, loose)
-    swing(hair, strands, rig)
     hair = join([hair, cap], "hair")
     weather_bake(hair, 2048, noise_scale=26, detail=hair_detail, orm_size=1024)
     hair = join([hair] + strands, "hair")

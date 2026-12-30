@@ -4,6 +4,7 @@
 //! Model space: right, up, and backward from the feet, in metres, as in the model files.
 
 use crate::clip::{self, Playing};
+use crate::num::Trig;
 use crate::pose::Pose;
 use glam::{EulerRot, Mat3, Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -201,7 +202,10 @@ impl Posed {
 
 /// What the whole body is doing on top of its pose.
 #[derive(Clone, Copy, Debug)]
-pub struct Extra {
+pub struct Extra<'a> {
+    pub previous: Option<(&'a [Posed; BONES], &'a crate::Fighter)>,
+    /// When drawing between ticks, follow the solved joints instead of taking another step toward the pose.
+    pub between: Option<(&'a [Posed; BONES], f32)>,
     pub spin: Vec3,
     pub rotor: f32,
     pub phase: f32,
@@ -211,9 +215,11 @@ pub struct Extra {
     pub clip: Playing,
 }
 
-impl Default for Extra {
+impl Default for Extra<'_> {
     fn default() -> Self {
         Self {
+            previous: None,
+            between: None,
             spin: Vec3::ZERO,
             rotor: 0.0,
             phase: 0.0,
@@ -253,6 +259,35 @@ fn lay(from: Vec3, hinge: Vec3, to: Vec3, now: Vec3) -> Quat {
     Quat::from_mat3(&(frame(to, now) * frame(from, hinge).transpose()))
 }
 
+fn bend([a, b]: [Quat; 2], [upper, lower]: [Quat; 2], k: f32) -> [Quat; 2] {
+    let u = a.slerp(upper, k);
+    let fold = (a.inverse() * b).slerp(upper.inverse() * lower, k);
+    [u.normalize(), (u * fold).normalize()]
+}
+
+// A joint may turn about 70 degrees in a tick, both against its parent and against the torso.
+const LIMIT: f32 = 0.81;
+
+fn swing(last: [Quat; 2], target: [Quat; 2]) -> [Quat; 2] {
+    let fold = |q: [Quat; 2]| q[0].inverse() * q[1];
+    let dot = last[0]
+        .dot(target[0])
+        .abs()
+        .min(last[1].dot(target[1]).abs())
+        .min(fold(last).dot(fold(target)).abs());
+    if dot >= LIMIT {
+        return target;
+    }
+    let mut k = 0.61 / libm::acosf(dot);
+    loop {
+        let step = bend(last, target, k);
+        if last[1].dot(step[1]).abs() >= LIMIT || k < 0.1 {
+            return step;
+        }
+        k *= 0.75;
+    }
+}
+
 pub fn solve(bones: &[Rest], hips: Vec3, p: &Pose, x: &Extra, out: &mut [Posed]) {
     let lean = tilt(x.spin) * tilt(p.lean);
     let origin = hips + model(p.hips);
@@ -270,7 +305,8 @@ pub fn solve(bones: &[Rest], hips: Vec3, p: &Pose, x: &Extra, out: &mut [Posed])
         for s in 0..2 {
             let ahead = x.clip.turns[clip::FEET + s] * Vec3::NEG_Z;
             turned[s] = libm::atan2f(-ahead.x, -ahead.z) * x.clip.weight * (1.0 - free[s]);
-            let ball = Vec3::NEG_Z * crate::pose::BALL * libm::cosf(p.toes[s]);
+            let (sin, cos) = p.toes[s].both();
+            let ball = Vec3::NEG_Z * (crate::pose::BALL * cos - crate::pose::SOLE * sin);
             feet[s] += lean * (ball - Quat::from_rotation_y(turned[s]) * ball);
         }
     }
@@ -298,7 +334,10 @@ pub fn solve(bones: &[Rest], hips: Vec3, p: &Pose, x: &Extra, out: &mut [Posed])
             Role::Pelvis => pt * tilt(p.pelvis + Vec3::new(0.0, p.chest.y * 0.35, 0.0)),
             Role::Spine(s) => pt * tilt(Vec3::new(p.chest.x, p.chest.y * 0.65, p.chest.z) * s),
             Role::Head(s) => {
-                size *= 1.0 - 0.6 * p.tuck * if s < 0.5 { 1.0 } else { 0.0 };
+                // The tip of Orb's aerial must fit inside the tread.
+                if s < 0.5 {
+                    size *= 1.0 - 0.75 * p.tuck;
+                }
                 pt * tilt(p.head * s)
             }
             Role::Rotor => {
@@ -348,6 +387,11 @@ pub fn solve(bones: &[Rest], hips: Vec3, p: &Pose, x: &Extra, out: &mut [Posed])
                 // A knee folds round the way from hip to hip: it is in front of a leg that hangs, on top of one held
                 // out ahead, and behind one that is thrown up. Half with the hips and half with where he faces.
                 let side = if s == 0 { -1.0 } else { 1.0 };
+                let reach = feet[s] - pos;
+                if human && free[s] > 0.0 {
+                    let short = ((b.len + b.next) * 0.55 - reach.length()).max(0.0);
+                    feet[s] -= pt * Vec3::Y * (short * free[s]);
+                }
                 let line = (feet[s] - pos).normalize_or(lean * Vec3::NEG_Y);
                 let mut across = lean * b.hinge + pt * b.hinge;
                 if let Some(own) = own {
@@ -364,13 +408,19 @@ pub fn solve(bones: &[Rest], hips: Vec3, p: &Pose, x: &Extra, out: &mut [Posed])
             Role::Foot(s) => {
                 size *= p.paws[s];
                 // Flat to the ground unless told otherwise.
-                let flat = lean * tilt(Vec3::new(p.toes[s] - libm::atanf(x.slope.y), 0.0, 0.0));
-                // Off the ground it belongs to the shin, and goes no further than an ankle does.
-                if human && free[s] > 0.0 {
-                    let toe = pt.inverse() * flat * Vec3::NEG_Z;
+                let flat = lean * tilt(Vec3::new(p.toes[s] - libm::atanf(x.slope.y), -turned[s], 0.0));
+                // Even in a clip, the shin may still be catching up with a kick.
+                let lift = if x.previous.is_some_and(|(_, f)| !f.grounded) {
+                    1.0
+                } else {
+                    free[s].max(((0.77 - pt.dot(flat).abs()) * 6.0).clamp(0.0, 1.0))
+                };
+                if human && lift > 0.0 {
+                    let aim = own.map_or(flat, |q| flat.slerp(q, x.clip.weight));
+                    let toe = pt.inverse() * aim * Vec3::NEG_Z;
                     let pitch = libm::atan2f(-toe.y, -toe.z).clamp(-0.45, 0.95);
                     let aside = libm::asinf(toe.x.clamp(-1.0, 1.0)).clamp(-0.25, 0.25);
-                    flat.slerp(pt * tilt(Vec3::new(pitch, aside, 0.0)), free[s])
+                    flat.slerp(pt * tilt(Vec3::new(pitch, aside, 0.0)), lift)
                 } else {
                     flat
                 }
@@ -380,11 +430,7 @@ pub fn solve(bones: &[Rest], hips: Vec3, p: &Pose, x: &Extra, out: &mut [Posed])
         };
         // A leg reaches for its foot also in an animation, so that feet stay on the floor. The rest is as animated.
         let turn = match (own, b.role) {
-            (None, _) | (_, Role::Thigh(_)) => turn,
-            (Some(own), Role::Foot(s)) => {
-                let flat = lean * Quat::from_rotation_y(turned[s]) * lean.inverse() * turn;
-                flat.slerp(own, x.clip.weight * free[s])
-            }
+            (None, _) | (_, Role::Thigh(_) | Role::Foot(_)) => turn,
             (Some(own), Role::Upper(s)) => {
                 posed[s] = turn;
                 turn.slerp(own, x.clip.weight)
@@ -398,5 +444,83 @@ pub fn solve(bones: &[Rest], hips: Vec3, p: &Pose, x: &Extra, out: &mut [Posed])
             turn: turn.normalize(),
             size,
         };
+        if let Some((old, f)) = x.previous
+            && let Some(parent) = b.parent
+        {
+            let tip = match b.role {
+                Role::Hand(0) => Some((Bone::LowerArmL, Bone::HandL)),
+                Role::Hand(_) => Some((Bone::LowerArmR, Bone::HandR)),
+                Role::Foot(0) => Some((Bone::CalfL, Bone::FootL)),
+                Role::Foot(_) => Some((Bone::CalfR, Bone::FootR)),
+                _ => None,
+            };
+            if let Some((base, tip)) = tip {
+                let from = |frame: &[Posed; BONES]| pt * frame[base as usize].turn.inverse() * frame[tip as usize].turn;
+                let a = from(old);
+                let dot = a.dot(out[i].turn).abs();
+                if let Some((now, k)) = x.between {
+                    out[i].turn = a.slerp(from(now), k).normalize();
+                } else if dot < LIMIT {
+                    out[i].turn = a.slerp(out[i].turn, 0.61 / libm::acosf(dot)).normalize();
+                }
+                continue;
+            }
+            let (base, start, end) = match b.role {
+                Role::Fore(0) => (Bone::Spine3, Bone::UpperArmL, Bone::LowerArmL),
+                Role::Fore(_) => (Bone::Spine3, Bone::UpperArmR, Bone::LowerArmR),
+                Role::Calf(0) => (Bone::Pelvis, Bone::ThighL, Bone::CalfL),
+                Role::Calf(_) => (Bone::Pelvis, Bone::ThighR, Bone::CalfR),
+                _ => continue,
+            };
+            let Some(mut root) = bones[parent].parent else { continue };
+            if matches!(bones[root].role, Role::Shoulder(_))
+                && let Some(chest) = bones[root].parent
+            {
+                root = chest;
+            }
+            let carry = |frame: &[Posed; BONES]| {
+                let q = out[root].turn * frame[base as usize].turn.inverse();
+                [q * frame[start as usize].turn, q * frame[end as usize].turn]
+            };
+            let last = carry(old);
+            let target = [up.turn, out[i].turn];
+            let [mut upper, mut lower] = if let Some((now, k)) = x.between {
+                bend(last, carry(now), k)
+            } else {
+                swing(last, target)
+            };
+            if [upper, lower] == target {
+                continue;
+            }
+            if let Role::Calf(s) = b.role
+                && x.between.is_none()
+                && f.grounded
+                && p.tuck < 0.1
+            {
+                let thigh = upper * (b.pos - from) * up.size;
+                let shin = lower * b.dir * (b.len * size);
+                let leg = crate::pose::legs(f.kind);
+                let (sin, cos) = (p.toes[s] + p.lean.x).both();
+                let sole = leg.sole * cos + (leg.ball * sin).max(-leg.heel * sin);
+                // Lift a travelling foot before it plants, rather than scraping it along the floor.
+                let step = (up.pos + thigh + shin - feet[s]).with_y(0.0).length();
+                let height = feet[s].y.min(sole) + (step * 0.5).min(0.055) - up.pos.y;
+                if thigh.y + shin.y < height {
+                    // Bend both halves equally about the knee hinge until the sole clears.
+                    let axis = upper * b.hinge;
+                    let along = axis.y * axis.dot(thigh + shin);
+                    let down = along - thigh.y - shin.y;
+                    let bend = axis.cross(thigh - shin).y;
+                    let radius = (down * down + bend * bend).sqrt().max(1e-6);
+                    let angle = libm::acosf(((along - height) / radius).clamp(-1.0, 1.0)) - libm::atan2f(bend, down);
+                    let room = (2.8 - thigh.angle_between(shin)).max(0.0) * 0.5;
+                    let fold = Quat::from_axis_angle(axis, angle.clamp(0.0, room));
+                    [upper, lower] = swing(last, [fold * upper, fold.inverse() * lower]);
+                }
+            }
+            out[parent].turn = upper;
+            out[i].pos = up.pos + upper * (b.pos - from) * up.size;
+            out[i].turn = lower;
+        }
     }
 }

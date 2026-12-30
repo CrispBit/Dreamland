@@ -6,8 +6,8 @@
 
 use crate::fighter::flat;
 use crate::num::Trig;
-use crate::pose::{Manner, Pose, stance};
-use crate::skeleton::{Role, tilt};
+use crate::pose::{Manner, Pose, accent, smooth, stance};
+use crate::skeleton::{Bone, Role, model, tilt};
 use crate::{Action, Fighter, Kind, Move};
 use glam::{Quat, Vec3};
 use serde::Serialize;
@@ -53,6 +53,9 @@ struct Clip {
 static THIRD: LazyLock<Vec<Clip>> = LazyLock::new(|| read(include_bytes!("../data/third.clips")));
 
 fn read(data: &[u8]) -> Vec<Clip> {
+    let (bones, hips) = crate::data::skeleton(Kind::Third);
+    let pivot = hips - bones[Bone::Pelvis as usize].pos;
+    let forearms = [Bone::LowerArmL, Bone::LowerArmR].map(|b| bones[b as usize].dir);
     let mut at = 0;
     let mut take = |n: usize| {
         at += n;
@@ -68,9 +71,14 @@ fn read(data: &[u8]) -> Vec<Clip> {
             let round = take(1)[0] != 0;
             let frames = two(take(2));
             let mut number = |scale: f32| two(take(2)) as i16 as f32 / scale;
-            let frames = (0..frames)
+            let mut frames: Vec<_> = (0..frames)
                 .map(|_| {
-                    let turns = std::array::from_fn(|_| Quat::from_array(std::array::from_fn(|_| number(32767.0))).normalize());
+                    let mut turns: Turns = std::array::from_fn(|_| Quat::from_array(std::array::from_fn(|_| number(32767.0))).normalize());
+                    for (hand, axis) in turns[12..14].iter_mut().zip(forearms) {
+                        let bend = Quat::from_rotation_arc(axis, *hand * axis);
+                        let twist = bend.inverse() * *hand;
+                        *hand = Quat::IDENTITY.rotate_towards(bend, 1.13) * Quat::IDENTITY.rotate_towards(twist, 1.75);
+                    }
                     let mut v = || Vec3::from_array(std::array::from_fn(|_| number(8192.0)));
                     let mut p = stance(Kind::Third, 0.0);
                     (p.pelvis, p.chest, p.head, p.hips) = (v(), v(), v(), v());
@@ -79,6 +87,48 @@ fn read(data: &[u8]) -> Vec<Clip> {
                     (turns, p)
                 })
                 .collect();
+            let counter = match name.as_str() {
+                "ForwardTilt" => Some(0.0),
+                "Tech" | "TechAhead" | "TechBack" | "RollAhead" | "RollBack" => Some(0.25),
+                "GetUp" | "JumpAhead" => Some(1.0),
+                _ => None,
+            };
+            if let Some(counter) = counter {
+                for (turns, pose) in &mut frames {
+                    let high = [Bone::ThighL, Bone::ThighR]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, b)| (turns[14 + i] * bones[b as usize].dir).y)
+                        .fold(0.0, f32::max);
+                    if high > 0.0 {
+                        let back = Quat::from_rotation_x(libm::asinf(high.min(1.0)));
+                        pose.hips += model(turns[0] * (pivot - back * pivot));
+                        turns[0] *= back;
+                        turns[14] = back.inverse() * turns[14];
+                        turns[15] = back.inverse() * turns[15];
+                        turns[1] = Quat::IDENTITY.slerp(back.inverse(), counter) * turns[1];
+                    }
+                }
+            }
+            for i in (1..frames.len()).rev() {
+                let next = frames[i].0;
+                let turns = &mut frames[i - 1].0;
+                for side in 0..2 {
+                    let upper = |q: &Turns| q[6 + side] * q[8 + side];
+                    let fore = |q: &Turns| upper(q) * q[10 + side];
+                    let dot = upper(turns)
+                        .dot(upper(&next))
+                        .abs()
+                        .min(fore(turns).dot(fore(&next)).abs())
+                        .min(turns[10 + side].dot(next[10 + side]).abs());
+                    if dot < 0.83 {
+                        let k = 1.0 - 0.54 / libm::acosf(dot);
+                        for j in [6, 8, 10, 12] {
+                            turns[j + side] = turns[j + side].slerp(next[j + side], k);
+                        }
+                    }
+                }
+            }
             Clip { name, round, frames }
         })
         .collect()
@@ -120,6 +170,30 @@ fn at(name: &str, frame: f32, into: u8) -> Option<Shown> {
     })
 }
 
+/// The short guard loop sits over a slower transfer of weight. The hands settle after the shoulders.
+fn idle(time: u32) -> Option<Shown> {
+    let mut s = at("Idle", (time % u32::from(IDLE)) as f32, 6)?;
+    let t = time as f32 / 60.0;
+    let beat = t % 4.8;
+    let load = accent(beat - 0.36, 0.46, 0.16, 0.34);
+    let shift = accent(beat - 1.06, 0.32, 0.56, 0.68) - load;
+    let guard = accent(beat - 0.58, 0.27, 0.23, 0.48);
+    let breath = (t * 2.1).sine();
+    s.pose.hips += Vec3::new(-0.028 * shift, 0.012 * breath - 0.036 * load, 0.063 * shift);
+    let lean = 0.062 * shift - 0.028 * breath;
+    s.turns[3] *= tilt(Vec3::new(lean, 0.08 * shift, -0.04 * shift));
+    s.turns[5] *= tilt(Vec3::new(-lean - 0.055, -0.08 * shift, 0.04 * shift));
+
+    let bones = crate::data::skeleton(Kind::Third).0;
+    let lift = accent(beat - 2.78, 0.24, 0.34, 0.55);
+    s.turns[8] *= tilt(Vec3::X * (-0.09 * shift - 0.28 * guard));
+    s.turns[10] = Quat::from_axis_angle(bones[Bone::UpperArmL as usize].hinge, 0.12 * shift - 0.39 * guard) * s.turns[10];
+    s.turns[9] *= tilt(Vec3::X * (-0.13 - 0.14 * lift));
+    s.turns[11] = Quat::from_axis_angle(bones[Bone::UpperArmR as usize].hinge, -0.18 - 0.12 * lift) * s.turns[11];
+    s.pose.fist = 1.0 - 0.28 * lift;
+    Some(s)
+}
+
 /// The clip for what somebody is doing, if there is one.
 fn shown(f: &Fighter, manner: Manner, phase: f32, time: u32) -> Option<Shown> {
     if f.kind == Kind::Third && f.action == Action::Idle && f.grounded {
@@ -136,6 +210,21 @@ fn shown(f: &Fighter, manner: Manner, phase: f32, time: u32) -> Option<Shown> {
         if let Some((name, ticks, fist)) = slow {
             let mut s = at(name, (time % (SLOW * ticks)) as f32 / ticks as f32, 16)?;
             s.pose.fist = fist;
+            if manner == Manner::Calm {
+                let t = time as f32 / 60.0;
+                let breath = (t * 1.8).sine();
+                let shift = accent(t % 8.4 - 0.6, 1.1, 2.3, 1.4) - accent(t % 8.4 - 5.4, 0.9, 0.5, 1.2);
+                let glance = accent(t % 6.7 - 1.8, 0.25, 0.85, 0.53);
+                s.pose.hips += Vec3::new(0.024 * shift, 0.008 * breath, 0.017 * shift);
+                s.turns[3] *= tilt(Vec3::new(-0.032 * breath, 0.046 * shift, 0.03 * shift));
+                s.turns[5] *= tilt(Vec3::new(
+                    0.025 * breath + 0.06 * glance,
+                    0.21 * glance - 0.06 * shift,
+                    -0.03 * shift,
+                ));
+                s.turns[8] *= tilt(Vec3::X * (0.045 * shift));
+                s.turns[9] *= tilt(Vec3::X * (-0.045 * shift));
+            }
             return Some(s);
         }
     }
@@ -167,27 +256,53 @@ fn shown(f: &Fighter, manner: Manner, phase: f32, time: u32) -> Option<Shown> {
             let first = d.hits.iter().map(|h| h.frames.0).min().unwrap_or(12);
             let last = d.hits.iter().map(|h| h.frames.1).max().unwrap_or(26);
             // Out of the stance before it, but there long before it hits.
-            let mut s = at(&name, frame, if first > 9 { 4 } else { first.min(5) as u8 / 2 + 1 })?;
+            let mut s = at(&name, frame, if first > 9 { 4 } else { first.min(5).div_ceil(2) as u8 })?;
+            if m == Move::Bair && f.frame < first {
+                s.pose.feet[0] -= Vec3::new(0.0, 0.16, 0.10);
+            }
+            if f.frame < first
+                && first - f.frame <= 2
+                && let Some(next) = THIRD[s.id as usize - 1].frames.get(first as usize)
+            {
+                let close = f.frame + 1 == first;
+                if close {
+                    s.turns[0] = s.turns[0].slerp(next.0[0], 0.54);
+                    s.pose.hips = s.pose.hips.lerp(next.1.hips, 0.4);
+                }
+                for side in 0..2 {
+                    let foot = [Bone::FootL, Bone::FootR][side];
+                    let kick = d.hits.iter().any(|h| h.live(first) && (h.a.bone() == foot || h.b.bone() == foot));
+                    if close {
+                        s.turns[14 + side] = s.turns[14 + side].slerp(next.0[14 + side], 0.54);
+                    }
+                    if kick || close && next.1.feet[side].y > 0.2 {
+                        let k = if !close {
+                            0.34
+                        } else if kick {
+                            0.84
+                        } else {
+                            0.62
+                        };
+                        s.pose.feet[side] = s.pose.feet[side].lerp(next.1.feet[side], k);
+                    }
+                }
+            }
             let live = (first..=last).contains(&f.frame);
             // Held back, he shakes with it.
             if f.charge > 0 && f.frame < first {
                 s.pose.hips.x += (f.charge as f32 * 2.1).sine() * 0.010 * (1.0 + f.charge as f32 / 40.0);
             }
+            let impact = accent(frame - first as f32 + 2.0, 2.0, (last - first) as f32, 5.0);
             match m {
-                Move::Jab3 | Move::Fair | Move::Bolt | Move::Discharge | Move::SkySpin | Move::UpTilt if f.frame + 2 >= first => {
-                    s.pose.fist = 0.1
+                Move::Jab3 | Move::Fair | Move::Bolt | Move::Discharge | Move::SkySpin | Move::UpTilt => {
+                    s.pose.fist = 1.0 - 0.9 * accent(frame - first as f32 + 4.0, 2.0, (last - first) as f32 + 4.0, 6.0);
                 }
-                // The fist that lands is a size bigger.
-                Move::ForwardSmash if (14..26).contains(&f.frame) => s.pose.fists[1] = 1.4,
-                Move::UpSmash if live => s.pose.fists[1] = 1.35,
+                Move::ForwardSmash => s.pose.fists[1] += 0.4 * impact,
+                Move::UpSmash => s.pose.fists[1] += 0.35 * impact,
                 Move::DashAttack => {
                     let (at, grip) = d.plant.unwrap_or((6, 1.0));
-                    if f.frame >= at {
-                        s.pose.feet[0].z += crate::pose::braced(f, grip);
-                    }
-                    if (6..10).contains(&f.frame) {
-                        s.pose.fists[1] = 1.25;
-                    }
+                    s.pose.feet[0].z += crate::pose::braced(f, grip) * smooth(frame - at as f32 + 3.0, 3.0);
+                    s.pose.fists[1] += 0.25 * accent(frame - first as f32 + 2.0, 2.0, 3.0, 4.0);
                 }
                 Move::Rush | Move::SkyLance if live => s.pose.body = Vec3::new(0.94, 0.94, 1.1),
                 Move::Rise => {
@@ -204,10 +319,14 @@ fn shown(f: &Fighter, manner: Manner, phase: f32, time: u32) -> Option<Shown> {
         }
         // He turns round at the end of one ahead. From there both ways are the same.
         Action::Roll { dir } => at(if dir.dot(f.facing) > 0.0 { "RollAhead" } else { "RollBack" }, frame, 2),
-        Action::Tech { dir } => match dir.dot(f.facing) {
-            0.0 => at("Tech", frame, 2),
-            d => at(if d > 0.0 { "TechAhead" } else { "TechBack" }, frame, 3),
-        },
+        Action::Tech { dir } => {
+            let name = match dir.dot(f.facing) {
+                0.0 => "Tech",
+                d if d > 0.0 => "TechAhead",
+                _ => "TechBack",
+            };
+            at(name, frame, 3)
+        }
         Action::Shield => at("Shield", 0.0, 3),
         Action::ShieldStun { .. } => at("ShieldStun", 0.0, 2),
         Action::Lower => at("Lower", frame, 2),
@@ -239,7 +358,7 @@ fn shown(f: &Fighter, manner: Manner, phase: f32, time: u32) -> Option<Shown> {
         Action::GetUp { .. } => at("GetUp", frame, 3),
         Action::Ledge => at("Ledge", 0.0, 4),
         Action::Climb { .. } => at("Climb", frame, 2),
-        Action::Idle => at("Idle", (f.frame % IDLE) as f32, 6),
+        Action::Idle => idle(time),
         Action::Dizzy if f.grounded => at("Dizzy", (f.frame % IDLE) as f32, 7),
         Action::Fly => {
             // Upright when he hovers, laid out flat at speed.
@@ -282,16 +401,10 @@ fn shown(f: &Fighter, manner: Manner, phase: f32, time: u32) -> Option<Shown> {
             Some(s)
         }
         Action::JumpSquat { .. } => at("JumpSquat", frame, 2),
-        // However long it takes, he is up from it at the end and not before.
-        Action::Land { lag } => at(
-            "Land",
-            if frame <= 2.0 {
-                frame
-            } else {
-                2.0 + (frame - 2.0) * 12.0 / lag.max(14) as f32
-            },
-            2,
-        ),
+        Action::Land { lag } => {
+            let rise = (frame - 2.0).max(0.0) / (lag as f32 - 2.0).max(6.0);
+            at("Land", frame.min(2.0) + 12.0 * rise, 2)
+        }
         Action::Air => {
             let mut s = if f.fast_fall {
                 at("FastFall", 0.0, 4)?
@@ -405,8 +518,12 @@ impl Playing {
         if self.id != s.id {
             (self.id, self.left) = (s.id, s.into);
         }
-        // An even walk from where he was to a clip that is moving already: there on the last of these frames.
-        let k = 1.0 / self.left.max(1) as f32;
+        let left = self.left as f32;
+        let k = if self.left > 1 && f.action == Action::Idle {
+            1.0 - smooth(left - 1.0, s.into as f32) / smooth(left, s.into as f32)
+        } else {
+            1.0 / left.max(1.0)
+        };
         self.left = self.left.saturating_sub(1);
         self.turns = if self.weight > 0.0 {
             mix(&self.turns, &s.turns, k)
@@ -421,6 +538,19 @@ impl Playing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn palms_never_fold_back_onto_the_forearm() {
+        let bones = crate::data::skeleton(Kind::Third).0;
+        for clip in THIRD.iter() {
+            for (turns, _) in &clip.frames {
+                for (hand, bone) in turns[12..14].iter().zip([Bone::LowerArmL, Bone::LowerArmR]) {
+                    let axis = bones[bone as usize].dir;
+                    assert!(axis.dot(*hand * axis) > 0.4, "{} {bone:?}", clip.name);
+                }
+            }
+        }
+    }
 
     #[test]
     fn every_clip_is_there_and_as_long_as_its_move() {

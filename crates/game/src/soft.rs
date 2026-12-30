@@ -51,6 +51,9 @@ struct Bead {
     down: f32,
     pos: Vec3,
     old: Vec3,
+    target: Vec3,
+    fixed: Vec3,
+    hold: Transform,
     /// How close to each thigh it may come, as a share of how thick that is there.
     fit: [f32; 2],
     /// Which side of each thigh it belongs on, as the model was made.
@@ -64,11 +67,22 @@ struct Bead {
 }
 
 impl Bead {
+    fn lift(&mut self, leg: &Leg, s: usize) {
+        let out = leg.turn * self.side[s];
+        let (d, t) = leg.off(self.pos);
+        let thick = leg.thick(out, t);
+        if d.length_squared() < 4.0 * thick * thick {
+            let margin = thick * leg.lift * self.fit[s] * 0.35;
+            self.pos += out * (margin - d.dot(out)).max(0.0);
+        }
+        self.pos += leg.push(self.pos, self.fit[s]);
+    }
+
     /// It hangs on a body, so it can be lifted off that but not pressed into it.
-    fn stay_out(&mut self, hangs: Vec3, turn: Quat) {
+    fn stay_out(&mut self) {
         if self.stuff == Stuff::Knit {
-            let out = turn * self.out;
-            let deep = (hangs - self.pos).dot(out) - 0.02;
+            let out = self.hold.rotation * self.out;
+            let deep = (self.target - self.pos).dot(out);
             self.pos += out * deep.max(0.0);
         }
     }
@@ -81,8 +95,7 @@ pub struct Soft {
     owned: Vec<bool>,
     /// Which way each leg is away from the other.
     out: [f32; 2],
-    /// Where the body was, and for each bead the bone its chain grows from.
-    was: Option<(Transform, Vec<Transform>)>,
+    was: Option<Vec3>,
     left: f32,
 }
 
@@ -94,6 +107,8 @@ struct Leg {
     turn: Quat,
     /// Which way is away from the other leg.
     out: f32,
+    /// A raised thigh lifts the hem relative to the pelvis, even upside down.
+    lift: f32,
 }
 
 impl Leg {
@@ -126,7 +141,10 @@ impl Leg {
         let l = d.length();
         // Straight through the middle there is no way out but ahead.
         let way = if l > 1e-3 { d / l } else { self.turn * Vec3::NEG_Z };
-        way * (self.thick(way, t) * fit - l).max(0.0)
+        let front = (self.turn * Vec3::NEG_Z).dot(way).max(0.0);
+        // The knit lies inside the chains at folds, most of all down the front.
+        let clearance = 0.005 + t * front * (0.018 + 0.035 * self.lift);
+        way * ((self.thick(way, t) + clearance) * fit - l).max(0.0)
     }
 }
 
@@ -145,6 +163,7 @@ impl Soft {
                 knee: plan[l[s][1]].pos,
                 turn: Quat::IDENTITY,
                 out: (plan[l[s][0]].pos.x - plan[l[1 - s][0]].pos.x).signum(),
+                lift: 0.0,
             })
         });
         let mut beads: Vec<Bead> = vec![];
@@ -170,6 +189,9 @@ impl Soft {
                         down,
                         pos: rest,
                         old: rest,
+                        target: rest,
+                        fixed: plan[root].pos,
+                        hold: Transform::IDENTITY,
                         fit,
                         side,
                         next: None,
@@ -224,29 +246,28 @@ impl Soft {
             return;
         }
         // Beads live in the world, so that turning and stopping throw them about.
-        let target: Vec<Vec3> = self.beads.iter().map(|b| *whole * posed[b.bone].pos).collect();
-        let fixed: Vec<Vec3> = self.beads.iter().map(|b| *whole * posed[b.root].pos).collect();
-        let holds: Vec<Transform> = self
-            .beads
-            .iter()
-            .map(|b| {
-                let up = posed[plan[b.root].parent.unwrap_or(b.root)];
-                *whole * Transform::from_translation(up.pos).with_rotation(up.turn)
-            })
-            .collect();
-        let was = self.was.replace((*whole, holds.clone()));
-        let Some((_, was)) = was.filter(|w| w.0.translation.distance(whole.translation) < 1.5) else {
-            for (b, t) in self.beads.iter_mut().zip(&target) {
-                (b.pos, b.old) = (*t, *t);
-            }
-            return;
-        };
+        let carried = self.was.is_some_and(|p| p.distance(whole.translation) < 1.5);
+        self.was = Some(whole.translation);
         // They are carried along by the body, all but a little. Otherwise a dash, at Melee's speeds,
         // would leave them standing in the air. It is the hips or the head that carry them: those drop in a
         // crouch while the body as a whole goes nowhere.
-        for ((b, now), was) in self.beads.iter_mut().zip(&holds).zip(&was) {
+        for b in &mut self.beads {
+            let up = posed[plan[b.root].parent.unwrap_or(b.root)];
+            let was = b.hold;
+            b.hold = *whole * Transform::from_translation(up.pos).with_rotation(up.turn);
+            b.target = *whole * posed[b.bone].pos;
+            if b.from.is_none() {
+                b.fixed = *whole * posed[b.root].pos;
+            }
+            if !carried {
+                (b.pos, b.old) = (b.target, b.target);
+                continue;
+            }
+            if b.hold == was {
+                continue;
+            }
             let back = was.compute_affine().inverse();
-            let carry = |p: Vec3| *now * back.transform_point3(p);
+            let carry = |p: Vec3| b.hold * back.transform_point3(p);
             let lag = if dt > 0.0 { b.stuff.lag() } else { 0.0 };
             let (p, o) = (carry(b.pos), carry(b.old));
             let left = (b.pos - p) * lag;
@@ -254,38 +275,90 @@ impl Soft {
         }
         self.left = (self.left + dt).min(0.1);
         let legs = self.legs.map(|l| {
+            let up = plan[l[0][0]].parent.map_or(Vec3::Y, |p| posed[p].turn * Vec3::Y);
             [0, 1].map(|s| Leg {
                 hip: *whole * posed[l[s][0]].pos,
                 knee: *whole * posed[l[s][1]].pos,
                 turn: whole.rotation * posed[l[s][0]].turn,
                 out: self.out[s],
+                lift: up.dot(posed[l[s][0]].turn * Vec3::NEG_Z).max(0.0),
             })
         });
+        if let Some(legs) = legs {
+            // Where the knit blends into the waist, a high knee can lift even its anchor.
+            let back = whole.compute_affine().inverse();
+            for b in self.beads.iter_mut().filter(|b| b.from.is_none() && b.stuff == Stuff::Knit) {
+                let up = b.hold.rotation * Vec3::Y;
+                let rise = legs
+                    .iter()
+                    .map(|leg| leg.push(b.target, 1.0).dot(up) * leg.lift)
+                    .fold(0.0, f32::max);
+                b.fixed += up * rise.min(b.len);
+                posed[b.root].pos = back.transform_point3(b.fixed);
+            }
+        }
+        let frozen = self.left < 1.0 / RATE;
         while self.left >= 1.0 / RATE {
             self.left -= 1.0 / RATE;
-            self.once(&target, &fixed, legs, plan, posed, whole);
+            self.once();
+            self.fit(legs.as_ref(), whole.scale.y, false);
         }
-        self.turn(plan, posed, whole);
+        if let Some(legs) = legs {
+            if frozen {
+                // Fit this picture without advancing the simulation in hitstop or between steps.
+                for b in &self.beads {
+                    posed[b.bone].pos = b.pos;
+                }
+                self.fit(Some(&legs), whole.scale.y, true);
+            }
+            for b in self.beads.iter_mut().filter(|b| b.stuff == Stuff::Knit) {
+                let before = b.pos;
+                for _ in 0..3 {
+                    for (s, leg) in legs.iter().enumerate() {
+                        b.lift(leg, s);
+                    }
+                    b.stay_out();
+                }
+                if !frozen {
+                    b.old += b.pos - before;
+                }
+            }
+        }
+        self.turn(plan, posed, whole, frozen && legs.is_some());
     }
 
-    fn once(&mut self, target: &[Vec3], fixed: &[Vec3], legs: Option<[Leg; 2]>, plan: &[Rest], posed: &[Posed], whole: &Transform) {
-        let turns: Vec<Quat> = self
-            .beads
-            .iter()
-            .map(|b| whole.rotation * plan[b.root].parent.map_or(Quat::IDENTITY, |p| posed[p].turn))
-            .collect();
-        for (b, target) in self.beads.iter_mut().zip(target) {
+    fn once(&mut self) {
+        for b in &mut self.beads {
             let (back, keep) = b.stuff.feel();
             // Its shape already allows for hanging straight down, so weight only counts when tilted.
-            let up = plan[b.root].parent.map_or(Quat::IDENTITY, |p| posed[p].turn);
-            let weight = Vec3::NEG_Y - whole.rotation * up * Vec3::NEG_Y;
+            let weight = Vec3::NEG_Y - b.hold.rotation * Vec3::NEG_Y;
             let speed = (b.pos - b.old) * keep;
             b.old = b.pos;
             b.pos += speed + weight * (9.8 / (RATE * RATE));
-            b.pos += (*target - b.pos) * back;
+            b.pos += (b.target - b.pos) * back;
         }
+    }
+
+    fn lift(&mut self, i: usize, legs: &[Leg; 2]) {
+        for (s, leg) in legs.iter().enumerate() {
+            let b = &mut self.beads[i];
+            b.lift(leg, s);
+            let (half, others) = (b.half, [b.next.map(|n| n.0), b.from]);
+            for (j, fit) in others.into_iter().zip(half).filter_map(|(j, h)| Some((j?, h[s]))) {
+                let mid = (self.beads[i].pos + self.beads[j].pos) * 0.5;
+                let push = leg.push(mid, fit);
+                self.beads[i].pos += push;
+                self.beads[j].pos += push;
+            }
+        }
+    }
+
+    fn fit(&mut self, legs: Option<&[Leg; 2]>, scale: f32, frozen: bool) {
         for _ in 0..5 {
             for i in 0..self.beads.len() {
+                if frozen && self.beads[i].stuff == Stuff::Hair {
+                    continue;
+                }
                 // The hem stays one piece.
                 if let Some((j, len)) = self.beads[i].next {
                     let d = self.beads[j].pos - self.beads[i].pos;
@@ -295,31 +368,14 @@ impl Soft {
                     self.beads[j].pos -= fix;
                 }
                 if let Some(legs) = legs.filter(|_| self.beads[i].stuff == Stuff::Knit) {
-                    for (s, leg) in legs.iter().enumerate() {
-                        let b = &mut self.beads[i];
-                        // What was in front of a leg ends up on top of it, however fast it rises.
-                        let out = leg.turn * b.side[s];
-                        let (d, t) = leg.off(b.pos);
-                        if d.dot(out) < 0.0 && d.length() < leg.thick(out, t) * 2.0 {
-                            b.pos -= out * d.dot(out);
-                        }
-                        b.pos += leg.push(b.pos, b.fit[s]);
-                        // Nor may the knit cut through it between two of them.
-                        let (half, others) = (b.half, [b.next.map(|n| n.0), b.from]);
-                        for (j, fit) in others.into_iter().zip(half).filter_map(|(j, h)| Some((j?, h[s]))) {
-                            let mid = (self.beads[i].pos + self.beads[j].pos) * 0.5;
-                            let push = leg.push(mid, fit);
-                            self.beads[i].pos += push;
-                            self.beads[j].pos += push;
-                        }
-                    }
+                    self.lift(i, legs);
                 }
-                self.beads[i].stay_out(target[i], turns[i]);
+                self.beads[i].stay_out();
                 let b = &self.beads[i];
-                let from = b.from.map_or(fixed[i], |f| self.beads[f].pos);
-                let (len, give) = (b.len * whole.scale.y, b.stuff.give());
+                let from = b.from.map_or(b.fixed, |f| self.beads[f].pos);
+                let (len, give) = (b.len * scale, b.stuff.give());
                 let b = &mut self.beads[i];
-                b.pos = target[i] + (b.pos - target[i]).clamp_length_max(b.down * whole.scale.y * give);
+                b.pos = b.target + (b.pos - b.target).clamp_length_max(b.down * scale * give);
                 // Knit stretches a little.
                 let d = b.pos - from;
                 let l = d.length();
@@ -331,30 +387,27 @@ impl Soft {
                 b.pos = from + d.normalize_or(Vec3::NEG_Y) * long;
             }
         }
-        // Whatever else pulls at it, it never ends up inside.
-        if let Some(legs) = legs {
-            for (i, b) in self.beads.iter_mut().enumerate().filter(|(_, b)| b.stuff == Stuff::Knit) {
-                for _ in 0..3 {
-                    for (s, leg) in legs.iter().enumerate() {
-                        b.pos += leg.push(b.pos, b.fit[s]);
-                    }
-                    b.stay_out(target[i], turns[i]);
-                }
-            }
-        }
     }
 
     /// Point each bone at the bead that hangs from it.
-    fn turn(&self, plan: &[Rest], posed: &mut [Posed], whole: &Transform) {
+    fn turn(&mut self, plan: &[Rest], posed: &mut [Posed], whole: &Transform, frozen: bool) {
         let back = whole.compute_affine().inverse();
-        for b in &self.beads {
+        for b in &mut self.beads {
             let up = plan[b.bone].parent.unwrap_or(b.root);
             let to = back.transform_point3(b.pos) - posed[up].pos;
             let stiff = posed[up].turn * (plan[b.bone].pos - plan[up].pos);
             let turn = Quat::from_rotation_arc(stiff.normalize_or(Vec3::Y), to.normalize_or(Vec3::Y)) * posed[up].turn;
             posed[up].turn = turn;
             posed[b.bone].turn = turn;
+            if frozen {
+                b.pos = posed[b.bone].pos;
+            }
             posed[b.bone].pos = to + posed[up].pos;
+            if b.stuff == Stuff::Knit {
+                // A shortened link must take the knit over the knee with it, but leave the back hanging.
+                let shortest = (0.8 + b.out.z * 0.4).clamp(0.7, 1.0);
+                posed[up].size = (to.length() / b.len).clamp(shortest, 1.0);
+            }
         }
     }
 }
@@ -412,12 +465,31 @@ mod tests {
             knee: posed[4].pos,
             turn: posed[3].turn,
             out: 1.0,
+            lift: 1.0,
         };
         assert!(
             leg.push(posed[front].pos, 0.9).length() < 0.02,
             "{}",
             leg.push(posed[front].pos, 0.9)
         );
+    }
+
+    #[test]
+    fn a_knee_lifts_the_hem_even_during_hitstop() {
+        let (names, plan) = doll();
+        let mut soft = Soft::new(&names, &plan);
+        soft.step(&plan, &mut stiff(&plan), &Transform::IDENTITY, 1.0 / 60.0);
+        let mut posed = stiff(&plan);
+        posed[4].pos = Vec3::new(0.1, 1.02, -0.45);
+        posed[3].turn = Quat::from_rotation_x(1.6);
+        let mut again = posed.clone();
+        soft.step(&plan, &mut posed, &Transform::IDENTITY, 0.0);
+        soft.step(&plan, &mut again, &Transform::IDENTITY, 0.0);
+        let front = names.iter().position(|n| n == "skirt_5_3").unwrap();
+        assert!(posed[front].pos.y > 1.0, "{}", posed[front].pos);
+        for (a, b) in posed.iter().zip(again) {
+            assert!(a.pos.distance(b.pos) < 1e-5, "drift in hitstop: {} to {}", a.pos, b.pos);
+        }
     }
 
     #[test]

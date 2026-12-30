@@ -79,7 +79,7 @@ for s in (-1, 1):
     MID = .285
     across([(R - .030, W + .004)] + [(R - .012, W + .004)] + arc(W + .010, MID - .006) + [(math.sqrt(R * R - MID * MID) - .016, MID - .004)], SHELL, s, "shell")
     across(arc(MID - .012, MID + .012, R - .012, 4), GAP, s, "groove")
-    across([(math.sqrt(R * R - MID * MID) - .016, MID + .004)] + arc(MID + .006, HUB) + [(math.sqrt(R * R - HUB * HUB) - .02, HUB)], PANEL, s, "ring")
+    across([(math.sqrt(R * R - MID * MID) - .022, MID + .004)] + arc(MID + .006, HUB) + [(math.sqrt(R * R - HUB * HUB) - .02, HUB)], PANEL, s, "ring")
     # The hub: a steel lip, a lit ring, and a cap with a hollow in it.
     e = math.sqrt(R * R - HUB * HUB)
     across([(e - .004, HUB - .01), (e - .004, HUB + .010), (e - .012, HUB + .015), (e - .026, HUB + .012), (e - .030, HUB - .01)], STEEL, s, "lip")
@@ -120,7 +120,8 @@ N = 30
 for i in range(N):
     for s in (-1, 1):
         a = (i + (.25 if s > 0 else -.25)) * 360 / N
-        m = at(a, s * .054, .483) @ Matrix.Rotation(math.radians(24 * s), 4, "Z")
+        # The belt is cylindrical, so keep the whole tread parallel to the axle.
+        m = at(a, 0, R + .006) @ Matrix.Translation((s * .054, 0, 0)) @ Matrix.Rotation(math.radians(24 * s), 4, "Z")
         P(box("lug", (.092, .034, .030), (0, 0, 0), RUBBER, .005, m, bone=B))
 
 # --- the head --------------------------------------------------------------------
@@ -128,7 +129,7 @@ for i in range(N):
 H = Vector((0, .08, 1.25))
 P(lathe("collar", [(.0, -.05), (.185, -.05), (.196, -.02), (.196, .006), (.186, .016), (0, .016)], DARK, H, 64, bone="neck_01"))
 dome = smooth_profile([(.178, .010), (.186, .035), (.180, .085), (.150, .135), (.095, .168), (0, .182)], 8)
-P(lathe("dome", dome, SHELL, H, 80, scale=(1, .95), bone="head", angle=60))
+P(lathe("dome", [(0, .010)] + dome, SHELL, H, 80, scale=(1, .95), bone="head", angle=60))
 P(lathe("brim", [(.180, .008), (.192, .012), (.194, .022), (.186, .028), (.178, .026)], STEEL, H, 80, scale=(1, .95), bone="head"))
 
 
@@ -139,7 +140,7 @@ def on_head(deg, z, lift=0.0):
         t = math.radians(90 - d)
         return H + Vector((r * math.cos(t), .95 * r * math.sin(t), h))
     p = spot(deg, z)
-    x = (spot(deg - 1, z) - p).normalized()
+    x = (spot(deg - 1, z) - spot(deg + 1, z)).normalized()
     y = (spot(deg, z + .01) - p).normalized()
     n = x.cross(y).normalized()
     return Matrix.Translation(p + n * lift) @ Matrix((x, n.cross(x), n)).transposed().to_4x4()
@@ -159,7 +160,7 @@ for a, b in zip(rows, rows[1:]):
 bm.faces.new(rows[0]), bm.faces.new(rows[-1])
 P(_finish(bm, "glass", GLASS, bone="head", angle=50))
 for s in (-1, 1):
-    m = on_head(s * 22, .078, .0165)
+    m = on_head(s * 22, .078, .011)
     pill = [(.0125 * math.cos(t) , .021 * math.sin(t)) for t in [math.tau * i / 28 for i in range(28)]]
     P(plate("eye", pill, .006, CORE, m, .0015, bone="head"))
     m = on_head(s * 90, .062)
@@ -207,14 +208,14 @@ for s, side in ((-1, "l"), (1, "r")):
     tube(el + d * .03, ha - d * .035, .072, .086, SHELL, L, .010, "sleeve")
     P(rod("band", el + d * .10, el + d * .122, .0935, PANEL, bevel=.004, segs=36, bone=L))
     P(rod("lit", ha - d * .062, ha - d * .050, .0885, CORE, segs=36, bone=L))
-    P(rod("wrist", ha - d * .036, ha - d * .010, .070, STEEL, bevel=.005, segs=32, bone=L))
+    P(rod("wrist", ha - d * .036, ha + d * .002, .070, STEEL, bevel=.005, segs=32, bone=L))
     # A mitt: a palm, three thick fingers and a thumb.
     up = Vector((0, 0, 1))
     w = d.cross(up).normalized()
     up = w.cross(d).normalized()
     hand = Matrix.Translation(ha) @ Matrix((w, d, up)).transposed().to_4x4()
-    P(box("palm", (.128, .100, .082), (0, .046, 0), DARK, .022, hand, bone=F))
-    P(box("back", (.092, .074, .016), (0, .044, .044), SHELL, .006, hand, bone=F))
+    P(box("palm", (.128, .100, .082), (0, 0, 0), DARK, .022, hand @ Matrix.Translation((0, .046, 0)), bone=F))
+    P(box("back", (.092, .074, .016), (0, 0, 0), SHELL, .006, hand @ Matrix.Translation((0, .044, .044)), bone=F))
     for i in (-1, 0, 1):
         k = [hand @ Vector(v) for v in ((i * .043, .090, .010), (i * .046, .142, .004), (i * .044, .166, -.036))]
         P(ball("knuckle", k[0], .0255, STEEL, bone=F))
@@ -243,7 +244,8 @@ for s, side in ((-1, "l"), (1, "r")):
     bm = bmesh.new()
     rings = []
     for y, hw, top in st:
-        ring = [(-hw, .030), (-hw, top * .55), (-hw * .82, top * .84), (-hw * .40, top), (hw * .40, top), (hw * .82, top * .84), (hw, top * .55), (hw, .030)]
+        shoulder = .030 + (top - .030) * .4
+        ring = [(-hw, .030), (-hw, shoulder), (-hw * .82, top * .84), (-hw * .40, top), (hw * .40, top), (hw * .82, top * .84), (hw, shoulder), (hw, .030)]
         rings.append([bm.verts.new((x + q, y, z)) for q, z in ring])
     for A, Q in zip(rings, rings[1:]):
         for k in range(8):

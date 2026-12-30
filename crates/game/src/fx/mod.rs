@@ -4,7 +4,7 @@
 mod bubble;
 mod hole;
 
-use crate::rig::{Body, Rig};
+use crate::rig::{Body, Cast, Rig};
 use crate::{Happened, Match, Tick, Undone};
 use bevy::prelude::*;
 use dreamland_engine::fx::batch::{self, Batch};
@@ -20,7 +20,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(FixedUpdate, collect.in_set(Tick).after(crate::tick))
         .add_systems(
             PostUpdate,
-            (aim, (swings, draw, lights).run_if(resource_exists::<Match>))
+            (aim, shadows, (swings, draw, lights).run_if(resource_exists::<Match>))
                 .chain()
                 .before(batch::upload),
         )
@@ -850,6 +850,64 @@ fn aim(mut b: ResMut<Batch>, cam: Single<&Transform, With<Camera3d>>) {
     b.look_from(&cam);
 }
 
+fn shadows(cast: Res<Cast>, mut batch: ResMut<Batch>, rigs: Query<(&Body, &Rig, &Transform, &Visibility)>) {
+    for (body, rig, root, visibility) in &rigs {
+        let Some(a) = cast.actors.get(body.who) else { continue };
+        if *visibility == Visibility::Hidden {
+            continue;
+        }
+        let at = root.translation;
+        let stage = &a.f.arena;
+        let floor = if a.live {
+            stage.floor(at)
+        } else if a.f.grounded {
+            at.y
+        } else {
+            continue;
+        };
+        let height = at.y - floor;
+        if !(-0.05..4.0).contains(&height) {
+            continue;
+        }
+        let tangent = |v: Vec3| v.with_y(flat(v).dot(a.slope));
+        let right = tangent(*root.right());
+        let ahead = tangent(*root.forward());
+        let mut shade = |p: Vec3, width: f32, length: f32, opacity: f32| {
+            // Keep the shade inside the edge of the surface it falls on.
+            let gap = if !a.live || stage.walled {
+                length
+            } else if floor == 0.0 {
+                stage.radius - flat(p).length()
+            } else {
+                stage
+                    .platforms
+                    .iter()
+                    .filter(|d| d.at.y == floor)
+                    .map(|d| d.radius - flat(p - d.at).length())
+                    .fold(0.0, f32::max)
+            };
+            if gap > 0.0 {
+                let scale = (gap / length).min(1.0);
+                let center = at.with_y(floor + 0.012) + tangent(p - at);
+                batch.shadow(
+                    center,
+                    right * width * scale,
+                    ahead * length * scale,
+                    opacity * root.scale.y.min(1.0),
+                );
+            }
+        };
+        let spread = 1.0 + height * 0.15;
+        shade(at, 0.83 * spread, 1.02 * spread, 0.42 * (1.0 - height * 0.25) / spread);
+        for (toe, _) in rig.tips[2..].iter().flatten() {
+            let lift = toe.y - floor - flat(*toe - at).dot(a.slope);
+            if lift < 0.22 {
+                shade(*toe - ahead * 0.10, 0.25, 0.44, 0.64 * (1.0 - lift.max(0.0) / 0.22));
+            }
+        }
+    }
+}
+
 /// Which limbs do the hitting: left and right hand, left and right foot.
 fn limbs(kind: Kind, m: Move) -> [bool; 4] {
     use Move::*;
@@ -895,14 +953,16 @@ fn swings(m: Res<Match>, time: Res<Time>, mut fx: ResMut<Effects>, mut batch: Re
     for (b, rig) in &rigs {
         let Some(f) = m.fight.fighters.get(b.who) else { continue };
         let s = &mut fx.swings[b.who];
-        if f.hitlag == 0 && !m.paused {
+        if f.hitlag == 0 && !m.still() {
             s.clock += time.delta_secs() * 60.0;
         }
         let now = s.clock;
         let data = f.move_data();
         if data.map(|d| d.0) != s.m {
             s.m = data.map(|d| d.0);
-            s.limbs = default();
+            for line in &mut s.limbs {
+                line.clear();
+            }
         }
         for l in &mut s.limbs {
             l.retain(|p| now - p.2 < KEEP);
@@ -936,17 +996,28 @@ fn swings(m: Res<Match>, time: Res<Time>, mut fx: ResMut<Effects>, mut batch: Re
             let Some((tip, mid)) = rig.tips[i] else { continue };
             let line = &mut s.limbs[i];
             // Two points for each tick are plenty, however many pictures there are. The last one keeps up.
-            if on && live && line.len() > 1 && now - line[line.len() - 2].2 < 0.5 {
-                line.pop();
-            }
-            if on && live && line.last().is_none_or(|p| p.2 < now) {
-                line.push((tip, mid, now));
+            if on && live && !m.still() {
+                if line.len() > 1 && now - line[line.len() - 2].2 < 0.5 {
+                    line.pop();
+                }
+                if let Some(end) = line.last_mut()
+                    && end.2 == now
+                {
+                    *end = (tip, mid, now);
+                } else {
+                    line.push((tip, mid, now));
+                }
             }
             if line.len() < 2 {
                 continue;
             }
             // Round the corners between frames.
-            let mut points = vec![];
+            let mut sheet = Vec::with_capacity(4 * (line.len() - 1) + 1);
+            let mut sweep = |a: Vec3, b: Vec3, t: f32| {
+                let fade = (1.0 - (now - t) / KEEP).clamp(0.0, 1.0);
+                let edge = a + (a - b) * 0.09;
+                sheet.push((edge, edge.lerp(b, fade * 0.82), tint * (fade * fade)));
+            };
             for k in 0..line.len() - 1 {
                 let at = |j: isize| line[(k as isize + j).clamp(0, line.len() as isize - 1) as usize];
                 let (p0, p1, p2, p3) = (at(-1), at(0), at(1), at(2));
@@ -955,21 +1026,15 @@ fn swings(m: Res<Match>, time: Res<Time>, mut fx: ResMut<Effects>, mut batch: Re
                     let curve = |a: Vec3, b: Vec3, c: Vec3, d: Vec3| {
                         0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t + (3.0 * b - a - 3.0 * c + d) * t * t * t)
                     };
-                    points.push((
+                    sweep(
                         curve(p0.0, p1.0, p2.0, p3.0),
                         curve(p0.1, p1.1, p2.1, p3.1),
                         p1.2 + (p2.2 - p1.2) * t,
-                    ));
+                    );
                 }
             }
-            points.push(*line.last().unwrap());
-            let sheet: Vec<_> = points
-                .into_iter()
-                .map(|(a, b, t)| {
-                    let fade = (1.0 - (now - t) / KEEP).clamp(0.0, 1.0);
-                    (a + (a - b) * 0.12, a.lerp(b, 0.35 + 0.65 * fade), tint * (fade * fade))
-                })
-                .collect();
+            let (end, joint, tick) = line[line.len() - 1];
+            sweep(end, joint, tick);
             batch.swoosh(&sheet);
             if electric && live {
                 // Lightning torn off the edge of the swing.

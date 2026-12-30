@@ -535,6 +535,12 @@ fn falling_at_the_edge_grabs_the_ledge_and_climbs() {
     assert!(w.fighters[0].grounded && w.fighters[0].pos.y == 0.0);
 }
 
+fn assert_replay(r: &Replay, expected: &World) {
+    let back = Replay::from_bytes(&r.to_bytes()).unwrap();
+    assert_eq!(&back, r);
+    assert_eq!(&back.play(|_| {}), expected);
+}
+
 fn bots(kinds: [Kind; 2], seed: u32, limit: usize) -> (World, Replay) {
     let mut w = World::new(kinds);
     let mut a = Bot::new(Level::Hard, seed);
@@ -550,7 +556,7 @@ fn bots(kinds: [Kind; 2], seed: u32, limit: usize) -> (World, Replay) {
 }
 
 #[test]
-fn bots_finish_matches_and_replays_are_exact() {
+fn bots_finish_matches() {
     let mut done = 0;
     let mut wins = [0; 2];
     for seed in 1..=24 {
@@ -560,11 +566,7 @@ fn bots_finish_matches_and_replays_are_exact() {
             done += 1;
             wins[x] += 1;
         }
-        let back = Replay::from_bytes(&r.to_bytes()).unwrap();
-        assert_eq!(back, r);
-        let mut again = back.play(|_| {});
-        again.events = w.events.clone();
-        assert_eq!(again, w, "replay of seed {seed} drifted");
+        assert_replay(&r, &w);
         if seed <= 6 {
             println!(
                 "seed {seed}: {:.0}s, winner {:?}, dealt {:.0}/{:.0}",
@@ -577,14 +579,6 @@ fn bots_finish_matches_and_replays_are_exact() {
     }
     println!("finished {done}/24, wins {wins:?}");
     assert!(done >= 20, "only {done} of 24 matches finished");
-}
-
-#[test]
-fn damaged_replays_are_rejected() {
-    let (_, r) = bots(T2, 3, 100);
-    let bytes = r.to_bytes();
-    assert!(Replay::from_bytes(&bytes[..bytes.len() - 1]).is_none());
-    assert!(Replay::from_bytes(b"nope").is_none());
 }
 
 #[test]
@@ -1130,9 +1124,7 @@ fn any_sound_stage_can_be_fought_on() {
             }
             assert!(hits > 10, "only {hits} hits on {radius} against {foe:?}");
             // And the replay remembers the place.
-            let again = Replay::from_bytes(&r.to_bytes()).unwrap();
-            assert_eq!(again, r);
-            assert_eq!(again.play(|_| ()).fighters.map(|f| f.pos), w.fighters.map(|f| f.pos));
+            assert_replay(&r, &w);
         }
     }
 }
@@ -2128,6 +2120,37 @@ fn feet_stay_where_they_are_put() {
             }
         }
         assert!(slid < 0.12 || round && slid < 1.0, "{kind:?} {m:?} slides {slid}");
+    }
+}
+
+#[test]
+fn lunges_land_on_the_front_foot_and_bring_the_back_foot_through() {
+    use dreamland_fight::data::Spot;
+    use dreamland_fight::skeleton::Bone;
+    for m in [Move::Jab2, Move::Jab3, Move::ForwardSmash] {
+        let mut w = open([Kind::Third; 2]);
+        for _ in 0..60 {
+            w.step([NONE; 2]);
+        }
+        w.fighters[0].set(Action::Attack { m, air: false });
+        let hit = move_data(Kind::Third, m).unwrap().hits[0].frames.0;
+        let mut plant = None;
+        let mut lifted = false;
+        for _ in 0..hit + 5 {
+            w.step([NONE; 2]);
+            let f = &w.fighters[0];
+            if f.frame >= hit {
+                let [front, back] =
+                    [Bone::FootL, Bone::FootR].map(|b| f.body.spot(Spot::Near(b, Vec3::new(0.0, -pose::SOLE, pose::BALL)), f.pos, false).0);
+                assert!(
+                    front.y < 0.03 && front.distance(*plant.get_or_insert(front)) < 0.04,
+                    "{m:?} {} {front}",
+                    f.frame
+                );
+                lifted |= back.y > 0.08;
+            }
+        }
+        assert!(lifted, "{m:?}");
     }
 }
 

@@ -78,7 +78,9 @@ def hull(name, profile, segs, rough, seed, mat, loc=(0, 0, 0), fine=5):
             crag += (abs((layer % 1) - .5) * 2 - .5) * rough * .30 + noise.fractal(q * 5, .9, 2.1, 4) * rough * .16
             k = min(1, max(0, (profile[0][1] - z) / .8))
             out = Vector((p.x, p.y, 0)).normalized() if r > 1e-4 else Vector()
-            ring.append(bm.verts.new(p + (out + Vector((0, 0, -.35))) * (big + crag) * k + Vector(loc)))
+            # Noise at the narrow tips must not fold a ring through its own axis.
+            offset = max(.02 - r, (big + crag) * k)
+            ring.append(bm.verts.new(p + (out + Vector((0, 0, -.35))) * offset + Vector(loc)))
         rings.append(ring)
     for A, B in zip(rings, rings[1:]):
         for i in range(segs):
@@ -184,7 +186,7 @@ def stage():
         z = -2.4 - (8 - r) * .55
         rock.append(hull("spur", [(1.3, 0), (1.15, -.8), (.7, -2.4), (.12, -rnd.uniform(3.4, 5.6))], 26, .35, i * 3.7, ROCK,
                          (r * math.cos(a), r * math.sin(a), z)))
-    glow = [lathe("lamp", [(10.945, -.385), (10.965, -.37), (10.965, -.29), (10.945, -.275)], LIGHT, segs=160)]
+    glow = [lathe("lamp", [(10.925, -.385), (10.965, -.37), (10.965, -.29), (10.925, -.275)], LIGHT, segs=160)]
     top = join(parts, "stage_top")
     top = baked(top, 4096, .8, 1.6, nature.flagstone, .012)
     under = join(rock, "stage_rock")
@@ -221,8 +223,8 @@ def platform():
         parts.append(rib)
     top = join(parts, "platform_top")
     weather_bake(top, 2048, wear=.9, grime=.9, wear_width=.008, noise_scale=3)
-    lamp = join([lathe("lamp", [(2.275, -.148), (2.29, -.14), (2.29, -.11), (2.275, -.102)], LIGHT, segs=96),
-                 lathe("jet", [(0, -.665), (.42, -.655)], LIGHT, segs=48)], "platform_light")
+    lamp = join([lathe("lamp", [(2.265, -.148), (2.29, -.14), (2.29, -.11), (2.265, -.102)], LIGHT, segs=96),
+                 lathe("jet", [(0, -.665), (.42, -.655), (.42, -.63)], LIGHT, segs=48)], "platform_light")
     return [top, lamp]
 
 

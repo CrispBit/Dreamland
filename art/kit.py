@@ -163,7 +163,7 @@ def lump(name, seed, size, cuts, skin, inner, stretch=(1, 1, 1), keep=.45, wave=
     foot = min(v.co.z for v in bm.verts)
     for v in bm.verts:
         v.co.z -= foot
-    ob = _finish(bm, name, skin, angle=32)
+    ob = _finish(bm, name, skin, angle=32, recalc=False)
     if inner is not skin:
         ob.data.materials.append(inner)
     mod = ob.modifiers.new("thin", "DECIMATE")
@@ -241,13 +241,20 @@ def baked(ob, size, wear, scale, detail, edge=.006):
     co, mat = array("f", bytes(12 * len(me.vertices))), array("i", bytes(4 * len(me.polygons)))
     me.vertices.foreach_get("co", co)
     me.polygons.foreach_get("material_index", mat)
+    # Reversing a face changes both the bake and the cached mesh, but not its coordinates.
+    corners = array("i", bytes(4 * len(me.loops)))
+    me.loops.foreach_get("vertex_index", corners)
     source = inspect.getsource(nature).split("# --- weathering")[1] + inspect.getsource(weather_bake)
     if detail and detail.__module__ != "nature":
         source += inspect.getsource(detail)
     looks = [(m.name, m.get("wear"), *(tuple(s.default_value) if s.type == "RGBA" else s.default_value
               for s in (m.node_tree.nodes["Principled BSDF"].inputs[k] for k in ("Base Color", "Roughness", "Metallic")))) for m in me.materials]
-    key = hashlib.sha1(co.tobytes() + mat.tobytes() + repr((size, wear, scale, edge, looks, ob.get("seed"), os.environ.get("BAKE_SAMPLES"))).encode()
-                       + source.encode()).hexdigest()[:16]
+    digest = hashlib.sha1(co)
+    digest.update(corners)
+    digest.update(mat)
+    digest.update(repr((size, wear, scale, edge, looks, ob.get("seed"), os.environ.get("BAKE_SAMPLES"))).encode())
+    digest.update(source.encode())
+    key = digest.hexdigest()[:16]
     name = ob.name
     path = os.path.join(ROOT, ".cache", "bakes", f"{name}-{key}.blend")
     if os.path.exists(path):

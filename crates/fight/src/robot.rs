@@ -7,7 +7,7 @@
 use crate::data::MoveData;
 use crate::fighter::flat;
 use crate::num::Trig;
-use crate::pose::{Blow, Goal, Pose, SPIKE, airborne, smooth, stance};
+use crate::pose::{Blow, Goal, Pose, SPIKE, accent, airborne, smooth, stance};
 use crate::{Action, Fighter, Kind, Move, Vec3};
 use std::f32::consts::TAU;
 
@@ -264,26 +264,19 @@ pub fn attack(f: &Fighter, m: Move, d: &MoveData, t: f32) -> Goal {
     // The leap of the smash begins with its push, a frame before other blows.
     let leap = m == Move::ForwardSmash;
     let strike = first - if leap { 2.0 } else { 1.0 };
-    let mut pose = b.at(
-        &base,
-        frame.min(if frame < first { strike - 1.0 } else { frame }),
-        (first, last, d.iasa as f32),
-    );
+    let mut pose = b.at(&base, frame, (first, last, d.iasa as f32));
     if frame < strike && f.charge > 0 {
         let s = (t * 126.0).sine() * 0.010 * (1.0 + f.charge as f32 / 40.0);
         pose.hips.x += s;
         pose.chest.z += s * 2.0;
-    } else if frame >= strike && frame < first {
-        let k = if leap { (frame - strike + 1.0) * 0.4 } else { 0.45 };
+    } else if leap && frame >= strike && frame < first {
+        let k = (frame - strike + 1.0) * 0.4;
         pose = b.coil.lerp(&b.hit, k);
-        if leap {
-            // The shell is thrown back first, and the feet come off the floor.
-            pose.lean = Vec3::ZERO;
-            pose.chest.x = -0.9 * k;
-            pose.feet = b.coil.feet.map(|q| q + v(0.0, 0.45 * k, 0.5 * k));
-            pose.toes = [0.0; 2];
-        }
-    } else if m == Move::Rise && frame <= last {
+        pose.lean.x = -0.8 * k;
+        pose.chest.x = -0.3 * k;
+        pose.feet = b.coil.feet.map(|q| q.lerp(q.with_y(FLAT), k) + v(0.0, 0.10 * k, 0.22 * k));
+        pose.toes = [1.1 * k; 2];
+    } else if m == Move::Rise && frame >= first && frame <= last {
         pose = b.hit.lerp(&b.past, smooth((frame - first) / (last - first) - 0.4, 0.6));
     }
     let mut spin = Vec3::ZERO;
@@ -308,6 +301,15 @@ pub fn acting(f: &Fighter, t: f32) -> Option<Goal> {
     let rest = stance(f.kind, t);
     let mut p = rest;
     let rate = match f.action {
+        Action::Idle => {
+            let beat = t % 4.4;
+            let load = accent(beat - 0.36, 0.32, 0.14, 0.24);
+            let scan = accent(beat - 0.83, 0.22, 0.66, 0.31) - 0.65 * accent(beat - 1.92, 0.22, 0.36, 0.62);
+            let rock = (t * 2.0).sine();
+            p.hips += v(0.042 * scan, 0.024 * rock - 0.06 * load, 0.042 * rock - 0.052 * load);
+            p.chest += v(0.13 * load - 0.055 * rock, 0.30 * scan, -0.085 * scan);
+            0.18
+        }
         Action::Crouch => {
             p.hips.y = -0.42;
             p.chest = v(0.14 + (t * 4.0).cosine() * 0.015, 0.0, 0.0);

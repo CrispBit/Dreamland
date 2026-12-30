@@ -58,8 +58,10 @@ def apply_modifiers(ob):
         bpy.ops.object.modifier_apply(modifier=mod.name)
 
 
-def _finish(bm, name, mat, bevel=0.0, segments=2, bone=None, angle=35):
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+def _finish(bm, name, mat, bevel=0.0, segments=2, bone=None, angle=35, recalc=True):
+    bm.normal_update()
+    if recalc:
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     me = bpy.data.meshes.new(name)
     bm.to_mesh(me)
     bm.free()

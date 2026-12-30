@@ -260,7 +260,8 @@ gate += [box("mic_plate", (.10, .62, .62), (X - .17, GY, LOW + 7.55), FRAME, .03
          rod("mic", (X - .20, GY, LOW + 7.55), (X - .30, GY, LOW + 7.55), .19, STEEL, bevel=.02, segs=32),
          ball("mic_grille", (X - .28, GY, LOW + 7.55), .165, FRAME, (.5, 1, 1))]
 for k in range(-3, 4):
-    gate.append(rod("wire", (X - .37, GY - .15, LOW + 7.55 + k * .04), (X - .37, GY + .15, LOW + 7.55 + k * .04), .006, STEEL, segs=6))
+    z = LOW + 7.55 + k * .04
+    gate.append(cable("wire", [(X - d, GY + y, z) for d, y in ((.29, -.14), (.37, -.12), (.37, .12), (.29, .14))], .006, STEEL, sides=1, steps=4))
 
 # Crates up to the key. The last step needs the second jump.
 WOOD_SHEET = nature.wood_material()
@@ -434,7 +435,7 @@ for s in (-1, 1):
 # One slanted roof, high at the front, as drawn.
 slope = math.atan2(1.5, hd)
 rl = hd / math.cos(slope) + 1.7
-rc = Vector((0, HY + hd / 2 - .1, hh + .95))
+rc = Vector((0, HY + hd / 2 - .1, hh + .84))
 H(box("roof", (2 * hw + 1.3, rl, .14), rc, ROOF, .02, rot=Matrix.Rotation(-slope, 3, "X")))
 for i in range(16):
     x = -hw - .55 + i * (2 * hw + 1.1) / 15

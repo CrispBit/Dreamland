@@ -10,7 +10,7 @@ use dreamland_engine::toon::{Close, Stuff, Toon, ToonExt, ToonParams};
 use dreamland_fight::body::{Body as Flesh, yaw_of};
 use dreamland_fight::fighter::flat;
 use dreamland_fight::pose::Manner;
-use dreamland_fight::skeleton::{Bone as Named, Extra, Posed, Rest, Role, link, solve};
+use dreamland_fight::skeleton::{Bone as Named, Posed, Rest, Role, link, solve};
 use dreamland_fight::{Action, Fighter, Kind};
 
 pub fn plugin(app: &mut App) {
@@ -222,7 +222,7 @@ fn made_of(material: &str) -> Vec4 {
         "clothes_baked" => (Stuff::Painted, 2.5),
         "gloves_baked" => (Stuff::Leather, 0.62),
         "second_skin" => (Stuff::Skin, 1.4),
-        "robot_mesh_baked" => (Stuff::Paint, 6.1),
+        "robot_mesh_baked" | "flyer_mesh_baked" => (Stuff::Paint, 6.1),
         "ball_mesh_baked" => (Stuff::Paint, 6.8),
         _ => (Stuff::Nothing, 0.0),
     };
@@ -272,6 +272,8 @@ fn ready(
             base,
             extension: ToonExt {
                 params: ToonParams {
+                    rim: Vec4::new(0.46, 0.62, 0.94, 0.44),
+                    style: Vec4::new(0.36, 4.0, 0.0, 0.0),
                     close: name.map_or(Vec4::ZERO, |n| made_of(&n.0)),
                     ..default()
                 },
@@ -378,26 +380,23 @@ fn ready(
     for (i, axis, amount) in fingers {
         plan[i].role = Role::Finger(axis, amount);
     }
-    commands.entity(on.entity).insert((
-        Rig {
-            soft: Soft::new(&names, &plan),
-            posed: vec![Posed::REST; bones.len()],
-            bones,
-            plan,
-            hips,
-            body: Flesh::new(body.kind, Vec2::NEG_Y),
-            pos: default(),
-            fresh: true,
-            slip: Vec3::ZERO,
-            slope: Vec2::ZERO,
-            materials,
-            joints: vec![],
-            tips: default(),
-            hands,
-            gloves,
-        },
-        Visibility::Inherited,
-    ));
+    commands.entity(on.entity).insert(Rig {
+        soft: Soft::new(&names, &plan),
+        posed: vec![Posed::REST; bones.len()],
+        bones,
+        plan,
+        hips,
+        body: Flesh::new(body.kind, Vec2::NEG_Y),
+        pos: default(),
+        fresh: true,
+        slip: Vec3::ZERO,
+        slope: Vec2::ZERO,
+        materials,
+        joints: vec![],
+        tips: default(),
+        hands,
+        gloves,
+    });
 }
 
 fn animate(cast: Res<Cast>, mut rigs: Query<(&Body, &mut Rig)>) {
@@ -408,15 +407,14 @@ fn animate(cast: Res<Cast>, mut rigs: Query<(&Body, &mut Rig)>) {
         // Another model may come in while everybody is held still, and has to stand somewhere.
         let fresh = std::mem::take(&mut r.fresh);
         if cast.still && !fresh {
-            let y = &mut r.body;
-            (y.last, y.spin.0, y.yaw.0) = (y.now, y.spin.1, y.yaw.1);
-            (y.rotor.0, y.stretch.0) = (y.rotor.1, y.stretch.1);
-            y.clip.0 = y.clip.1;
             continue;
         }
         if a.live {
             r.body = f.body.clone();
         } else {
+            if fresh {
+                r.body = Flesh::new(b.kind, f.facing);
+            }
             r.body.tick(f, a.manner);
         }
         // If the past has changed, glide over to where they are instead of jumping there.
@@ -425,12 +423,12 @@ fn animate(cast: Res<Cast>, mut rigs: Query<(&Body, &mut Rig)>) {
             r.slip = Vec3::ZERO;
         }
         r.pos.1 = f.pos + r.slip;
-        if fresh {
-            let (yaw, now) = (yaw_of(f.facing), r.body.now);
-            (r.body.last, r.body.yaw) = (now, (yaw, yaw));
-        }
         if fresh || (r.pos.1 - r.pos.0).length() > 3.0 {
             r.pos.0 = r.pos.1; // respawned
+            let y = &mut r.body;
+            (y.last, y.spin.0, y.yaw.0) = (y.now, y.spin.1, y.yaw.1);
+            (y.rotor.0, y.stretch.0) = (y.rotor.1, y.stretch.1);
+            y.clip.0 = y.clip.1;
         }
         if cast.time < 2 {
             r.body.yaw = (yaw_of(f.facing), yaw_of(f.facing));
@@ -455,12 +453,15 @@ pub fn bend(
     mut transforms: Query<&mut Transform, Without<Camera3d>>,
     eye: Single<&Transform, With<Camera3d>>,
 ) {
-    let k = between.0;
+    let k = if cast.still { 1.0 } else { between.0 };
     // As much in a second at any frame rate.
     let settle = 1.0 - (-13.4 * time.delta_secs()).exp();
     let eye = eye.translation;
     for (e, b, mut rig, mut vis) in &mut rigs {
         let r = &mut *rig;
+        if r.fresh {
+            continue;
+        }
         let Some(a) = cast.actors.get(b.who) else {
             *vis = Visibility::Hidden;
             continue;
@@ -478,32 +479,25 @@ pub fn bend(
             }
         }
         let y = &r.body;
-        let mut p = y.last.lerp(&y.now, k);
-        // On a hill each foot finds its own height, and the hips come down so the lower one reaches.
         r.slope += (Vec2::new(a.slope.dot(a.f.right()), a.slope.dot(a.f.facing)) - r.slope) * settle;
-        for foot in &mut p.feet {
-            foot.y += r.slope.x * foot.x + r.slope.y * foot.z;
+        if r.slope.length_squared() < 1e-8 {
+            r.slope = Vec2::ZERO;
         }
-        p.hips.y -= r.slope.length() * 0.10;
-        let extra = Extra {
-            spin: y.spin.0.lerp(y.spin.1, k),
-            rotor: y.rotor.0 + (y.rotor.1 - y.rotor.0) * k,
-            phase: y.phase,
-            slope: r.slope,
-            clip: y.clip.0.between(&y.clip.1, k),
-        };
+        let (p, extra) = y.between(&a.f, k, r.slope);
         solve(&r.plan, r.hips, &p, &extra, &mut r.posed);
 
         // Through a wormhole they get smaller and smaller, about their middle, and bigger again.
         let there = (a.f.there.0 + (a.f.there.1 - a.f.there.0) * k).max(0.02);
-        let whole = Transform {
-            translation: r.pos.0.lerp(r.pos.1, k) + Vec3::Y * ((a.f.centre().y - a.f.pos.y) * (1.0 - there)),
+        let mut whole = Transform {
+            translation: r.pos.0.lerp(r.pos.1, k),
             rotation: Quat::from_rotation_y(y.yaw.0 + (y.yaw.1 - y.yaw.0) * k),
-            scale: y.stretch.0.lerp(y.stretch.1, k) * there,
+            scale: y.stretch.0.lerp(y.stretch.1, k),
         };
         // Cloth and hair hang still while a hit freezes the picture.
         let dt = if cast.still || a.f.hitlag > 0 { 0.0 } else { time.delta_secs() };
         r.soft.step(&r.plan, &mut r.posed, &whole, dt);
+        whole.translation.y += (a.f.centre().y - a.f.pos.y) * (1.0 - there);
+        whole.scale *= there;
 
         for (i, b) in r.bones.iter().enumerate() {
             let up = r.plan[i].parent;
@@ -514,28 +508,36 @@ pub fn bend(
             match up {
                 None => t.translation = r.posed[i].pos,
                 // Cloth stretches, so its joints are not always as far apart as in the model.
-                Some(q) if r.soft.owns(i) && r.soft.owns(q) => t.translation = pr.inverse() * (r.posed[i].pos - r.posed[q].pos) / ps,
+                Some(q) if r.soft.owns(i) => t.translation = pr.inverse() * (r.posed[i].pos - r.posed[q].pos) / ps,
                 _ => (),
             }
         }
         if let Ok(mut t) = transforms.get_mut(e) {
             *t = whole;
         }
-        r.tips = [Role::Fore(0), Role::Fore(1), Role::Calf(0), Role::Calf(1)].map(|role| {
+        r.tips = [Role::Hand(0), Role::Hand(1), Role::Foot(0), Role::Foot(1)].map(|role| {
             let i = r.plan.iter().position(|b| b.role == role)?;
-            let (b, at) = (&r.plan[i], &r.posed[i]);
-            // A little past the wrist or ankle, to the knuckles or toes.
-            let end = at.pos + at.turn * b.dir * b.len * 1.25;
-            Some((whole * end, whole * at.pos))
+            let mid = r.plan[i].parent?;
+            let at = r.posed[i];
+            let offset = match role {
+                Role::Hand(_) => r.plan[mid].dir * r.plan[mid].len * 0.25,
+                _ => {
+                    let leg = dreamland_fight::pose::legs(b.kind);
+                    Vec3::new(0.0, -leg.sole, -leg.ball)
+                }
+            };
+            let end = at.pos + at.turn * offset * at.size;
+            Some((whole * end, whole * r.posed[mid].pos))
         });
-        r.joints = r
-            .plan
-            .iter()
-            .zip(&r.posed)
-            .enumerate()
-            .filter(|(i, (b, _))| !matches!(b.role, Role::Finger(..) | Role::Root) && !r.soft.owns(*i))
-            .map(|(_, (_, p))| whole * p.pos)
-            .collect();
+        r.joints.clear();
+        r.joints.extend(
+            r.plan
+                .iter()
+                .zip(&r.posed)
+                .enumerate()
+                .filter(|(i, (b, _))| !matches!(b.role, Role::Finger(..) | Role::Root) && !r.soft.owns(*i))
+                .map(|(_, (_, p))| whole * p.pos),
+        );
     }
 }
 

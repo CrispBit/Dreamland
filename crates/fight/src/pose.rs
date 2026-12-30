@@ -1,4 +1,4 @@
-//! Animation. There are no clips: each action describes where the hands and feet should be, and
+//! Procedural animation. Each action describes where the hands and feet should be, and
 //! `skeleton.rs` bends the limbs to reach. It lives in this crate because hitboxes and hurtboxes ride on
 //! the bones: what you see is what hits.
 //!
@@ -298,13 +298,15 @@ fn steering(f: &Fighter, startled: bool, t: f32) -> Pose {
     let mut p = relaxed(t);
     let s = crate::Vec2::new(f.input.stick().dot(f.right), f.up);
     let press = if f.input.buttons != 0 { 0.02 } else { 0.0 };
-    p.hands = [v(-0.12, 1.16 + s.y * 0.015, 0.36), v(0.12, 1.16 - press, 0.36)];
+    let check = accent(t % 5.8 - 3.2, 0.18, 0.26, 0.34);
+    let pad = v(0.018 * s.x, 0.012 * (1.9 * t).sine() + 0.04 * check, -0.025 * check);
+    p.hands = [pad + v(-0.12, 1.16 + s.y * 0.015, 0.36), pad + v(0.12, 1.16 - press, 0.36)];
     p.feet = [v(-0.17, 0.08, 0.10), v(0.17, 0.08, -0.10)];
     p.fist = 0.6;
-    p.head.x = 0.02;
+    p.head.x = 0.02 + 0.28 * check;
     // Leans the way it should go, as everybody does.
-    p.chest = v(0.05, s.x * 0.10, s.x * 0.05);
-    p.hips.x = s.x * 0.03;
+    p.chest = v(0.05 + 0.04 * check, s.x * 0.10, s.x * 0.05);
+    p.hips.x += s.x * 0.03;
     if startled {
         p.chest.x = -0.16;
         p.head.x = 0.10;
@@ -537,16 +539,35 @@ impl Blow {
         if frame < first - 1.0 {
             // Gathered early, then it only sinks a little deeper until it lets go.
             let k = (frame / (first * 0.45).max(2.0)).min(1.0);
-            base.lerp(&self.coil, (1.0 - (1.0 - k) * (1.0 - k)) * (0.90 + 0.10 * frame / first))
+            let mut p = base.lerp(&self.coil, (1.0 - (1.0 - k) * (1.0 - k)) * (0.90 + 0.10 * frame / first));
+            if frame == first - 2.0 {
+                for (i, foot) in p.feet.iter_mut().enumerate() {
+                    if self.hit.feet[i].y > 0.5 {
+                        *foot = foot.lerp(self.hit.feet[i], 0.41);
+                    }
+                }
+            }
+            p
         } else if frame < first {
-            self.coil.lerp(&self.hit, 0.45)
+            let mut p = self.coil.lerp(&self.hit, 0.45);
+            p.chest = self.coil.chest.lerp(self.hit.chest, 0.32);
+            p.hands = std::array::from_fn(|i| self.coil.hands[i].lerp(self.hit.hands[i], 0.55));
+            for (i, foot) in p.feet.iter_mut().enumerate() {
+                if self.hit.feet[i].y > 0.5 {
+                    *foot = self.coil.feet[i].lerp(self.hit.feet[i], 0.90);
+                }
+            }
+            p
         } else if since <= 0.0 {
             self.hit.lerp(&self.past, 0.08 * (frame - first) / (last - first).max(1.0))
         } else if since <= go {
             let k = since / go;
             self.hit.lerp(&self.past, 0.08 + 0.92 * k * (2.0 - k))
         } else if since <= come {
-            self.past.lerp(&self.low, smooth(since - go, come - go))
+            let down = smooth(since - go, come - go);
+            let mut p = self.past.lerp(&self.low, down);
+            p.chest = self.past.chest.lerp(self.low.chest, down * down);
+            p
         } else {
             self.low.lerp(base, smooth(since - come, left - come))
         }
@@ -800,6 +821,10 @@ fn stand(p: &mut Pose) {
 pub fn smooth(at: f32, long: f32) -> f32 {
     let k = (at / long).clamp(0.0, 1.0);
     k * k * (3.0 - 2.0 * k)
+}
+
+pub(crate) fn accent(t: f32, rise: f32, hold: f32, fall: f32) -> f32 {
+    smooth(t, rise) - smooth(t - rise - hold, fall)
 }
 
 /// Walking, running and sprinting for people. `burst` is 1 at the very start of a dash.
@@ -1523,6 +1548,19 @@ fn figure(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
             }
             (rest, 0.2)
         }
+        Action::Idle if f.kind == Kind::Ball => {
+            let mut p = rest;
+            let beat = t % 3.8;
+            let dip = accent(beat - 0.55, 0.23, 0.05, 0.17);
+            let perk = accent(beat - 0.86, 0.15, 0.4, 0.58);
+            let turn = accent(beat - 0.9, 0.18, 0.45, 0.36) - accent(beat - 2.25, 0.33, 0.16, 0.54);
+            p.hips.y += 0.032 * (t * 3.5).sine() - 0.05 - 0.075 * dip + 0.065 * perk;
+            p.chest.z += 0.12 * turn;
+            p.head = v(0.32 * dip - 0.2 * perk, 0.64 * turn - p.chest.y, -0.18 * turn);
+            p.hands[0] += v(-0.09 * perk, 0.15 * perk - 0.095 * dip, 0.07 * turn);
+            p.hands[1] += v(0.055 * perk, -0.11 * turn, -0.07 * turn);
+            (p, 0.2)
+        }
         Action::Idle | Action::Out => (rest, if manner == Manner::Ready { 0.18 } else { 0.1 }),
         Action::Crouch => {
             let mut p = rest;
@@ -1624,10 +1662,17 @@ fn figure(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
             let (along, side) = (flat(f.vel).dot(f.facing) / 0.17, flat(f.vel).dot(f.right()) / 0.17);
             let mut p = air;
             p.lean = v(along.clamp(-0.6, 1.0) * 0.42, 0.0, side * 0.35);
+            let hover = 1.0 - along.abs().max(side.abs()).min(1.0);
+            let bank = accent(t % 4.6 - 1.25, 0.5, 0.24, 0.72) * hover;
+            let bob = (t * 4.0).sine();
+            p.hips.y = bob * (0.03 + 0.035 * hover) + 0.055 * bank;
+            p.chest += v(0.06 * (t * 4.0 - 0.9).sine() * hover, 0.26 * bank, -0.14 * bank);
             for (i, foot) in p.feet.iter_mut().enumerate() {
-                foot.z += (t * 3.1 + i as f32 * 1.4).sine() * 0.05 - along * 0.1;
+                let wave = (t * 4.0 - 1.0 - i as f32 * 0.65).sine();
+                foot.y += 0.043 * wave * hover;
+                foot.z += wave * 0.055 - along * 0.1 - bank * (0.12 - i as f32 * 0.2);
+                p.toes[i] += 0.14 * (t * 4.0 - 1.6 - i as f32 * 0.65).sine() * hover;
             }
-            p.hips.y = (t * 4.0).sine() * 0.03;
             (p, 0.14)
         }
         Action::Fly => {

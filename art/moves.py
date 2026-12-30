@@ -983,7 +983,7 @@ def export():
                 a, m = at("foot_" + s), turn["foot_" + s]
                 free = max(0, min(1, (a.y - 0.16) / 0.24))
                 yaw = -math.atan2(m[0][2], m[2][2]) * (1 - free)
-                b = BALL * math.cos(pitch)
+                b = BALL * math.cos(pitch) - SOLE * math.sin(pitch)
                 feet.append(a + Vector((b * math.sin(yaw), 0, b * math.cos(yaw) - b)))
             for v in (pelvis, chest, head, hips, at("hand_l"), at("hand_r"), *feet):
                 for x in v:

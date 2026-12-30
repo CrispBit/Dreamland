@@ -146,7 +146,7 @@ def room():
         top.append(rod("pipe", (-W, y, H - .38), (W, y, H - .38), r, TRIM, segs=20))
         for x in (-4.5, -1.5, 1.5, 4.5):
             top.append(rod("clamp", (x - .04, y, H - .38), (x + .04, y, H - .38), r + .018, FRAME, segs=20))
-            top.append(rod("hanger", (x, y, H - .30), (x, y, H), .010, STEEL, segs=8))
+            top.append(rod("hanger", (x, y, H - .38), (x, y, H), .010, STEEL, segs=8))
         for x in (-3.0, 3.4):
             top.append(rod("flange", (x - .025, y, H - .38), (x + .025, y, H - .38), r + .035, STEEL, segs=20, bevel=.004))
     # A tray of cable down the other side of the ceiling.
@@ -199,12 +199,13 @@ def machine():
         for z in (.95, 1.75):
             P(rod("tie", (1.05 * x, 1.05 * y, z), (1.05 * x, 1.05 * y, z + .05), .068, STEEL, segs=16))
     P(box("console", (.44, .26, .95), (1.18, .58, .475), FRAME, .025, rot=Rz(-28)))
-    P(box("desk", (.50, .36, .06), (1.18, .60, .97), PANEL, .015, rot=Rz(-28) @ Matrix.Rotation(-.32, 3, "X")))
-    P(box("screen", (.30, .16, .012), (1.165, .575, 1.004), GLOW, .003, rot=Rz(-28) @ Matrix.Rotation(-.32, 3, "X")))
+    desk = Vector((1.18, .60, .97))
+    tilt = Rz(-28) @ Matrix.Rotation(-.32, 3, "X")
+    P(box("desk", (.50, .36, .06), desk, PANEL, .015, rot=tilt))
+    P(box("screen", (.30, .16, .012), desk + tilt @ Vector((0, -.038, .034)), GLOW, .003, rot=tilt))
     for k in range(4):
-        off = Rz(-28) @ Matrix.Rotation(-.32, 3, "X") @ Vector((-.13 + .085 * k, .125, .034))
-        P(box("key", (.05, .035, .018), Vector((1.18, .60, .97)) + off, AMBER if k == 0 else RUBBER, .005,
-              rot=Rz(-28) @ Matrix.Rotation(-.32, 3, "X")))
+        off = tilt @ Vector((-.13 + .085 * k, .125, .034))
+        P(box("key", (.05, .035, .018), desk + off, AMBER if k == 0 else RUBBER, .005, rot=tilt))
     body = join(ps, "machine")
     weather_bake(body, 2048, wear=.6, noise_scale=3)
 
@@ -217,6 +218,8 @@ def machine():
         ds.append(box("stile", (.045, .05, 2.07), (.765 * math.cos(t), .765 * math.sin(t), 1.307), STEEL, .008, rot=Rz(a)))
     t = math.radians(134)
     ds.append(rod("handle", (.83 * math.cos(t), .83 * math.sin(t), 1.1), (.83 * math.cos(t), .83 * math.sin(t), 1.45), .014, RUBBER))
+    for z in (1.12, 1.43):
+        ds.append(rod("mount", (.76 * math.cos(t), .76 * math.sin(t), z), (.83 * math.cos(t), .83 * math.sin(t), z), .012, STEEL))
     door = join(ds, "machine_door", origin=hinge)
     weather_bake(door, 512, wear=.5)
     door.parent = body
@@ -330,9 +333,10 @@ def work():
                 continue
             lean = -.16 if rnd.random() < .10 else 0
             m = SPINES[rnd.randrange(6)]
-            ps.append(box("binder", (w, .24, h), (x + w / 2 + abs(lean) * h / 2, y + rnd.uniform(-.012, .012), z + h / 2 + .002), m, .004, rot=Matrix.Rotation(-lean, 3, "Y") if lean else None))
+            center = y + rnd.uniform(-.012, .012)
+            ps.append(box("binder", (w, .24, h), (x + w / 2 + abs(lean) * h / 2, center, z + h / 2 + .002), m, .004, rot=Matrix.Rotation(-lean, 3, "Y") if lean else None))
             if not lean:
-                ps.append(box("label", (w * .62, .003, .085), (x + w / 2, y - .134, z + h * .68), PAPER, .0))
+                ps.append(box("label", (w * .62, .003, .085), (x + w / 2, center - .121, z + h * .68), PAPER, .0))
             x += w + .004 + abs(lean) * h
         return x
 
@@ -362,7 +366,9 @@ def work():
     def finish(ps, name, size=1024, wear=.7, scale=5):
         only = os.environ.get("BAKE_ONLY")
         if only in (None, name):
-            out.append(baked(join(ps, name), size, wear, scale, None))
+            ob = baked(join(ps, name), size, wear, scale, None)
+            ob.data.name = name + ".001"  # lab.blend links these exact names, even on a cold bake.
+            out.append(ob)
         else:
             for o in ps:
                 bpy.data.objects.remove(o)
@@ -428,7 +434,7 @@ def work():
     ps.append(box("tray", (.42, .10, .13), (.70, -.725, .585), DARK, .003))
     T = .92
     # A scope, a supply and a meter.
-    ps += [box("scope", (.36, .34, .27), (-.62, -.24, T + .15), GREY, .014), box("face", (.33, .012, .24), (-.62, -.412, T + .15), DARK, .006), box("tube", (.17, .008, .135), (-.68, -.420, T + .175), SCOPE, .012)]
+    ps += [box("scope", (.36, .34, .27), (-.62, -.24, T + .15), GREY, .014), box("face", (.33, .012, .24), (-.62, -.412, T + .15), DARK, .005), box("tube", (.17, .008, .135), (-.68, -.420, T + .175), SCOPE, .003)]
     for i in range(3):
         for j in range(2):
             c = Vector((-.545 + .042 * i, -.418, T + .225 - .06 * j))
@@ -437,7 +443,9 @@ def work():
         c = Vector((-.75 + .055 * i, -.418, T + .062))
         ps.append(rod("knob", c, c + Vector((0, -.020, 0)), .016, STEEL, segs=16, bevel=.002))
     ps.append(rod("handle", (-.74, -.24, T + .305), (-.50, -.24, T + .305), .009, RUBBER, segs=10))
-    ps += [box("supply", (.30, .28, .16), (-.22, -.22, T + .085), SPINES[2], .010), box("supply_face", (.28, .010, .14), (-.22, -.364, T + .085), DARK, .004), box("dial", (.09, .006, .06), (-.285, -.371, T + .105), PAPER, .003), box("dial", (.09, .006, .06), (-.155, -.371, T + .105), PAPER, .003)]
+    for x in (-.73, -.51):
+        ps.append(rod("mount", (x, -.24, T + .28), (x, -.24, T + .305), .008, RUBBER, segs=10))
+    ps += [box("supply", (.30, .28, .16), (-.22, -.22, T + .085), SPINES[2], .010), box("supply_face", (.28, .010, .14), (-.22, -.364, T + .085), DARK, .004), box("dial", (.09, .006, .06), (-.285, -.371, T + .105), PAPER, .002), box("dial", (.09, .006, .06), (-.155, -.371, T + .105), PAPER, .002)]
     for i in range(4):
         c = Vector((-.32 + .066 * i, -.369, T + .04))
         ps.append(rod("post_", c, c + Vector((0, -.022, 0)), .009, (RED, RUBBER, RED, AMBER)[i], segs=12, bevel=.002))
@@ -497,7 +505,7 @@ def work():
                 for k in range(3):
                     x = x0 - .15 + .15 * k
                     a = rnd.uniform(-.7, .3)
-                    ps += [box("bezel", (.115, .014, .10), (x, f, c), RUBBER, .006), box("dial", (.095, .006, .08), (x, f - .008, c), PAPER, .003),
+                    ps += [box("bezel", (.115, .014, .10), (x, f, c), RUBBER, .006), box("dial", (.095, .006, .08), (x, f - .008, c), PAPER, .002),
                            rod("needle", (x, f - .012, c - .025), (x + .05 * math.sin(a), f - .012, c - .025 + .05 * math.cos(a)), .0012, RED, segs=6)]
             elif kind == "reels":
                 for s in (-1, 1):
@@ -518,7 +526,7 @@ def work():
                 for k in range(int(h / .026) - 1):
                     ps.append(box("slat", (.40, .010, .010), (x0, f, c - h / 2 + .03 + .026 * k), DARK, .002))
             elif kind == "scope":
-                ps += [box("bezel", (.27, .016, .22), (x0 - .08, f, c), RUBBER, .012), box("tube", (.22, .008, .17), (x0 - .08, f - .008, c), SCOPE, .02)]
+                ps += [box("bezel", (.27, .016, .22), (x0 - .08, f, c), RUBBER, .007), box("tube", (.22, .008, .17), (x0 - .08, f - .008, c), SCOPE, .003)]
                 for k in range(4):
                     ps.append(rod("knob", (x0 + .14 + .055 * (k % 2), f, c + .045 - .08 * (k // 2)), (x0 + .14 + .055 * (k % 2), f - .022, c + .045 - .08 * (k // 2)), .017, STEEL, segs=18, bevel=.002))
             z -= h
@@ -535,7 +543,7 @@ def work():
             z, o = 1.17 - .315 * k, .30 if (b, k) == (1, 1) else 0
             ps += [box("front", (.43, .018, .295), (x0, -.607 - o, z), GREY if b else SPINES[1], .005), box("pull", (.12, .024, .018), (x0, -.622 - o, z + .02), STEEL, .004), box("card", (.08, .004, .04), (x0, -.618 - o, z + .08), PAPER, 0)]
             if o:
-                ps += [box("tray", (.40, .30, .20), (x0, -.45 - .002, z - .035), DARK, .002)] + [box("folder", (.36, .004, .22), (x0 + rnd.uniform(-.01, .01), -.36 - .024 * i, z + .02 + rnd.uniform(-.012, .02)), CARD if i % 3 else PAPER, 0) for i in range(10)]
+                ps += [box("tray", (.40, .30, .20), (x0, -.452 - o, z - .035), DARK, .002)] + [box("folder", (.36, .004, .22), (x0 + rnd.uniform(-.01, .01), -.36 - o - .024 * i, z + .02 + rnd.uniform(-.012, .02)), CARD if i % 3 else PAPER, 0) for i in range(10)]
     carton(ps, -.2, -.30, 1.33, .40, .36, .27, 7)
     reels(ps, .28, -.36, 1.33, 5)
     finish(ps, "filing", 1024, .8, 5)

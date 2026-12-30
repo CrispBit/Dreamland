@@ -348,8 +348,14 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, base: Goal, turn: f32) -> Goal {
         spin: Vec3::ZERO,
     };
     if let Some(b) = limbs(m, &rest, &round(&stance(Kind::Third, 0.0))) {
+        let mut pose = b.at(&rest, frame, (first, last, end));
+        if matches!(m, Bair | ForwardTilt) && (first - 2.0..first).contains(&frame) {
+            let side = usize::from(m == ForwardTilt);
+            let k = if frame == first - 2.0 { 0.32 } else { 0.8 };
+            pose.feet[side] = b.coil.feet[side].lerp(b.hit.feet[side], k);
+        }
         return Goal {
-            pose: b.at(&rest, frame, (first, last, end)),
+            pose,
             rate: if frame < first - 1.0 { 0.85 } else { 1.0 },
             spin: Vec3::ZERO,
         };
@@ -444,10 +450,15 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, base: Goal, turn: f32) -> Goal {
             let mut g = open(0.55);
             if frame < first - 1.0 {
                 let shake = (f.charge as f32 * 2.1).sine() * 0.012 * (f.charge as f32 / 20.0).min(1.5);
-                g.pose.lean.x = 0.22;
-                g.pose.hips = v(shake, -0.10, -0.16);
-                g.pose.body = v(0.92, 0.94, 0.86);
+                let wind = smooth(frame, 4.0);
+                g.pose.lean.x = 0.22 * wind;
+                g.pose.hips = rest.hips.lerp(v(shake, -0.10, -0.16), wind);
+                g.pose.body = Vec3::ONE.lerp(v(0.92, 0.94, 0.86), wind);
                 g.pose.hands = [v(-0.66, 0.92, -0.18), v(0.66, 0.92, -0.18)];
+                if frame == first - 2.0 {
+                    g.pose.hips = v(0.0, -0.06, 0.05);
+                    g.pose.lean.x = -0.04;
+                }
             } else if frame <= last + 3.0 {
                 g.rate = 0.85;
                 g.pose.lean.x = -0.30;
@@ -475,8 +486,14 @@ fn attack(f: &Fighter, m: Move, d: &MoveData, base: Goal, turn: f32) -> Goal {
                 g.rate = 0.9;
                 g.pose.hips.y = 0.04;
                 g.pose.body = Vec3::ONE.lerp(v(0.84, 1.46, 0.84), big);
-                g.pose.hands = [v(-0.34, 1.5, 0.05), v(0.34, 1.5, 0.05)];
                 g.pose.toes = [0.7; 2];
+            }
+            if frame >= first - 1.0 {
+                let back = smooth(frame - last - 1.0, 5.0);
+                g.pose.hands = [v(-0.34, 1.5, 0.05), v(0.34, 1.5, 0.05)];
+                for (hand, home) in g.pose.hands.iter_mut().zip(rest.hands) {
+                    *hand = hand.lerp(home, back);
+                }
             }
             g
         }

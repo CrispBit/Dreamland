@@ -285,6 +285,8 @@ class Plant:
         f.material_index, f.smooth = mat, True
         for l, t in zip(f.loops, uvs):
             l[self.uv].uv = t
+        if mat == 0:
+            f.normal_flip()  # Leaves face the sky or away from the wall; bark already faces out.
 
     def leaf(self, base, heading, tilt, length, width, droop, kind, tint, n=9, ripple=0.0, taper=.8):
         """A broad leaf, folded along the middle."""
@@ -313,18 +315,24 @@ class Plant:
         at = lambda t: base + d * length * t * math.cos(tilt) + Vector((0, 0, length * (t * math.sin(tilt) - droop * t * t)))
         mid = kind * .5 + .25
         prev = None
+        spine = []
         for i in range(9):
             t = i / 8
             w = length * .009 * (1.15 - t)
             c = at(t)
             row = [self.vert(c + side * w * a + Vector((0, 0, b * w)), tint * (.5 + .5 * t), length * .22 * t ** 1.8) for a, b in ((-1, 0), (0, 1), (1, 0))]
+            spine.append(row[1].co)
             if prev:
                 for j in range(2):
-                    self.face((prev[j], prev[j + 1], row[j + 1], row[j]), [(mid, .2)] * 4)
+                    u = mid + (j - 1) * .01
+                    self.face((prev[j], prev[j + 1], row[j + 1], row[j]),
+                              ((u, t - .125), (u + .01, t - .125), (u + .01, t), (u, t)))
             prev = row
         for i in range(pairs):
             t = .14 + .86 * (i + .5) / pairs
-            c, ahead = at(t), (at(min(t + .02, 1)) - at(t - .02)).normalized()
+            j = int(t * 8)
+            c = spine[j].lerp(spine[j + 1], t * 8 - j)
+            ahead = (at(min(t + .02, 1)) - at(t - .02)).normalized()
             long = reach * math.sin(math.pi * min(t * .80 + .17, 1)) ** .7
             for s in (-1, 1):
                 l = long * (.85 + .3 * rnd.random())
@@ -372,10 +380,11 @@ class Plant:
                 run += (c - at((i - 1) / steps)).length
             r = r1 + (r0 - r1) * (1 - t) + r0 * .55 * math.exp(-t * 16)
             row = []
-            for j in range(sides + 1):
+            for j in range(sides):
                 a = j / sides * 2 * math.pi
                 row.append((self.vert(c + Vector((math.cos(a), math.sin(a), 0)) * r, .5 + .5 * min(t * 6, 1) * (1 - .4 * t ** 6)),
                             (j / sides * 2, run / 1.6)))
+            row.append((row[0][0], (2, run / 1.6)))
             if prev:
                 for j in range(sides):
                     q = (prev[j], prev[j + 1], row[j + 1], row[j])
@@ -383,7 +392,6 @@ class Plant:
             prev = row
 
     def done(self, name, mats):
-        # The two edges of a trunk's seam stay apart in the picture, but the light must not show it.
         me = bpy.data.meshes.new(name)
         self.bm.to_mesh(me)
         self.bm.free()
@@ -441,9 +449,10 @@ def plants(rnd, leaf, bark):
             while z > -l:
                 y = min(y + .10, .035) if z > -.10 else .025 + .02 * rnd.random()
                 w = .007 * (1.2 + z / l)
-                row = [p.vert(Vector((x + s * w, y, z)), .5, .05 * max(0, min(-z, 2))) for s in (-1, 1)]
+                loose = .05 * max(0, min(-z, 2))
+                row = [p.vert(Vector((x + s * w, y, z)), .5, loose) for s in (-1, 1)]
                 if old:
-                    p.face((old[0], row[0], row[1], old[1]), [(.75, .3)] * 4)
+                    p.face((old[0], row[0], row[1], old[1]), ((.74, .3), (.74, .4), (.76, .4), (.76, .3)))
                 old = row
                 for _ in range(2):
                     s = (.055 + .05 * rnd.random()) * (1.15 + .5 * z / l)
@@ -453,8 +462,9 @@ def plants(rnd, leaf, bark):
                     over = side.cross(out_).normalized() * s * .5
                     c = Vector((x, y + .015 + .03 * rnd.random(), z))
                     g, k = (.62 + .5 * rnd.random()) * (.8 + .2 * tip), int(rnd.random() < .6)
-                    q = [p.vert(v, g * d, .05 * d + .05 * min(-z, 2)) for v, d in ((c, .6), (c + side * s * .55 - over, 1), (c + side * s * 1.25 - out_ * s * .25, 1.05), (c + side * s * .55 + over, 1),
-                                                       (c + side * s * .55 + out_ * s * .10, .9))]
+                    q = [p.vert(Vector((x, y, z)), g * .6, loose)]
+                    q.extend(p.vert(v, g * d, loose + .05 * d) for v, d in ((c + side * s * .55 - over, 1), (c + side * s * 1.25 - out_ * s * .25, 1.05), (c + side * s * .55 + over, 1),
+                                                       (c + side * s * .55 + out_ * s * .10, .9)))
                     u = k * .5 + .25
                     uv = ((u, .05), (u - .2, .5), (u, .97), (u + .2, .5), (u, .5))
                     for tri in ((0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 0, 4)):

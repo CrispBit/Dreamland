@@ -135,6 +135,16 @@ impl Batch {
         self.add(cell, [at - r + u, at + r + u, at - r - u, at + r - u], [color; 4], true);
     }
 
+    pub fn shadow(&mut self, at: Vec3, right: Vec3, ahead: Vec3, opacity: f32) {
+        let shade = LinearRgba::new(0.008, 0.006, 0.018, opacity);
+        self.add(
+            Cell::Glow,
+            [at - right + ahead, at + right + ahead, at - right - ahead, at + right - ahead],
+            [shade; 4],
+            true,
+        );
+    }
+
     /// Lies across `normal`.
     pub fn flat(&mut self, cell: Cell, at: Vec3, normal: Vec3, size: f32, roll: f32, color: LinearRgba) {
         let turn = Quat::from_rotation_arc(Vec3::Y, normal.normalize_or(Vec3::Y)) * Quat::from_rotation_y(roll);

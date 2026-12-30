@@ -60,7 +60,7 @@ def surface(deg, z):
 def on_dome(deg, z, lift):
     """A frame on the shell: X along it, Y up it, Z out of it."""
     p = surface(deg, z)
-    x = (surface(deg - 1.2, z) - p).normalized()      # so that Z comes out, not in
+    x = (surface(deg - 1.2, z) - surface(deg + 1.2, z)).normalized()
     y = (surface(deg, z + .02) - p).normalized()
     n = x.cross(y).normalized()
     return Matrix.Translation(p + n * lift) @ Matrix((x, n.cross(x), n)).transposed().to_4x4()
@@ -111,7 +111,7 @@ for i in range(8):
     for d in (-17, 17):
         bolt(c + d, RIM + .118, .013)
 # The collar that closes it, with a machined step.
-P(lathe("rim", smooth_profile([(.446, RIM + .066), (.462, RIM + .060), (.468, RIM + .046)], 3) +
+P(lathe("rim", smooth_profile([(.436, RIM + .066), (.462, RIM + .060), (.468, RIM + .046)], 3) +
         [(.468, RIM + .020), (.458, RIM + .012), (.458, RIM + .000), (.436, RIM - .012), (0, RIM - .012)],
         DARK, scale=(1, .94), bone="body", angle=40, segs=96))
 for i in range(24):
@@ -119,7 +119,7 @@ for i in range(24):
     d = Vector((math.cos(a), math.sin(a) * .94, 0))
     P(rod("stud", d * .464 + Vector((0, 0, RIM + .033)), d * .474 + Vector((0, 0, RIM + .033)), .0085, STEEL, segs=8, bone="body"))
 # Underneath: the glowing port, set in a ring of fins.
-P(lathe("port", [(.125, RIM - .014), (.185, RIM - .014), (.185, RIM - .027), (.125, RIM - .027), (.125, RIM - .014)],
+P(lathe("port", [(.125, RIM - .010), (.185, RIM - .010), (.185, RIM - .027), (.125, RIM - .027), (.125, RIM - .010)],
         CORE, bone="body", segs=48))
 P(lathe("portring", [(.196, RIM - .012), (.225, RIM - .012), (.218, RIM - .036), (.200, RIM - .036), (.196, RIM - .012)],
         STEEL, bone="body", segs=48))
@@ -155,7 +155,7 @@ for s in (-1, 1):
     for i in range(4):
         m = on_dome(s * (69 + i * 3.4), 1.262, .001)
         P(box("gill", (.011, .060, .006), (0, 0, 0), GAP, .002, m, bone="body"))
-        P(box("gillfin", (.004, .062, .012), (-.007, 0, .003), TRIM, .0015, m, bone="body"))
+        P(box("gillfin", (.004, .062, .012), (0, 0, 0), TRIM, .0015, m @ Matrix.Translation((-s * .007, 0, .003)), bone="body"))
     a, b = on_dome(s * 72, 1.478, 0), on_dome(s * 104, 1.478, 0)
     mid = [on_dome(s * (72 + 32 * t), 1.478, .034).translation for t in (.14, .5, .86)]
     P(cable("rail", [a.translation] + mid + [b.translation], .0068, STEEL, bone="body", sides=2, steps=5))
@@ -183,7 +183,8 @@ armour(158, 202, 1.23, 1.47, TRIM, .012, cut=.10)
 for i in range(5):
     m = on_dome(180, 1.285 + i * .032, .012)
     P(box("slot", (.17, .014, .016), (0, 0, 0), GAP, .004, m, bone="body"))
-    P(box("louvre", (.18, .008, .018), (0, .010, .004), STEEL, .002, m @ Matrix.Rotation(math.radians(25), 4, "X"), bone="body"))
+    m = m @ Matrix.Translation((0, .010, .004)) @ Matrix.Rotation(math.radians(25), 4, "X")
+    P(box("louvre", (.18, .008, .018), (0, 0, 0), STEEL, .002, m, bone="body"))
 for d, z in ((162, 1.25), (198, 1.25), (163.5, 1.45), (196.5, 1.45)):
     bolt(d, z, .012)
 
@@ -411,10 +412,13 @@ def limb(a, b, bow, r0, r1, bone_):
     use = guard[2:13]
     for i, (p, x, y, r) in enumerate(use):
         swell = r * 1.22 + .013 * math.sin(math.pi * (i + .7) / (len(use) + .4))
+        # Seat both ends on the strut, leaving clearance under the arch.
+        inner = r if i in (0, len(use) - 1) else swell
         row = []
         for k in range(K + 1):
             q = math.pi / 2 + (k / K * 2 - 1) * span
-            row.append((bm.verts.new(p + (x * math.cos(q) + y * math.sin(q)) * (swell + .007)), bm.verts.new(p + (x * math.cos(q) + y * math.sin(q)) * swell * .9)))
+            radial = x * math.cos(q) + y * math.sin(q)
+            row.append((bm.verts.new(p + radial * (swell + .007)), bm.verts.new(p + radial * inner * .9)))
         rows.append(row)
     n = len(rows)
     for i in range(n - 1):
@@ -499,7 +503,7 @@ def foot(x, F):
         for k in range(4):
             bm.faces.new((A[k], A[(k + 1) % 4], B[(k + 1) % 4], B[k]))
     bm.faces.new(rings[0]), bm.faces.new(rings[-1])
-    P(_finish(bm, "blade", STEEL, .0012, bone=F, angle=20))
+    P(_finish(bm, "blade", STEEL, .0007, bone=F, angle=20))
 
 
 for s, side in ((-1, "l"), (1, "r")):   # facing +Y, left is -X
