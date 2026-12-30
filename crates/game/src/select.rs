@@ -4,6 +4,7 @@
 
 use crate::arena::{Stages, enter, fetch};
 use crate::hud::{Art, name, side, slab, text};
+use crate::menu::{ButtonFace, Mouse, Target, button};
 use crate::sound::Play;
 use crate::{Screen, Setup};
 use bevy::prelude::*;
@@ -31,11 +32,21 @@ pub struct Select {
     /// Whose fighter is settled.
     picked: [bool; 2],
     /// Started, but the stage is still on its way.
-    coming: bool,
+    pub(crate) coming: bool,
+    error: Option<String>,
 }
 
 #[derive(Component)]
 struct Page;
+
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+enum Click {
+    Fighter(Kind),
+    Level,
+    Stage(usize),
+    Start,
+    Back,
+}
 
 /// What somebody pressed just now.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -77,6 +88,27 @@ impl Select {
         (0..2).find(|i| !self.picked[*i] && Self::owner(setup, *i) == d)
     }
 
+    fn click(&mut self, setup: &mut Setup, stages: usize, click: Click) -> Then {
+        let d = setup.guest.filter(|g| *g == Device::Desk).unwrap_or(setup.host);
+        let mut ask = Ask::default();
+        match click {
+            Click::Fighter(k) => {
+                let Some(i) = self.turn(setup, d) else { return Then::Nothing };
+                setup.kinds[i] = k;
+                ask.go = true;
+            }
+            Click::Level => ask.y = -1,
+            Click::Stage(i) if self.stage() => {
+                setup.stage = i;
+                return Then::Moved;
+            }
+            Click::Start if self.stage() => ask.go = true,
+            Click::Back => ask.back = true,
+            _ => return Then::Nothing,
+        }
+        self.act(setup, stages, d, ask)
+    }
+
     fn act(&mut self, setup: &mut Setup, stages: usize, d: Device, a: Ask) -> Then {
         if a == Ask::default() {
             return Then::Nothing;
@@ -104,6 +136,7 @@ impl Select {
         }
         if self.stage() {
             if a.go {
+                self.coming = true;
                 return Then::Start;
             }
             if a.x != 0 {
@@ -142,9 +175,9 @@ fn typed(keys: &ButtonInput<KeyCode>) -> Ask {
     let any = |k: &[K]| keys.any_just_pressed(k.iter().copied());
     let axis = |less: &[K], more: &[K]| any(more) as i32 - any(less) as i32;
     Ask {
-        x: axis(&[K::KeyA, K::ArrowLeft], &[K::KeyD, K::ArrowRight]),
-        y: axis(&[K::KeyW, K::ArrowUp], &[K::KeyS, K::ArrowDown]),
-        go: any(&[K::Enter, K::Space]),
+        x: axis(&[K::KeyA, K::ArrowLeft, K::Digit3], &[K::KeyD, K::ArrowRight, K::KeyR]),
+        y: axis(&[K::KeyW, K::ArrowUp, K::Digit0], &[K::KeyS, K::ArrowDown, K::Digit4]),
+        go: any(&[K::Enter, K::Space, K::KeyM]),
         back: any(&[K::Escape, K::KeyQ, K::Backspace]),
     }
 }
@@ -201,10 +234,15 @@ fn work(
     mut next: ResMut<NextState<Screen>>,
     mut sounds: MessageWriter<Play>,
     mut held: Local<HashSet<Entity>>,
+    mouse: Mouse<Click>,
 ) {
-    let mut asks: Vec<(Device, Ask)> = pads.iter().map(|(e, p)| (Device::Pad(e), pushed(e, p, &mut held))).collect();
+    let mut asks = pads
+        .iter()
+        .map(|(e, p)| (Device::Pad(e), pushed(e, p, &mut held)))
+        .chain([(Device::Desk, typed(&keys))]);
     // The press that opened the page is still down.
     if page.is_added() {
+        asks.for_each(drop);
         return;
     }
     // Whoever has pulled the plug.
@@ -217,18 +255,42 @@ fn work(
         setup.host = setup.guest.take().unwrap_or(Device::Desk);
         (page.picked, page.coming) = ([false; 2], false);
     }
-    asks.push((Device::Desk, typed(&keys)));
+    let click = mouse.click();
     if page.coming {
-        // Started already: as soon as it is there.
-        asks.push((setup.host, Ask { go: true, ..default() }));
-    }
-    for (d, a) in asks {
-        if a == Ask::default() {
-            continue;
+        if click == Some(Click::Back) || asks.any(|(_, a)| a.back) {
+            page.coming = false;
+            sounds.write(Play::new("menu_back"));
+            return;
         }
-        // Looked at first, so that the page is only drawn again when something changed.
-        let waiting = page.coming;
-        let then = page.act(&mut setup, stages.0.len(), d, a);
+        let stage = &stages.0[setup.stage];
+        match fetch(stage, &assets).and_then(|ready| ready.then(|| enter(&mut places, stage)).transpose()) {
+            Ok(Some(arena)) => {
+                sounds.write(Play::new("menu_ok"));
+                commands.insert_resource(setup.build(arena));
+                next.set(Screen::Fight);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                error!("{stage}: {e}");
+                page.coming = false;
+                page.error = Some(format!("Cannot load {}: {e}", title(stage)));
+            }
+        }
+        return;
+    }
+    let count = stages.0.len();
+    let mut click = click;
+    loop {
+        let then = if let Some(c) = click.take() {
+            page.click(&mut setup, count, c)
+        } else if let Some((d, a)) = asks.find(|(_, a)| *a != Ask::default()) {
+            page.act(&mut setup, count, d, a)
+        } else {
+            break;
+        };
+        if then != Then::Nothing {
+            page.error = None;
+        }
         match then {
             Then::Nothing => continue,
             Then::Leave => {
@@ -236,29 +298,7 @@ fn work(
                 commands.remove_resource::<Select>();
                 return;
             }
-            Then::Start => {
-                let stage = &stages.0[setup.stage];
-                match fetch(stage, &assets) {
-                    Ok(true) => match enter(&mut places, stage) {
-                        Ok(arena) => {
-                            sounds.write(Play::new("menu_ok"));
-                            commands.insert_resource(setup.build(arena));
-                            next.set(Screen::Fight);
-                            return;
-                        }
-                        Err(e) => {
-                            error!("{stage}: {e}");
-                            page.coming = false;
-                        }
-                    },
-                    Ok(false) if !waiting => page.coming = true,
-                    Ok(false) => {}
-                    Err(e) => {
-                        error!("{stage}: {e}");
-                        page.coming = false;
-                    }
-                }
-            }
+            Then::Start => return,
             Then::Moved => drop(sounds.write(Play::new("menu_move"))),
             Then::Chose => drop(sounds.write(Play::new("menu_ok"))),
             Then::Back => drop(sounds.write(Play::new("menu_back"))),
@@ -314,13 +354,15 @@ fn draw(
     old: Query<Entity, With<Page>>,
     mut commands: Commands,
 ) {
-    if !page.is_changed() && !setup.is_changed() {
+    if page.coming || !page.is_changed() && !setup.is_changed() {
         return;
     }
     old.iter().for_each(|e| commands.entity(e).despawn());
     let bot = [setup.watch, setup.guest.is_none()];
     let card = |on: bool, wide: f32| {
+        let fill = Color::srgba(0.09, 0.13, 0.22, if on { 0.95 } else { 0.5 });
         (
+            ButtonFace(fill),
             Node {
                 width: vh(wide),
                 flex_direction: FlexDirection::Column,
@@ -331,13 +373,14 @@ fn draw(
                 border_radius: BorderRadius::all(vh(1.2)),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.09, 0.13, 0.22, if on { 0.95 } else { 0.5 })),
+            BackgroundColor(fill),
             BorderColor::all(if on { EDGE } else { Color::NONE }),
         )
     };
     commands
         .spawn((
             Page,
+            dreamland_engine::quality::Opaque,
             DespawnOnExit(Screen::Menu),
             GlobalZIndex(20),
             BackgroundColor(Color::srgb(0.012, 0.018, 0.04)),
@@ -365,7 +408,7 @@ fn draw(
                 if page.stage() {
                     for (i, s) in stages.0.iter().enumerate() {
                         let on = i == setup.stage;
-                        p.spawn(card(on, 48.0)).with_children(|p| {
+                        p.spawn((card(on, 48.0), Target, Click::Stage(i))).with_children(|p| {
                             p.spawn((
                                 Node {
                                     width: vh(44),
@@ -375,7 +418,7 @@ fn draw(
                                 },
                                 ImageNode::new(assets.load(format!("stages/{s}.jpg"))),
                             ));
-                            let s = if on && page.coming { "Loading".into() } else { title(s) };
+                            let s = title(s);
                             p.spawn(art.loud(&s, 4.0, if on { Color::WHITE } else { SOFT }));
                         });
                     }
@@ -387,29 +430,30 @@ fn draw(
                         let now = page.picked[i] || page.turn(&setup, Select::owner(&setup, i)) == Some(i);
                         setup.kinds[i] == k && now
                     });
-                    p.spawn(card(here[0] || here[1], 40.0)).with_children(|p| {
-                        p.spawn((
-                            Node {
-                                width: vh(27),
-                                height: vh(27),
-                                border_radius: BorderRadius::MAX,
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.35)),
-                            ImageNode::new(art.face(k)),
-                        ));
-                        p.spawn(art.loud(name(k), 4.0, Color::WHITE));
-                        p.spawn(Node {
-                            height: vh(4.6),
-                            column_gap: vh(1),
-                            ..default()
-                        })
+                    p.spawn((card(here[0] || here[1], 40.0), Target, Click::Fighter(k)))
                         .with_children(|p| {
-                            for i in (0..2).filter(|i| here[*i]) {
-                                chip(p, i, bot[i], page.picked[i]);
-                            }
+                            p.spawn((
+                                Node {
+                                    width: vh(27),
+                                    height: vh(27),
+                                    border_radius: BorderRadius::MAX,
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.35)),
+                                ImageNode::new(art.face(k)),
+                            ));
+                            p.spawn(art.loud(name(k), 4.0, Color::WHITE));
+                            p.spawn(Node {
+                                height: vh(4.6),
+                                column_gap: vh(1),
+                                ..default()
+                            })
+                            .with_children(|p| {
+                                for i in (0..2).filter(|i| here[*i]) {
+                                    chip(p, i, bot[i], page.picked[i]);
+                                }
+                            });
                         });
-                    });
                 }
             });
             p.spawn(Node {
@@ -441,12 +485,12 @@ fn draw(
                         } else {
                             format!("{:?}", setup.level)
                         };
-                        let what = match cpu {
-                            true if turn => format!("{level}      up / down changes it"),
-                            true => level,
-                            false => called(Select::owner(&setup, i)).into(),
-                        };
-                        p.spawn(text(what, 2.3, SOFT));
+                        if cpu && turn {
+                            p.spawn((Click::Level, button(format!("Difficulty: {level}    (up / down)"))));
+                        } else {
+                            let what = if cpu { level } else { called(Select::owner(&setup, i)).into() };
+                            p.spawn(text(what, 2.3, SOFT));
+                        }
                         if cpu && !setup.watch {
                             let how = match setup.host {
                                 Device::Desk => "To play here: A on a controller",
@@ -457,7 +501,28 @@ fn draw(
                     });
                 }
             });
-            p.spawn(text("Enter / A: choose      Esc / B: back", 2.0, SOFT));
+            p.spawn(Node {
+                align_items: AlignItems::Center,
+                column_gap: vh(3),
+                ..default()
+            })
+            .with_children(|p| {
+                p.spawn((Click::Back, button("Back   Esc / B")));
+                if page.stage() {
+                    p.spawn((Click::Start, button("Start   Enter / A")));
+                } else {
+                    p.spawn(text("Click a fighter or choose with Enter / A", 2.0, SOFT));
+                }
+            });
+            if let Some(error) = &page.error {
+                p.spawn((
+                    text(error, 2.2, Color::srgb(1.0, 0.72, 0.5)),
+                    Node {
+                        max_width: vw(90),
+                        ..default()
+                    },
+                ));
+            }
         });
 }
 
@@ -493,6 +558,84 @@ mod tests {
         assert_eq!((s.kinds, s.level, s.stage), ([Kind::Third, Kind::Flyer], Level::Hard, 1));
         let m = s.build(dreamland_fight::Arena::floating());
         assert!(m.bots[0].is_none() && m.bots[1].is_some() && m.seats.is_none());
+    }
+
+    #[test]
+    fn local_start_waits_a_frame_and_back_cancels_without_retrying() {
+        use bevy::camera::NormalizedRenderTarget;
+        use bevy::picking::backend::HitData;
+        use bevy::picking::pointer::{Location, PointerId};
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), crate::menu::pointer))
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<NextState<Screen>>()
+            .init_resource::<Setup>()
+            .init_resource::<Places>()
+            .insert_resource(Stages(vec!["floating".into()]))
+            .insert_resource(Select {
+                picked: [true; 2],
+                ..default()
+            })
+            .add_message::<Play>()
+            .add_systems(Update, work);
+        app.world_mut().register_component::<Window>();
+        app.update();
+        let card = app.world_mut().spawn((Target, Click::Stage(0))).id();
+        let start = app.world_mut().spawn((ChildOf(card), Target, Click::Start)).id();
+        let label = app.world_mut().spawn(ChildOf(start)).id();
+        let press = |button| PointerPress {
+            entity: label,
+            pointer: Pointer::new(
+                PointerId::Mouse,
+                Location {
+                    target: NormalizedRenderTarget::None { width: 100, height: 100 },
+                    position: Vec2::ZERO,
+                },
+            ),
+            button,
+            hit: HitData::new(Entity::PLACEHOLDER, 0.0, None, None),
+            count: 1,
+        };
+        app.world_mut().trigger(press(PointerButton::Secondary));
+        app.update();
+        assert!(!app.world().resource::<Select>().coming);
+        app.world_mut().trigger(press(PointerButton::Primary));
+        app.update();
+        assert!(app.world().resource::<Select>().coming);
+        assert!(!app.world().contains_resource::<crate::Match>());
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
+        app.update();
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        app.update();
+        let page = app.world().resource::<Select>();
+        assert!(!page.coming && page.stage());
+        assert!(!app.world().contains_resource::<crate::Match>());
+        app.world_mut().trigger(press(PointerButton::Primary));
+        app.update();
+        app.update();
+        assert!(app.world().contains_resource::<crate::Match>());
+    }
+
+    #[test]
+    fn mouse_picks_both_without_joining_or_starting_on_stage_selection() {
+        for watch in [false, true] {
+            let (mut p, mut s) = new();
+            s.watch = watch;
+            s.host = Device::Pad(Entity::from_raw_u32(7).unwrap());
+            let mut click = |c| p.click(&mut s, 3, c);
+            assert_eq!(click(Click::Fighter(Kind::Robot)), Then::Chose);
+            assert_eq!(click(Click::Level), Then::Moved);
+            assert_eq!(click(Click::Fighter(Kind::Third)), Then::Chose);
+            assert_eq!(click(Click::Stage(2)), Then::Moved);
+            assert_eq!(
+                (s.guest, s.kinds, s.level, s.stage),
+                (None, [Kind::Robot, Kind::Third], Level::Hard, 2)
+            );
+            assert!(!p.coming);
+            assert_eq!(p.click(&mut s, 3, Click::Start), Then::Start);
+            assert!(p.coming);
+        }
     }
 
     #[test]

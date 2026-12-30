@@ -38,6 +38,8 @@ pub mod button {
     pub const GRAB: u8 = 16;
     /// Fast fall, drop through platforms, sink while flying, low attacks.
     pub const DOWN: u8 = 32;
+    /// Walk with attack, or a C stick set to tilt. The stick keeps its full range for aiming.
+    pub const TILT: u8 = 64;
 }
 
 /// What one player does on one frame. `stick` is in world space (x, z), already turned by the
@@ -75,6 +77,11 @@ impl Input {
 
     pub fn cstick(&self) -> Vec2 {
         Self::axis(self.cstick)
+    }
+
+    /// A quick tap between ticks has to reach the same distance as a held stick.
+    pub fn c_active(c: Vec2) -> bool {
+        c.length_squared() > 0.36
     }
 
     pub fn held(&self, b: u8) -> bool {

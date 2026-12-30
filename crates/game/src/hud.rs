@@ -317,6 +317,15 @@ fn plate(row: &mut ChildSpawnerCommands, art: &Art, who: usize, stocks: bool) {
     });
 }
 
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum After {
+    Again,
+    Back,
+}
+
+#[derive(Component)]
+struct Options;
+
 fn banner(commands: &mut Commands, art: &Art) {
     commands
         .spawn((
@@ -360,14 +369,19 @@ fn banner(commands: &mut Commands, art: &Art) {
         .with_children(|p| {
             p.spawn((CardText(0), art.loud("", 13.0, Color::WHITE)));
             p.spawn((CardText(1), text("", 2.9, Color::srgb(0.86, 0.91, 1.0))));
+            p.spawn((CardText(2), text("", 2.3, Color::srgb(0.55, 0.78, 1.0))));
             p.spawn((
-                CardText(2),
-                text("Attack: again      Esc / Select: choose again", 2.3, Color::srgb(0.55, 0.78, 1.0)),
+                Options,
                 Node {
-                    margin: UiRect::top(vh(3)),
+                    display: Display::None,
+                    column_gap: vh(1.5),
                     ..default()
                 },
-            ));
+            ))
+            .with_children(|p| {
+                p.spawn((After::Again, crate::menu::button("Again   Enter / A")));
+                p.spawn((After::Back, crate::menu::button("Choose again   Esc / Select")));
+            });
         });
 }
 
@@ -568,10 +582,19 @@ fn announce(m: Res<Match>, mut q: Single<(&mut Text, &mut TextColor, &mut UiTran
 fn result(
     m: Res<Match>,
     mut card: Single<(&mut Visibility, &mut Node), With<Card>>,
+    mut options: Single<&mut Node, (With<Options>, Without<Card>)>,
     mut lines: Query<(&CardText, &mut Text)>,
     time: Res<Time<Real>>,
     mut slide: Local<f32>,
 ) {
+    let display = if m.over > 110 && m.net.as_ref().is_none_or(|n| !n.ended) {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    if options.display != display {
+        options.display = display;
+    }
     let Some(w) = m.fight.winner.filter(|_| m.over > 96) else {
         *slide = 0.0;
         card.0.set_if_neq(Visibility::Hidden);

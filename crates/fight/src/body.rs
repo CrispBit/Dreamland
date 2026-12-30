@@ -59,6 +59,7 @@ pub struct Body {
     /// Curled up on the last frame.
     curled: bool,
     time: u32,
+    pub waiting: u32,
     /// How much higher the fighter has just been put than its limbs are.
     fall: f32,
     /// The animation he is in, on the last frame and on this one.
@@ -88,6 +89,7 @@ impl Body {
             bank: 0.0,
             curled: false,
             time: 0,
+            waiting: 0,
             fall: 0.0,
             clip: (Playing::NONE, Playing::NONE),
             bones: [[Posed::REST; BONES]; 2],
@@ -146,7 +148,9 @@ impl Body {
     /// One frame. Call it after the fighter has acted and moved.
     pub fn tick(&mut self, f: &Fighter, manner: Manner) {
         self.time += 1;
-        let t = self.time as f32 / 60.0;
+        let resting = f.action == Action::Idle || (f.kind == Kind::Flyer && f.action == Action::Fly);
+        self.waiting = if resting && manner == Manner::Ready { self.waiting + 1 } else { 0 };
+        let time = if self.waiting == 0 { self.time } else { self.waiting };
         self.last = self.now;
         self.clip.0 = self.clip.1;
         let fall = std::mem::take(&mut self.fall);
@@ -194,23 +198,23 @@ impl Body {
             // reels, and rattles less and less until it is let go.
             let reeling = matches!(f.action, Action::Hurt { .. } | Action::ShieldStun { .. });
             if reeling || matches!(f.action, Action::Attack { .. }) {
-                let mut g = pose::goal(f, manner, self.phase, t);
+                let mut g = pose::goal(f, manner, self.phase, time as f32 / 60.0);
                 let mut rate = if reeling { 0.7 } else { 0.55 };
-                if let Some((pose, k)) = self.clip.1.tick(f, manner, self.phase, self.time) {
+                if let Some((pose, k)) = self.clip.1.tick(f, manner, self.phase, time) {
                     (g.pose, rate) = (pose, k);
                 }
                 self.free = self.free.lerp(&g.pose, rate);
                 self.stand(f, &g.pose);
             }
         } else {
-            self.advance(f, manner, t);
+            self.advance(f, manner, time);
         }
         let (tall, wide) = (self.spring.0, 1.0 / self.spring.0.sqrt());
         self.stretch.1 = self.now.body * Vec3::new(wide, tall, wide);
         self.solve(f.kind, Some(f));
     }
 
-    fn advance(&mut self, f: &Fighter, manner: Manner, t: f32) {
+    fn advance(&mut self, f: &Fighter, manner: Manner, time: u32) {
         let speed = flat(f.vel).length();
         let moving = matches!(f.action, Action::Walk | Action::Dash | Action::Run)
             || matches!(f.action, Action::RunTurn { to } if flat(f.vel).dot(to) > 0.0);
@@ -228,14 +232,14 @@ impl Body {
             speed * pose::pace(f.kind, speed * 60.0)
         };
         self.phase %= TAU * 64.0;
-        let mut g = pose::goal(f, manner, self.phase, t);
+        let mut g = pose::goal(f, manner, self.phase, time as f32 / 60.0);
         if f.kind == Kind::Ball {
             self.curled = g.spin.x != 0.0;
             if !self.curled && self.spin.1.x != 0.0 {
                 g.spin.x = ball::unwind(self.spin.1).x;
             }
         }
-        let clip = self.clip.1.tick(f, manner, self.phase, self.time);
+        let clip = self.clip.1.tick(f, manner, self.phase, time);
         if let Some((pose, _)) = clip {
             g.pose = pose;
         }
@@ -674,7 +678,7 @@ mod tests {
             let mut high = Vec3::MIN;
             let mut last: Option<Vec3> = None;
             let mut feet = None;
-            for tick in 0..360 {
+            for tick in 0..900 {
                 body.tick(&f, manner);
                 if tick < 60 {
                     continue;
@@ -695,6 +699,31 @@ mod tests {
             }
             assert!((high - low).length() > 0.065, "{kind:?} {manner:?}: {low} to {high}");
         }
+    }
+
+    #[test]
+    fn the_guard_can_be_interrupted_even_while_he_flexes_his_hand() {
+        let mut f = Fighter::new(Kind::Third, Vec3::ZERO, Vec2::NEG_Y);
+        let mut open = None;
+        for _ in 0..720 {
+            f.pose(Manner::Ready);
+            if f.body.now.fist < 0.6 && open.is_none() {
+                open = Some(f.clone());
+            }
+        }
+        assert!(f.body.now.fist > 0.95);
+        let jab = |mut f: Fighter| {
+            f.set(Action::Attack {
+                m: crate::Move::Jab1,
+                air: false,
+            });
+            for frame in 0..=3 {
+                f.frame = frame;
+                f.pose(Manner::Ready);
+            }
+            f.body.spot(Spot::On(Bone::HandL), f.pos, false).0
+        };
+        assert!(jab(f).distance(jab(open.unwrap())) < 0.01);
     }
 
     #[test]

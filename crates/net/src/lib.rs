@@ -21,7 +21,7 @@ pub use talk::{End, Talk};
 
 /// How we talk. Raise it whenever a code, a [`talk::Word`] or anything about [`round`] changes, or when
 /// GGRS does. What is fought by has its own number, `dreamland_fight::replay::RULES`.
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 
 /// Asked what our own address looks like from outside, which a code has to say. It learns that address
 /// and the time, nothing else: no fight, code or name ever goes there.

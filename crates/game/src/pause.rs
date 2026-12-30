@@ -4,14 +4,14 @@
 use crate::controls::{Controls, Second};
 use crate::graphics::Graphics;
 use crate::hud::{self, Art, text};
-use crate::menu::{pressed, setting, turn};
+use crate::menu::{Mouse, pressed, setting, turn};
 use crate::pads::Pads;
 use crate::save::Saves;
 use crate::sound::Play;
 use crate::story::Story;
 use crate::training::Training;
 use crate::{Match, Screen, Setup};
-use bevy::picking::events::{PointerOver, PointerPress};
+use bevy::picking::events::{PointerMove, PointerPress};
 use bevy::prelude::*;
 
 pub fn plugin(app: &mut App) {
@@ -71,6 +71,9 @@ struct Bar(usize);
 #[derive(Component)]
 struct Value(usize);
 
+#[derive(Component, Clone, Copy)]
+pub(crate) struct Open;
+
 /// Close it from outside.
 pub fn close(commands: &mut Commands) {
     commands.run_system_cached(leave);
@@ -87,6 +90,7 @@ fn stop(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
     screen: Res<State<Screen>>,
+    mouse: Mouse<Open>,
     mut pad: ResMut<Controls>,
     m: Option<ResMut<Match>>,
     s: Option<ResMut<Story>>,
@@ -96,7 +100,8 @@ fn stop(
 ) {
     let freed = pad.freed && std::mem::take(&mut pad.freed);
     let (.., start) = pressed(&keys, &pads);
-    if !start && !freed {
+    let remote = mouse.click().is_some() && m.as_ref().is_some_and(|m| m.paused && m.net.is_some());
+    if !start && !freed && !remote {
         return;
     }
     let mut lines = vec![Line::Resume];
@@ -253,8 +258,8 @@ fn build(page: &Pause, art: &Art, saved: &str, commands: &mut Commands) {
                     BorderColor::all(Color::NONE),
                     BackgroundGradient::default(),
                 ))
-                .observe(move |_: On<PointerOver>, page: Option<ResMut<Pause>>| {
-                    if let Some(mut p) = page {
+                .observe(move |on: On<PointerMove>, page: Option<ResMut<Pause>>| {
+                    if let Some(mut p) = page.filter(|p| !p.away && on.delta != Vec2::ZERO) {
                         p.row = i;
                     }
                 })
@@ -330,7 +335,13 @@ pub mod tests {
         app.add_plugins((MinimalPlugins, StatesPlugin, InputPlugin, AssetPlugin::default()))
             .init_asset::<Font>()
             .init_asset::<Image>()
-            .add_plugins((plugin, crate::controls::plugin, crate::pads::plugin, crate::graphics::plugin))
+            .add_plugins((
+                plugin,
+                crate::menu::pointer,
+                crate::controls::plugin,
+                crate::pads::plugin,
+                crate::graphics::plugin,
+            ))
             .init_state::<Screen>()
             .init_resource::<Binds>()
             .init_resource::<Art>()
@@ -395,16 +406,23 @@ pub mod tests {
     #[test]
     fn settings_change_and_the_controls_come_back_here() {
         let mut app = paused();
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::ZERO));
         to(&mut app, Line::Graphics.name());
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::ArrowRight);
-        assert_eq!(*app.world().resource::<Quality>(), Quality::MEDIUM);
         // From all of a 1920 by 1080 screen to the next that is smaller.
         press(&mut app, KeyCode::ArrowDown);
         press(&mut app, KeyCode::ArrowDown);
         press(&mut app, KeyCode::ArrowRight);
-        assert_eq!(app.world().resource::<Quality>().lines, 900);
+        assert_eq!(*app.world().resource::<Quality>(), Quality::HIGH);
         press(&mut app, KeyCode::Escape);
+        assert_eq!(
+            *app.world().resource::<Quality>(),
+            Quality {
+                lines: 900,
+                ..Quality::MEDIUM
+            }
+        );
         assert!(!app.world().contains_resource::<Graphics>() && open(&app));
         to(&mut app, Line::Music.name());
         press(&mut app, KeyCode::ArrowRight);
@@ -422,14 +440,14 @@ pub mod tests {
     #[test]
     fn a_key_used_in_the_menu_does_nothing_in_the_fight() {
         let mut app = paused();
-        key(&mut app, KeyCode::Space, true);
+        key(&mut app, KeyCode::KeyM, true);
         assert!(!open(&app));
-        assert_eq!(app.world().resource::<Controls>().peek().buttons & b::JUMP, 0);
+        assert!(!app.world().resource::<Controls>().peek().held(b::ATTACK));
         app.update();
-        assert_eq!(app.world().resource::<Controls>().peek().buttons & b::JUMP, 0);
-        key(&mut app, KeyCode::Space, false);
-        key(&mut app, KeyCode::Space, true);
-        assert_ne!(app.world().resource::<Controls>().peek().buttons & b::JUMP, 0);
+        assert!(!app.world().resource::<Controls>().peek().held(b::ATTACK));
+        key(&mut app, KeyCode::KeyM, false);
+        key(&mut app, KeyCode::KeyM, true);
+        assert!(app.world().resource::<Controls>().peek().held(b::ATTACK));
     }
 
     #[test]

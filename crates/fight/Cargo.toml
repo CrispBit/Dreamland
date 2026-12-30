@@ -12,5 +12,8 @@ postcard = { version = "1.2.0", default-features = false }
 ron = "0.12.3"
 serde = { version = "1.0.228", features = ["derive"] }
 
-[dev-dependencies]
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 proptest = { version = "1.9", default-features = false, features = ["std"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+proptest = { version = "1.9", default-features = false, features = ["alloc", "no_std"] }

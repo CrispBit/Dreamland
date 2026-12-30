@@ -4,7 +4,7 @@
 use crate::arena::{self, Stages};
 use crate::controls::Controls;
 use crate::hud::{self, Art, slab, text};
-use crate::menu::pressed;
+use crate::menu::{Mouse, Target, button, pressed};
 use crate::pads;
 use crate::pause::{self, Pause};
 use crate::select::{KINDS, round, title};
@@ -101,7 +101,6 @@ pub struct Online {
     note: Option<String>,
     paste: Option<ClipboardRead>,
     copied: bool,
-    clicked: Option<usize>,
     /// Seconds since this step began.
     since: f32,
     /// Which fight is on screen.
@@ -121,7 +120,6 @@ impl Default for Online {
             note: None,
             paste: None,
             copied: false,
-            clicked: None,
             since: 0.0,
             number: 0,
             bot: asked("bot").map(|_| Bot::new(Level::Hard, crate::store::now().subsec_nanos())),
@@ -141,6 +139,12 @@ enum Row {
     Copy,
     Paste,
     Ready,
+}
+
+#[derive(Component, Clone, Copy)]
+enum Click {
+    Line(Row),
+    Back,
 }
 
 fn config() -> Config {
@@ -412,6 +416,7 @@ fn work(
     (mut places, stages): (ResMut<Places>, Res<Stages>),
     mut commands: Commands,
     mut stick: Local<bool>,
+    mouse: Mouse<Click>,
 ) {
     // The press that opened the page is still down.
     if o.is_added() {
@@ -433,6 +438,16 @@ fn work(
     let rows = o.rows();
     // On the web page the browser says so itself, see `web`.
     let by_key = |k: KeyCode| ctrl && keys.just_pressed(k) && cfg!(not(target_arch = "wasm32"));
+    let at = |r| rows.iter().position(|a| *a == r);
+    if let Some(Click::Line(r)) = mouse.hover()
+        && let Some(i) = at(r)
+        && i != o.row
+        && !go
+        && x == 0
+        && y == 0
+    {
+        o.row = i;
+    }
     let mut row = rows.get(o.row).copied();
     if by_key(KeyCode::KeyV) {
         (row, go) = (Some(Row::Paste).filter(|r| rows.contains(r)), true);
@@ -441,11 +456,13 @@ fn work(
     } else if ctrl {
         return;
     }
-    if let Some(i) = o.bypass_change_detection().clicked.take().filter(|i| *i < rows.len()) {
+    if let Some(Click::Line(r)) = mouse.click()
+        && let Some(i) = at(r)
+    {
         o.row = i;
-        (row, go) = (Some(rows[i]), true);
+        (row, go) = (Some(r), true);
     }
-    if back || start {
+    if back || start || matches!(mouse.click(), Some(Click::Back)) {
         sounds.write(Play::new("menu_back"));
         if let Some(t) = o.talk() {
             t.bye();
@@ -584,6 +601,7 @@ fn draw(o: Res<Online>, art: Res<Art>, old: Query<Entity, With<Page>>, mut comma
     commands
         .spawn((
             Page,
+            dreamland_engine::quality::Opaque,
             DespawnOnExit(Screen::Menu),
             GlobalZIndex(20),
             BackgroundColor(Color::srgb(0.012, 0.018, 0.04)),
@@ -620,9 +638,18 @@ fn draw(o: Res<Online>, art: Res<Art>, old: Query<Entity, With<Page>>, mut comma
             for (i, row) in o.rows().into_iter().enumerate() {
                 line(p, &art, &o, i, row);
             }
-            let go = if o.rows().is_empty() { "" } else { "Enter / A: choose        " };
-            let away = if matches!(o.step, Step::Start) { "back" } else { "stop" };
-            p.spawn((text(format!("{go}Esc / Start: {away}"), 2.0, SOFT), block(1.0)));
+            let away = if matches!(o.step, Step::Start) { "Back" } else { "Stop" };
+            p.spawn(Node {
+                align_items: AlignItems::Center,
+                column_gap: vh(3),
+                ..block(1.0)
+            })
+            .with_children(|p| {
+                p.spawn((Click::Back, button(format!("{away}   Esc / Start"))));
+                if !o.rows().is_empty() {
+                    p.spawn(text("Enter / A: choose", 2.0, SOFT));
+                }
+            });
         });
 }
 
@@ -650,6 +677,8 @@ fn line(p: &mut ChildSpawnerCommands, art: &Art, o: &Online, i: usize, row: Row)
         value
     };
     p.spawn((
+        Click::Line(row),
+        Target,
         Node {
             width: vh(WIDTH),
             height: vh(8.4),
@@ -667,11 +696,6 @@ fn line(p: &mut ChildSpawnerCommands, art: &Art, o: &Online, i: usize, row: Row)
         },
         BorderColor::all(if on { Color::srgb(0.45, 0.78, 1.0) } else { Color::NONE }),
     ))
-    .observe(move |e: On<PointerPress>, o: Option<ResMut<Online>>| {
-        if let Some(mut o) = o.filter(|_| e.button == PointerButton::Primary) {
-            o.clicked = Some(i);
-        }
-    })
     .with_children(|p| {
         p.spawn((
             art.loud(name, 4.2, if on { Color::WHITE } else { SOFT }),
@@ -761,6 +785,8 @@ fn away(mut o: ResMut<Online>, mut m: ResMut<Match>, mut commands: Commands) {
 fn keys(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
+    mouse: Mouse<hud::After>,
+    mut options: Query<(&hud::After, &mut Node)>,
     mut o: ResMut<Online>,
     mut m: ResMut<Match>,
     mut next: ResMut<NextState<Screen>>,
@@ -768,6 +794,8 @@ fn keys(
     mut commands: Commands,
 ) {
     let (_, _, go, back, start) = pressed(&keys, &pads);
+    let go = go || mouse.click() == Some(hud::After::Again);
+    let back = back || mouse.click() == Some(hud::After::Back);
     let o = o.bypass_change_detection();
     let (kind, open, was) = (o.kind, page.is_some(), o.menu);
     o.menu = open;
@@ -788,10 +816,16 @@ fn keys(
         }
     } else if m.over > 110 {
         let [mine, theirs] = [t.ready()[t.me], t.ready()[1 - t.me]];
+        for (action, mut node) in &mut options {
+            let display = if mine.is_none() { Display::Flex } else { Display::None };
+            if *action == hud::After::Again && node.display != display {
+                node.display = display;
+            }
+        }
         foot = match (mine, theirs) {
             (Some(_), _) => "Waiting for the other player".into(),
-            (None, Some(_)) => "They are ready.  Attack: again      Esc / Select: back".into(),
-            _ => "Attack: again      Esc / Select: back".into(),
+            (None, Some(_)) => "They are ready.".into(),
+            _ => String::new(),
         };
         if back || start {
             next.set(Screen::Menu);
@@ -825,7 +859,7 @@ fn hang(mut commands: Commands, art: Res<Art>) {
         .with_child((Over::Notice, TextLayout::justify(Justify::Center), art.loud("", 6.0, Color::WHITE)));
     commands
         .spawn((DespawnOnExit(Screen::Fight), GlobalZIndex(4), at(21.5)))
-        .with_child((Over::Small, text("", 2.4, BLUE)));
+        .with_child((Over::Small, pause::Open, hud::After::Back, Target, text("", 2.4, BLUE)));
     commands.spawn((
         Over::Numbers,
         DespawnOnExit(Screen::Fight),
@@ -851,10 +885,10 @@ fn overlay(mut o: ResMut<Online>, m: Res<Match>, mut q: Query<(&Over, &mut Text)
                 End::Lost => "CONNECTION LOST",
                 _ => "THE FIGHT WAS STOPPED",
             },
-            "Enter / A: back",
+            "Back   Enter / A",
         ),
         None if menu => ("", ""),
-        None if m.paused => ("PAUSED", "Esc / Start: menu"),
+        None if m.paused => ("PAUSED", "Open menu   Esc / Start"),
         None if t.asleep() => ("WAITING", "The other player's game is in the background"),
         None if t.waiting() && m.over == 0 => ("WAITING", "Nothing comes from the other player"),
         None => ("", ""),

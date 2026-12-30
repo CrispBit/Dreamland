@@ -6,7 +6,7 @@ use crate::binds::Act;
 use crate::controls::{Held, seen};
 use bevy::math::{Vec2, Vec3};
 use dreamland_fight::data::Throw;
-use dreamland_fight::fighter::{Cue, flat};
+use dreamland_fight::fighter::{Cue, DANCE_ENERGY, flat};
 use dreamland_fight::{Action, Arena, Event, Fighter, Input, Kind, Move, World, button as b};
 
 /// What the opponent does meanwhile.
@@ -89,6 +89,7 @@ pub struct Lesson {
     pub kind: Kind,
     /// Damage you and the opponent have, whenever there is a quiet moment.
     pub percent: [f32; 2],
+    practice_energy: Option<f32>,
     /// How far apart you start.
     gap: f32,
     /// All in one string: if the opponent gets away, it starts over.
@@ -153,8 +154,7 @@ impl Look<'_> {
 
     /// The smash to the side the opponent is on.
     fn smash(&self) -> Held {
-        let left = seen(self.to(), self.forward).x < 0.0;
-        Held::of(&[if left { Act::SmashLeft } else { Act::SmashRight }])
+        self.go(self.to()).with(Act::Attack)
     }
 
     /// A press that is let go again by itself.
@@ -320,6 +320,7 @@ fn lesson(name: &'static str, about: &'static str, steps: Vec<Step>) -> Lesson {
         foe: Foe::Still,
         kind: Kind::Robot,
         percent: [0.0, 20.0],
+        practice_energy: None,
         gap: 4.0,
         string: false,
         slow: false,
@@ -545,7 +546,7 @@ pub fn all() -> Vec<Lesson> {
             gap: 2.4,
             ..lesson(
                 "Quick attacks",
-                "Fast, safe, and the start of most strings.",
+                "Hold a direction to tilt. Tap a dash, let go and attack right away to lunge. Wait a little to jab instead.",
                 vec![
                     step("Jab", "Attack", |l, _| l.hit(Move::Jab1), |l, _| l.up_to(1.2, l.tap(Act::Attack))),
                     step(
@@ -578,7 +579,7 @@ pub fn all() -> Vec<Lesson> {
                         |l, _| l.hit(Move::DownTilt),
                         |l, _| l.up_to(1.2, l.light(Act::Down)),
                     ),
-                    step("Dash attack", "to_ > Attack", |l, _| l.hit(Move::DashAttack), dash_attack),
+                    step("Dash attack", "to > Attack", |l, _| l.hit(Move::DashAttack), dash_attack),
                 ],
             )
         },
@@ -586,29 +587,29 @@ pub fn all() -> Vec<Lesson> {
             gap: 2.0,
             ..lesson(
                 "Smashes",
-                "Slow and strong: they end strings and take stocks. Hold one to charge it.",
+                "Flick and attack together. Hold attack to charge the blow.",
                 vec![
                     step(
                         "Forward smash",
-                        "SmashRight",
+                        "to + Attack",
                         |l, _| l.hit(Move::ForwardSmash),
                         |l, m| l.up_to(1.4, if m.t % 40 < 3 { l.smash() } else { NONE }),
                     ),
                     step(
                         "Up smash",
-                        "SmashUp",
+                        "Up + Attack",
                         |l, _| l.hit(Move::UpSmash),
-                        |l, m| l.up_to(1.0, if m.t % 40 < 3 { keys(&[Act::SmashUp]) } else { NONE }),
+                        |l, m| l.up_to(1.0, if m.t % 40 < 3 { keys(&[Act::Up, Act::Attack]) } else { NONE }),
                     ),
                     step(
                         "Down smash",
-                        "SmashDown",
+                        "Down + Attack",
                         |l, _| l.hit(Move::DownSmash),
-                        |l, m| l.up_to(1.2, if m.t % 40 < 3 { keys(&[Act::SmashDown]) } else { NONE }),
+                        |l, m| l.up_to(1.2, if m.t % 40 < 3 { keys(&[Act::Down, Act::Attack]) } else { NONE }),
                     ),
                     step(
                         "Charge it",
-                        "SmashRight_",
+                        "to + Attack_",
                         |l, _| l.me().charge >= 40,
                         |l, _| {
                             if l.free() || matches!(l.me().action, Action::Attack { .. }) {
@@ -688,13 +689,14 @@ pub fn all() -> Vec<Lesson> {
                     ),
                     step(
                         "Up smash out of it",
-                        "Shield_ > HIT Up_ + Attack",
+                        "Shield_ > HIT Up + Attack",
                         |l, m| {
                             m.flag |= blocked(l, false);
                             m.flag && l.swing(Move::UpSmash)
                         },
                         |l, _| match l.me().action {
-                            Action::ShieldStun { .. } => keys(&[Act::Shield, Act::Up]).and(l.tap(Act::Attack)),
+                            Action::ShieldStun { frames } if l.me().frame + 6 >= frames => keys(&[Act::Shield, Act::Up, Act::Attack]),
+                            Action::ShieldStun { .. } => keys(&[Act::Shield]),
                             _ if winding(l).is_some_and(|f| f < 40) => keys(&[Act::Shield]),
                             _ => NONE,
                         },
@@ -970,14 +972,14 @@ pub fn all() -> Vec<Lesson> {
             )
         },
         Lesson {
-            gap: 6.0,
+            gap: 3.0,
             string: true,
             percent: [0.0, 35.0],
             ..lesson(
                 "Longer string",
                 "A dash attack that lands leaves time for a grab.",
                 vec![
-                    step("Dash attack", "to_ > Attack", |l, _| l.hit(Move::DashAttack), dash_attack),
+                    step("Dash attack", "to > Attack", |l, _| l.hit(Move::DashAttack), dash_attack),
                     step(
                         "Down throw",
                         "Grab > Down",
@@ -996,13 +998,13 @@ pub fn all() -> Vec<Lesson> {
                     ),
                     step(
                         "Up smash",
-                        "SmashUp",
+                        "Up + Attack",
                         |l, _| l.hit(Move::UpSmash),
                         |l, m| {
                             // It takes a moment to come up, so it starts while they are still high.
                             let up = l.foe().pos.y - l.me().pos.y;
                             if m.t % 6 < 3 && l.to().length() < 1.0 && (1.9..3.0).contains(&up) && l.foe().vel.y + l.foe().knock.y < 0.0 {
-                                keys(&[Act::SmashUp])
+                                keys(&[Act::Up, Act::Attack])
                             } else {
                                 follow(l, NONE)
                             }
@@ -1116,6 +1118,34 @@ pub fn all() -> Vec<Lesson> {
                 )],
             )
         },
+        Lesson {
+            practice_energy: Some(30.0),
+            ..lesson(
+                "Dash charge",
+                "Turn back about a sixth of a second into a dash, before you run. Each turn earns a point up to half a bar.",
+                vec![step(
+                    "Charge three times",
+                    "to > away > to > away",
+                    |l, m| {
+                        let f = l.me();
+                        if m.flag && l.cue(|c| *c == Cue::Dash) && f.energy - m.v >= DANCE_ENERGY {
+                            m.n += 1;
+                        }
+                        m.flag = f.action == Action::Dash;
+                        m.v = f.energy;
+                        m.n >= 3
+                    },
+                    |l, _| {
+                        let f = l.me();
+                        match f.action {
+                            Action::Dash if f.frame >= 9 => l.go(-f.facing),
+                            Action::Dash => l.go(f.facing),
+                            _ => l.go(l.to()),
+                        }
+                    },
+                )],
+            )
+        },
     ]
 }
 
@@ -1124,19 +1154,17 @@ pub fn practice() -> Lesson {
     lesson("Free practice", "Do as you like. The robot stands still.", vec![])
 }
 
-/// Runs up from a distance.
-fn dash_attack(l: &Look, m: &Memo) -> Held {
+fn dash_attack(l: &Look, _: &Memo) -> Held {
     let f = l.me();
-    let (to, gap) = (l.to(), l.to().length());
+    let to = l.to();
     match f.action {
-        Action::Dash | Action::Run if f.facing.dot(to.normalize_or_zero()) > 0.7 && gap < 2.6 && f.frame > 4 => {
-            l.go(to).and(l.tap(Act::Attack))
-        }
-        Action::Attack { .. } => NONE,
-        _ if l.foe().action != Action::Idle => NONE,
-        Action::Dash | Action::Run if f.facing.dot(to.normalize_or_zero()) > 0.7 => l.go(to),
-        _ if gap < 4.0 && m.t % 200 < 80 => l.go(if flat(f.pos).length() > 7.0 { -flat(f.pos) } else { -to }),
-        _ => l.go(to),
+        Action::Dash if f.can_dash_attack() && f.facing.dot(to) > 0.0 && to.length() < 2.35 => l.tap(Act::Attack),
+        Action::Idle | Action::Walk if l.foe().action == Action::Idle => match to.length() {
+            gap if gap > 3.0 => l.go(to).with(Act::Tilt),
+            gap if gap < 2.0 => l.go(-to).with(Act::Tilt),
+            _ => l.go(to),
+        },
+        _ => NONE,
     }
 }
 
@@ -1228,6 +1256,9 @@ impl Lesson {
             f.prev = f.pos;
             f.facing = Vec2::new(0.0, -side);
             f.percent = self.percent[i];
+        }
+        if let Some(energy) = self.practice_energy {
+            w.fighters[0].energy = energy;
         }
         w
     }
@@ -1325,7 +1356,10 @@ impl Lesson {
                 f.percent = self.percent[i];
                 // The same blow again and again would wear out, until it no longer knocks anybody down.
                 f.refresh();
-                f.energy = f.energy.clamp(60.0, 80.0);
+                f.energy = match (i, self.practice_energy) {
+                    (0, Some(energy)) => energy,
+                    _ => f.energy.clamp(60.0, 80.0),
+                };
                 f.shield = f.shield.max(40.0);
             }
         }

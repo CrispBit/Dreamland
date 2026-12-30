@@ -434,7 +434,7 @@ impl Bot {
                 return go(Vec2::ZERO, Vec2::ZERO, b::GRAB);
             }
             if left > 5 && d5 < 1.1 && (0.2..1.7).contains(&h5) {
-                return go(Vec2::ZERO, Vec2::Y * 0.5, b::ATTACK);
+                return go(crate::world::up(world.line), Vec2::ZERO, b::ATTACK | b::TILT);
             }
             if left > 6 && d5 < 1.5 && h5 < 0.7 {
                 return go(Vec2::ZERO, Vec2::ZERO, b::ATTACK | b::DOWN);
@@ -691,11 +691,14 @@ impl Policy for Bot {
                                 stick = dir;
                             }
                             if to.length() < 1.9 && up.abs() < 1.3 && !o.intangible() {
+                                if f.can_dash_attack() && f.facing.dot(dir) > 0.0 {
+                                    stick = Vec2::ZERO;
+                                }
                                 buttons |= self.tap(b::ATTACK);
                             } else if up > 1.3 && to.length() < 1.6 && self.last & b::ATTACK == 0 {
                                 // Straight up at someone overhead.
                                 self.last = b::ATTACK;
-                                return Input::new(Vec2::ZERO, Vec2::Y * 0.5, b::ATTACK);
+                                return Input::new(crate::world::up(world.line), Vec2::ZERO, b::ATTACK | b::TILT);
                             }
                         }
                         Plan::Heavy => {

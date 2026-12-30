@@ -10,9 +10,10 @@
   html, body { margin: 0; height: 100%; background: #04060d; color: #dfe9fa; overflow: hidden; font: 17px/1.5 system-ui, sans-serif; }
   #room, canvas { width: 100%; height: 100%; }
   canvas { display: block; outline: none; }
-  #front { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 18px; text-align: center; padding: 24px;
+  #front { position: fixed; inset: 0; display: grid; place-content: safe center; justify-items: center; gap: min(18px, 2.4vh);
+    text-align: center; padding: min(24px, 3vmin); overflow: auto;
     background: radial-gradient(ellipse at 50% 120%, #7a4a35 0%, #2a2440 38%, #04060d 75%); }
-  h1 { font: 900 clamp(52px, 11vw, 130px)/1 Heavy, sans-serif; margin: 0; color: #fff; }
+  h1 { font: 900 clamp(42px, min(11vw, 16vh), 130px)/1 Heavy, sans-serif; margin: 0; color: #fff; }
   p { margin: 0; color: #a9b8d2; max-width: 34em; }
   button { font: 900 34px/1 Heavy, sans-serif; color: #fff; background: #1c58c8; border: 2px solid #74c4ff; border-radius: 10px; padding: 14px 46px; cursor: pointer; }
   button:hover, button:focus-visible { background: #2c6fe8; }
@@ -26,9 +27,15 @@
   [data-at="story"] .able #get { display: block; }
   p.get { display: none; }
   .able p.get { display: block; }
+  #bar, #play { grid-area: 3 / 1; align-self: center; }
   #bar { width: min(420px, 70vw); height: 6px; border-radius: 3px; background: #1a2238; overflow: hidden; }
   #bar i { display: block; height: 100%; width: 0; background: #74c4ff; }
   .done #bar { visibility: hidden; }
+  .starting #bar i { width: 28%; margin-left: 36%; }
+  @media (prefers-reduced-motion: no-preference) {
+    .starting #bar i { animation: slide 1.15s ease-in-out infinite alternate; }
+    @keyframes slide { from { transform: translateX(-128%); } to { transform: translateX(128%); } }
+  }
   a { color: #8fd0ff; }
 </style>
 </head>
@@ -36,11 +43,11 @@
 <div id="room"><canvas id="dreamland" tabindex="0"></canvas></div>
 <div id="front">
   <h1>DREAMLAND</h1>
-  <p id="say">Loading</p>
+  <p id="say" role="status">Loading game</p>
   <div id="bar"><i></i></div>
   <button id="play" disabled>PLAY</button>
   <button id="large" hidden>Fullscreen</button>
-  <p>Keyboard, or a controller. The mouse looks round on foot. Training teaches everything, and Controls changes any key.</p>
+  <p>Click through menus. Fight with a keyboard or controller. On foot, move the mouse to look around.</p>
   <p class="get"><a href="https://github.com/CrispBit/Dreamland/releases/tag/nightly" target="_blank" rel="noopener">Download it for Windows or Linux</a></p>
 </div>
 <div id="get">For full graphics and performance, play the story in the installed game: <a href="https://github.com/CrispBit/Dreamland/releases/tag/nightly" target="_blank" rel="noopener">download for Windows or Linux</a></div>
@@ -48,7 +55,9 @@
   const $ = (id) => document.getElementById(id);
   const front = $("front"), say = $("say"), play = $("play"), bar = document.querySelector("#bar i");
   const fail = (why) => {
-    front.hidden = false; front.style.display = ""; front.classList.add("done");
+    loading.disconnect();
+    front.style.display = "";
+    front.className = "done";
     play.disabled = true;
     say.textContent = why;
     if (kind === "webgpu") {
@@ -115,10 +124,26 @@
     }
   };
 
-  // If it ever breaks, say so rather than stand still.
-  addEventListener("error", (e) => {
-    if (front.style.display === "none" && !String(e.message).includes("control flow")) fail("The game stopped. Reload the page to try again.");
+  // Starting the event loop does not mean the first picture is on screen.
+  const loading = new MutationObserver(() => {
+    const status = document.documentElement.dataset.loading;
+    if (status === "ready") {
+      loading.disconnect();
+      requestAnimationFrame(() => {
+        if (!front.classList.contains("starting")) return;
+        front.style.display = "none";
+        $("dreamland").focus();
+      });
+    } else if (status === "failed") {
+      fail("Some game files could not be loaded. Reload the page to try again.");
+    } else {
+      say.textContent = status;
+    }
   });
+  const stopped = (error) => {
+    if (!String(error).includes("control flow")) fail("The game stopped. Reload the page to try again.");
+  };
+  addEventListener("error", (e) => stopped(e.message));
 
   const load = async () => {
     kind = await pick();
@@ -126,17 +151,18 @@
     const { default: init } = await import(`./${kind}/dreamland.js?v=VERSION`);
     const r = await fetch(`./${kind}/dreamland_bg.wasm?v=VERSION`);
     if (!r.ok) throw `The game could not be loaded (${r.status}).`;
-    const all = kind === "webgpu" ? SIZE_GPU : SIZE_GL, parts = [], from = r.body.getReader();
+    const all = kind === "webgpu" ? SIZE_GPU : SIZE_GL;
     let got = 0;
-    for (;;) {
-      const { done, value } = await from.read();
-      if (done) break;
-      parts.push(value);
-      got += value.length;
-      bar.style.width = `${Math.min(100, (got / all) * 100)}%`;
-    }
-    const bytes = await new Blob(parts, { type: "application/wasm" }).arrayBuffer();
-    return () => init({ module_or_path: bytes });
+    const body = r.body.pipeThrough(new TransformStream({
+      transform(chunk, out) {
+        got += chunk.byteLength;
+        bar.style.width = `${Math.min(100, (got / all) * 100)}%`;
+        out.enqueue(chunk);
+      },
+      flush() { say.textContent = "Preparing game"; }
+    }));
+    const module = await WebAssembly.compileStreaming(new Response(body, { headers: { "Content-Type": "application/wasm" } }));
+    return () => init({ module_or_path: module });
   };
 
   load().then((start) => {
@@ -147,15 +173,10 @@
     play.onclick = () => {
       say.textContent = "Starting";
       play.disabled = true;
-      // Let the words show first: it is busy for a moment.
-      requestAnimationFrame(() => setTimeout(() => {
-        front.style.display = "none";
-        $("dreamland").focus();
-        start().catch((e) => {
-          // That is how it hands over to the browser, not a mistake.
-          if (!String(e).includes("control flow")) { console.error(e); fail("The game stopped. Reload the page to try again."); }
-        });
-      }, 30));
+      bar.style.width = "";
+      front.className = "starting";
+      loading.observe(document.documentElement, { attributeFilter: ["data-loading"] });
+      requestAnimationFrame(() => requestAnimationFrame(() => start().catch(stopped)));
     };
   }).catch((e) => { console.error(e); fail(typeof e === "string" ? e : "The game could not be loaded."); });
 </script>

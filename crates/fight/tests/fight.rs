@@ -372,7 +372,7 @@ fn a_dash_attack_digs_in() {
         let to = Input::new(Vec2::NEG_Y, Vec2::ZERO, 0);
         let mut start = None;
         for i in 0..60 {
-            w.step([if i < 14 { to } else { press(if i == 14 { b::ATTACK } else { 0 }) }, NONE]);
+            w.step([if i < 4 { to } else { press(if i == 4 { b::ATTACK } else { 0 }) }, NONE]);
             let f = &w.fighters[0];
             if matches!(f.action, Action::Attack { m: Move::DashAttack, .. }) {
                 start.get_or_insert(f.pos.z);
@@ -952,18 +952,18 @@ fn the_rise_carries_its_target_to_the_burst() {
 
 #[test]
 fn attacks_out_of_flight_are_electric_and_flight_goes_on() {
-    for (stick, c, down, want) in [
+    for (stick, c, buttons, want) in [
         (Vec2::ZERO, Vec2::ZERO, 0, Move::SkySpin),
         (Vec2::NEG_Y, Vec2::ZERO, 0, Move::SkyLance),
-        (Vec2::ZERO, Vec2::Y * 0.5, 0, Move::SkyArc),
+        (Vec2::ZERO, Vec2::Y, b::TILT, Move::SkyArc),
         (Vec2::ZERO, Vec2::ZERO, b::DOWN, Move::SkyDrop),
     ] {
         let mut w = open(T2);
         let f = &mut w.fighters[0];
-        f.pos.y = if down > 0 { 19.0 } else { 10.0 };
+        f.pos.y = if buttons & b::DOWN != 0 { 19.0 } else { 10.0 };
         f.grounded = false;
         f.action = Action::Fly;
-        w.step([Input::new(stick, c, b::JUMP | b::ATTACK | down), NONE]);
+        w.step([Input::new(stick, c, b::JUMP | b::ATTACK | buttons), NONE]);
         assert!(matches!(w.fighters[0].action, Action::Attack { m, .. } if m == want), "{want:?}");
         assert!(data::move_data(Kind::Third, want).unwrap().hits.iter().all(|h| h.electric));
         run(&mut w, 60, |_| [press(b::JUMP), NONE]);
@@ -1661,22 +1661,141 @@ fn up_and_down_are_up_and_down() {
     let flick = |y: f32| first(&|i| if i < 2 { NONE } else { at(y, b::ATTACK) });
     assert_eq!([flick(1.0), flick(-1.0)], [Some(Move::UpSmash), Some(Move::DownSmash)]);
     assert_eq!([held(1.0), held(-1.0)], [Some(Move::UpTilt), Some(Move::DownTilt)]);
-    // The keys say it with the other stick: half way is a tilt, whatever else is pressed.
     for (y, m) in [(1.0, Move::UpTilt), (-1.0, Move::DownTilt)] {
-        let keys = |i: usize| {
-            Input::new(
-                if i < 2 { Vec2::ZERO } else { up * y },
-                Vec2::Y * y * 0.5,
-                if i < 2 { 0 } else { b::ATTACK },
-            )
-        };
-        assert_eq!(first(&keys), Some(m));
+        assert_eq!(first(&|_| at(y, b::ATTACK | b::TILT)), Some(m));
     }
     assert_eq!(first(&|i| at(1.0, if i == 5 { b::SPECIAL } else { 0 })), Some(Move::Rise));
     // Down crouches, and up does nothing by itself.
     let mut w = close([Kind::Third; 2]);
     run(&mut w, 8, |_| [at(-1.0, 0), at(1.0, 0)]);
     assert_eq!([w.fighters[0].action, w.fighters[1].action], [Action::Crouch, Action::Idle]);
+}
+
+#[test]
+fn only_a_recent_flick_smashes() {
+    use Move::*;
+    let line = open(T2).line;
+    let up = w_up(line);
+    for (axis, window, smash, tilt) in [
+        (line, 6, ForwardSmash, ForwardTilt),
+        (-line, 6, ForwardSmash, ForwardTilt),
+        (up, 4, UpSmash, UpTilt),
+        (-up, 4, DownSmash, DownTilt),
+    ] {
+        let mut w = open(T2);
+        w.step([Input::new(axis * 0.5, Vec2::ZERO, b::ATTACK), NONE]);
+        assert_eq!(w.fighters[0].action, Action::Attack { m: tilt, air: false });
+        let mut w = open(T2);
+        run(&mut w, window, |_| [Input::new(axis * 0.5, Vec2::ZERO, 0), NONE]);
+        w.step([Input::new(axis, Vec2::ZERO, b::ATTACK), NONE]);
+        assert_eq!(
+            w.fighters[0].action,
+            Action::Attack { m: tilt, air: false },
+            "already leaning {axis}"
+        );
+        for delay in [0, window - 1, window, 15] {
+            let mut w = open(T2);
+            run(&mut w, delay, |_| [Input::new(axis, Vec2::ZERO, 0), NONE]);
+            w.step([Input::new(axis, Vec2::ZERO, b::ATTACK), NONE]);
+            let m = if delay < window { smash } else { tilt };
+            assert_eq!(w.fighters[0].action, Action::Attack { m, air: false }, "{axis} + {delay}");
+        }
+    }
+}
+
+#[test]
+fn a_neutral_attack_early_in_the_dash_lunges_and_a_late_one_waits_to_jab() {
+    for delay in [1, 6, 7, 10, 11, 15] {
+        let mut w = open(T2);
+        let go = Input::new(w.line, Vec2::ZERO, 0);
+        run(&mut w, delay, |i| [if i == 0 || delay == 15 { go } else { NONE }, NONE]);
+        w.step([press(b::ATTACK), NONE]);
+        let m = if delay <= 6 { Move::DashAttack } else { Move::Jab1 };
+        if (7..11).contains(&delay) {
+            for _ in delay..11 {
+                assert_eq!(w.fighters[0].action, Action::Dash);
+                w.step([go, NONE]);
+            }
+        }
+        assert_eq!(w.fighters[0].action, Action::Attack { m, air: false }, "delay {delay}");
+    }
+}
+
+#[test]
+fn nine_recovery_frames_remember_the_move_and_aim_but_ten_forget_it() {
+    use Move::*;
+    let left = -open(T2).line;
+    for (press, m) in [
+        (Input::new(left, Vec2::ZERO, b::ATTACK), ForwardSmash),
+        (Input::new(left, Vec2::ZERO, b::ATTACK | b::TILT), ForwardTilt),
+        (Input::new(left, Vec2::ZERO, b::SPECIAL), Rush),
+        (Input::new(Vec2::ZERO, Vec2::NEG_X, b::TILT), ForwardTilt),
+        (Input::new(Vec2::ZERO, Vec2::NEG_X, 0), ForwardSmash),
+    ] {
+        for lag in [10, 11] {
+            let mut w = open(T2);
+            w.fighters[0].set(Action::Land { lag });
+            w.step([press, NONE]);
+            for _ in 1..lag {
+                w.step([Input::new(-left, Vec2::ZERO, 0), NONE]);
+            }
+            let f = &w.fighters[0];
+            if lag == 10 {
+                assert_eq!(f.action, Action::Attack { m, air: false });
+                assert!(f.facing.dot(left) > 0.99);
+            } else {
+                assert_eq!(f.action, Action::Idle);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_frozen_press_waits_out_the_hit_and_only_the_last_attack_comes_out_once() {
+    let mut w = open(T2);
+    let f = &mut w.fighters[0];
+    f.set(Action::Land { lag: 4 });
+    f.hitlag = 18;
+    w.step([press(b::SPECIAL), NONE]);
+    let held = Input::new(Vec2::ZERO, Vec2::Y, b::TILT);
+    let events = run(&mut w, 70, |_| [held, NONE]);
+    let swings: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Fighter {
+                who: 0,
+                cue: Cue::Swing(m),
+            } => Some(*m),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(swings, [Move::UpTilt]);
+}
+
+#[test]
+fn c_stick_mode_changes_ground_moves_not_aerials() {
+    use Move::*;
+    for (c, smash, tilt, aerial) in [
+        (Vec2::X, ForwardSmash, ForwardTilt, Fair),
+        (Vec2::NEG_X, ForwardSmash, ForwardTilt, Bair),
+        (Vec2::Y, UpSmash, UpTilt, Uair),
+        (Vec2::NEG_Y, DownSmash, DownTilt, Dair),
+    ] {
+        for (buttons, ground) in [(0, smash), (b::TILT, tilt)] {
+            for air in [false, true] {
+                let mut w = open(T2);
+                if air {
+                    let f = &mut w.fighters[0];
+                    f.pos.y = 3.0;
+                    f.grounded = false;
+                    f.set(Action::Air);
+                }
+                w.step([Input::new(Vec2::ZERO, c, buttons), NONE]);
+                let m = if air { aerial } else { ground };
+                assert_eq!(w.fighters[0].action, Action::Attack { m, air });
+            }
+        }
+    }
 }
 
 /// A gentle push only turns him, and all the way is a dash at once.
@@ -1757,6 +1876,51 @@ fn a_dash_dance_has_a_good_size() {
     }
     let (short, long) = (legs(3)[2], legs(11)[2]);
     assert!(long > short * 1.3, "{short} {long}");
+}
+
+#[test]
+fn dash_charge_counts_only_timed_reversals() {
+    let right = toward(1.0, 0.0, 0);
+    let left = toward(-1.0, 0.0, 0);
+    for (ticks, gain) in [(6, 0.0), (7, 1.0), (11, 1.0), (12, 0.0)] {
+        let mut w = level(World::new(T2));
+        w.fighters[0].energy = 30.0;
+        for _ in 0..ticks {
+            w.step([right, NONE]);
+        }
+        assert_eq!(w.fighters[0].energy, 30.0);
+        for _ in 0..12 {
+            w.step([left, NONE]);
+            assert_eq!(w.fighters[0].energy, 30.0 + gain, "turned after {ticks} ticks");
+        }
+    }
+
+    let mut w = level(World::new(T2));
+    w.fighters[0].energy = 30.0;
+    for i in 0..35 {
+        w.step([if i % 2 == 0 { right } else { left }, NONE]);
+        assert_eq!(w.fighters[0].energy, 30.0);
+    }
+}
+
+#[test]
+fn dash_charge_stops_at_starting_energy_without_draining_more() {
+    for (kind, start, end) in [
+        (Kind::Third, 30.0, 33.0),
+        (Kind::Ball, START_ENERGY - 1.5, START_ENERGY),
+        (Kind::Third, 99.0, 99.0),
+        (Kind::Robot, 30.0, 30.0),
+        (Kind::Flyer, 30.0, 30.0),
+    ] {
+        let mut w = level(World::new([kind, Kind::Robot]));
+        w.fighters[0].energy = start;
+        for way in [1.0, -1.0, 1.0, -1.0] {
+            for _ in 0..9 {
+                w.step([toward(way, 0.0, 0), NONE]);
+            }
+        }
+        assert_eq!(w.fighters[0].energy, end, "{kind:?} at {start}");
+    }
 }
 
 /// Whatever he is doing and however it is broken off, he faces one way or the other, never the viewer.

@@ -302,12 +302,13 @@ pub fn acting(f: &Fighter, t: f32) -> Option<Goal> {
     let mut p = rest;
     let rate = match f.action {
         Action::Idle => {
-            let beat = t % 4.4;
-            let load = accent(beat - 0.36, 0.32, 0.14, 0.24);
+            let beat = t % 9.3;
+            let load = accent(t % 4.4 - 0.36, 0.32, 0.14, 0.24);
             let scan = accent(beat - 0.83, 0.22, 0.66, 0.31) - 0.65 * accent(beat - 1.92, 0.22, 0.36, 0.62);
+            let tip = accent(beat - 5.25, 0.42, 0.55, 0.25);
             let rock = (t * 2.0).sine();
             p.hips += v(0.042 * scan, 0.024 * rock - 0.06 * load, 0.042 * rock - 0.052 * load);
-            p.chest += v(0.13 * load - 0.055 * rock, 0.30 * scan, -0.085 * scan);
+            p.chest += v(0.13 * load - 0.055 * rock - 0.12 * tip, 0.30 * scan, -0.085 * scan + 0.20 * tip);
             0.18
         }
         Action::Crouch => {

@@ -5,7 +5,7 @@ use proptest::prelude::{Strategy, any, prop, prop_assert, prop_assert_eq, propte
 use proptest::test_runner::{Config, RngSeed};
 
 fn input() -> impl Strategy<Value = Input> {
-    (any::<[i8; 2]>(), any::<[i8; 2]>(), 0..64u8).prop_map(|(stick, cstick, buttons)| Input { stick, cstick, buttons })
+    (any::<[i8; 2]>(), any::<[i8; 2]>(), 0..128u8).prop_map(|(stick, cstick, buttons)| Input { stick, cstick, buttons })
 }
 
 fn replay() -> impl Strategy<Value = Replay> {

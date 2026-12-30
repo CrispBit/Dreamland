@@ -3,9 +3,10 @@
 
 use crate::view::{Target, bloom};
 use bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening;
+use bevy::anti_alias::fxaa::Fxaa;
 use bevy::anti_alias::smaa::{Smaa, SmaaPreset};
 use bevy::anti_alias::taa::TemporalAntiAliasing;
-use bevy::camera::{ImageRenderTarget, RenderTarget};
+use bevy::camera::{CameraUpdateSystems, ImageRenderTarget, RenderTarget};
 use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass};
 use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap};
 use bevy::light::{ShadowFilteringMethod, VolumetricFog};
@@ -22,7 +23,8 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<Quality>()
         .init_resource::<RayCard>()
         .add_systems(Startup, find)
-        .add_systems(Update, ((switch, fit).chain(), shade, mow))
+        .add_systems(Update, (switch, shade, mow))
+        .add_systems(PostUpdate, fit.before(CameraUpdateSystems))
         .init_resource::<Focus>()
         .add_systems(PostUpdate, focus)
         .add_systems(PostUpdate, cut.after(TransformSystems::Propagate));
@@ -44,6 +46,7 @@ pub enum Edges {
     Temporal,
     /// In each picture by itself: nothing trails behind, but thin things shimmer.
     Smaa,
+    Fxaa,
     Off,
 }
 
@@ -140,10 +143,10 @@ impl Default for Quality {
 impl Edges {
     /// What it comes to on this computer.
     pub fn here(self, dlss: Dlss) -> Self {
-        if matches!(self, Self::Dlss(_)) && !dlss.0 {
-            Self::Temporal
-        } else {
-            self
+        match self {
+            Self::Dlss(_) | Self::Temporal if crate::WEBGL => Self::Smaa,
+            Self::Dlss(_) if !dlss.0 => Self::Temporal,
+            _ => self,
         }
     }
 }
@@ -175,7 +178,10 @@ impl Casts {
 #[derive(Component)]
 pub struct Turf;
 
-/// What shows the picture of the world when it has fewer points than the screen: a camera, and what it sees.
+/// A page that covers the whole screen. Only the interface needs drawing.
+#[derive(Component)]
+pub struct Opaque;
+
 #[derive(Component)]
 pub struct Canvas;
 
@@ -232,32 +238,46 @@ fn switch(
     quality: Res<Quality>,
     dlss: Res<Dlss>,
     card: Res<RayCard>,
-    mut done: Local<Option<(Quality, Dlss, RayCard)>>,
+    mut done: Local<Option<(Entity, Quality)>>,
     cam: Single<Entity, With<Camera3d>>,
     mut commands: Commands,
 ) {
-    let now = (*quality, *dlss, *card);
-    if done.replace(now) == Some(now) {
+    let edges = quality.edges.here(*dlss);
+    let rays = quality.rays && card.0;
+    let now = Quality { edges, rays, ..*quality };
+    let old = done.replace((*cam, now)).filter(|(id, _)| *id == *cam).map(|(_, q)| q);
+    if old == Some(now) {
         return;
     }
     let mut e = commands.entity(*cam);
-    // WebGL draws everything once, and smooths edges while it does. Elsewhere there is a pass before that
-    // for depth, which does not go with that, so edges are found and smoothed afterwards.
+    if old.is_none_or(|q| q.glow != now.glow) {
+        if now.glow {
+            e.insert(bloom());
+        } else {
+            e.remove::<Bloom>();
+        }
+    }
+    let changed = old.is_none_or(|q| q.edges != edges);
+    if changed {
+        if edges == Edges::Fxaa {
+            e.insert(Fxaa::default());
+        } else if old.is_some_and(|q| q.edges == Edges::Fxaa) {
+            e.remove::<Fxaa>();
+        }
+    }
     if crate::WEBGL {
-        e.insert(if quality.edges == Edges::Off { Msaa::Off } else { Msaa::Sample4 });
-    } else {
+        if changed {
+            e.insert(if edges == Edges::Smaa { Msaa::Sample4 } else { Msaa::Off });
+        }
+        return;
+    }
+    if old.is_none() {
         e.insert((Msaa::Off, DepthPrepass, NormalPrepass));
-        e.remove::<(
-            Smaa,
-            TemporalAntiAliasing,
-            TemporalJitter,
-            MipBias,
-            MotionVectorPrepass,
-            ContrastAdaptiveSharpening,
-        )>();
+    }
+    if changed {
+        e.remove::<(Smaa, TemporalAntiAliasing, TemporalJitter, MipBias, ContrastAdaptiveSharpening)>();
         #[cfg(feature = "dlss")]
         e.remove::<bevy::anti_alias::dlss::Dlss>();
-        let edges = quality.edges.here(*dlss);
         match edges {
             #[cfg(feature = "dlss")]
             Edges::Dlss(points) => {
@@ -280,7 +300,7 @@ fn switch(
             Edges::Smaa => {
                 e.insert(Smaa { preset: SmaaPreset::Ultra });
             }
-            Edges::Off => {}
+            Edges::Off | Edges::Fxaa => {}
         }
         // DLSS is sharp by itself.
         if matches!(edges, Edges::Temporal | Edges::Smaa) {
@@ -290,37 +310,51 @@ fn switch(
                 ..default()
             });
         }
-        let rays = quality.rays && card.0;
-        #[cfg(not(target_arch = "wasm32"))]
+        e.insert(match edges {
+            Edges::Dlss(_) | Edges::Temporal => ShadowFilteringMethod::Temporal,
+            _ => ShadowFilteringMethod::Gaussian,
+        });
+    }
+    let motion = |q: Quality| q.rays || matches!(q.edges, Edges::Dlss(_) | Edges::Temporal);
+    if old.is_none_or(|q| motion(q) != motion(now)) {
+        if motion(now) {
+            e.insert(MotionVectorPrepass);
+        } else {
+            e.remove::<MotionVectorPrepass>();
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if old.is_none_or(|q| q.rays != rays) {
         if rays {
-            e.insert((crate::rays::Rays::default(), MotionVectorPrepass));
+            e.insert(crate::rays::Rays::default());
         } else {
             e.remove::<crate::rays::Rays>();
         }
-        e.remove::<(ContactShadows, ScreenSpaceAmbientOcclusion)>();
-        if quality.corners {
+    }
+    if old.is_none_or(|q| q.corners != now.corners) {
+        if now.corners {
             e.insert(ContactShadows {
                 linear_steps: 20,
                 thickness: 0.12,
                 length: 0.22,
             });
+        } else {
+            e.remove::<ContactShadows>();
         }
-        if quality.corners || rays {
-            // Not in a browser yet. The rays come to the materials in its place.
-            if cfg!(not(target_arch = "wasm32")) {
-                e.insert(ScreenSpaceAmbientOcclusion {
-                    quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Ultra,
-                    radius: 0.9,
-                    constant_object_thickness: 0.3,
-                });
-            }
+    }
+    if cfg!(not(target_arch = "wasm32")) && old.is_none_or(|q| (q.corners || q.rays) != (now.corners || rays)) {
+        if now.corners || rays {
+            e.insert(ScreenSpaceAmbientOcclusion {
+                quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Ultra,
+                radius: 0.9,
+                constant_object_thickness: 0.3,
+            });
+        } else {
+            e.remove::<ScreenSpaceAmbientOcclusion>();
         }
-        // Whoever puts many pictures together can have another part of each shadow from every one.
-        e.insert(match edges {
-            Edges::Dlss(_) | Edges::Temporal => ShadowFilteringMethod::Temporal,
-            _ => ShadowFilteringMethod::Gaussian,
-        });
-        if quality.shafts {
+    }
+    if old.is_none_or(|q| q.shafts != now.shafts) {
+        if now.shafts {
             e.insert(VolumetricFog {
                 ambient_intensity: 0.0,
                 step_count: 48,
@@ -329,11 +363,6 @@ fn switch(
         } else {
             e.remove::<VolumetricFog>();
         }
-    }
-    if quality.glow {
-        e.insert(bloom());
-    } else {
-        e.remove::<Bloom>();
     }
 }
 
@@ -384,15 +413,15 @@ fn cut(
     dlss.iter_mut().for_each(|mut d| d.reset = true);
 }
 
-/// Keep the picture as large as it should be, and in the shape of the window. If that is as large as the
-/// window itself, there is none.
+/// The interface needs its own camera when the world is drawn smaller or not at all.
 #[allow(clippy::too_many_arguments)]
 fn fit(
     quality: Res<Quality>,
     picture: Option<ResMut<Picture>>,
-    cam: Single<(Entity, &RenderTarget), With<Camera3d>>,
-    mut shown: Query<&mut ImageNode, With<Canvas>>,
-    canvas: Query<Entity, With<Canvas>>,
+    cam: Single<(Entity, &RenderTarget, &mut Camera), With<Camera3d>>,
+    pages: Query<(), With<Opaque>>,
+    mut shown: Query<(&mut ImageNode, &mut Visibility), With<Canvas>>,
+    canvas: Query<(Entity, Has<Camera2d>), With<Canvas>>,
     window: Query<&Window, With<PrimaryWindow>>,
     shot: Option<Res<Target>>,
     mut images: ResMut<Assets<Image>>,
@@ -403,14 +432,37 @@ fn fit(
         shot.as_ref()
             .map_or_else(RenderTarget::default, |t| RenderTarget::Image(t.0.clone().into()))
     };
-    let Some(want) = points(size, quality.lines) else {
-        if picture.is_some() {
-            canvas.iter().for_each(|c| commands.entity(c).despawn());
-            commands.entity(cam.0).insert((screen(), IsDefaultUiCamera));
+    let (world, target, mut camera) = cam.into_inner();
+    let visible = pages.is_empty();
+    if camera.is_active != visible {
+        camera.is_active = visible;
+        for (_, mut v) in &mut shown {
+            *v = if visible { Visibility::Inherited } else { Visibility::Hidden };
+        }
+    }
+    let want = points(size, quality.lines);
+    if visible && want.is_none() {
+        if !canvas.is_empty() {
+            canvas.iter().for_each(|(c, _)| commands.entity(c).despawn());
+            commands.entity(world).insert((screen(), IsDefaultUiCamera));
             commands.remove_resource::<Picture>();
         }
         return;
-    };
+    }
+    let over = canvas.iter().find_map(|(e, camera)| camera.then_some(e)).unwrap_or_else(|| {
+        commands.entity(world).remove::<IsDefaultUiCamera>();
+        commands
+            .spawn((
+                Canvas,
+                Camera2d,
+                Camera { order: 1, ..default() },
+                Msaa::Off,
+                IsDefaultUiCamera,
+                screen(),
+            ))
+            .id()
+    });
+    let Some(want) = want.filter(|_| visible) else { return };
     if let Some(mut picture) = picture {
         let there = images.get(&picture.0).is_some_and(|i| i.size() == want);
         let as_it_is = into(&picture.0, want, size, unit);
@@ -418,28 +470,15 @@ fn fit(
             (RenderTarget::Image(a), RenderTarget::Image(b)) => a.scale_factor == b.scale_factor,
             _ => false,
         };
-        if !there || !same(cam.1, &as_it_is) {
+        if !there || !same(target, &as_it_is) {
             picture.0 = images.add(blank(want));
-            commands.entity(cam.0).insert(into(&picture.0, want, size, unit));
-            shown.iter_mut().for_each(|mut n| n.image = picture.0.clone());
+            commands.entity(world).insert(into(&picture.0, want, size, unit));
+            shown.iter_mut().for_each(|(mut n, _)| n.image = picture.0.clone());
         }
         return;
     }
     let picture = images.add(blank(want));
-    commands
-        .entity(cam.0)
-        .remove::<IsDefaultUiCamera>()
-        .insert(into(&picture, want, size, unit));
-    let over = commands
-        .spawn((
-            Canvas,
-            Camera2d,
-            Camera { order: 1, ..default() },
-            Msaa::Off,
-            IsDefaultUiCamera,
-            screen(),
-        ))
-        .id();
+    commands.entity(world).insert(into(&picture, want, size, unit));
     commands.spawn((
         Canvas,
         UiTargetCamera(over),
@@ -528,6 +567,68 @@ fn mow(quality: Res<Quality>, new: Query<(), Added<Turf>>, mut turf: Query<&mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_glow_keeps_temporal_history() {
+        let mut app = App::new();
+        app.init_resource::<Dlss>()
+            .init_resource::<RayCard>()
+            .insert_resource(Quality::MEDIUM)
+            .add_systems(Update, switch);
+        let cam = app.world_mut().spawn(Camera3d::default()).id();
+        app.update();
+        app.world_mut().get_mut::<TemporalAntiAliasing>(cam).unwrap().reset = false;
+        app.world_mut().resource_mut::<Quality>().glow = false;
+        app.update();
+        assert!(!app.world().get::<TemporalAntiAliasing>(cam).unwrap().reset);
+        assert!(app.world().get::<Bloom>(cam).is_none());
+    }
+
+    #[test]
+    fn fast_smoothing_replaces_temporal_instead_of_stacking_with_it() {
+        let mut app = App::new();
+        app.init_resource::<Dlss>()
+            .init_resource::<RayCard>()
+            .insert_resource(Quality::MEDIUM)
+            .add_systems(Update, switch);
+        let cam = app.world_mut().spawn(Camera3d::default()).id();
+        app.update();
+        app.world_mut().resource_mut::<Quality>().edges = Edges::Fxaa;
+        app.update();
+        assert!(app.world().get::<Fxaa>(cam).is_some());
+        assert!(app.world().get::<TemporalAntiAliasing>(cam).is_none());
+        assert!(app.world().get::<MotionVectorPrepass>(cam).is_none());
+        assert_eq!(app.world().get::<Msaa>(cam), Some(&Msaa::Off));
+        app.world_mut().resource_mut::<Quality>().edges = Edges::Off;
+        app.update();
+        assert!(app.world().get::<Fxaa>(cam).is_none());
+    }
+
+    #[test]
+    fn a_full_page_pauses_only_the_world_even_when_resolution_changes_under_it() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<Quality>()
+            .add_systems(PostUpdate, fit);
+        let world = app.world_mut().spawn((Camera3d::default(), IsDefaultUiCamera)).id();
+        for lines in [540, 0] {
+            let page = app.world_mut().spawn(Opaque).id();
+            app.update();
+            assert!(!app.world().get::<Camera>(world).unwrap().is_active);
+            app.world_mut().resource_mut::<Quality>().lines = lines;
+            app.update();
+            let mut ui = app.world_mut().query_filtered::<&Camera, With<IsDefaultUiCamera>>();
+            assert!(ui.single(app.world()).unwrap().is_active);
+            app.world_mut().despawn(page);
+            app.update();
+            assert!(app.world().get::<Camera>(world).unwrap().is_active);
+            assert!(ui.single(app.world()).unwrap().is_active);
+            assert_eq!(
+                matches!(app.world().get::<RenderTarget>(world), Some(RenderTarget::Image(_))),
+                lines != 0
+            );
+        }
+    }
 
     #[test]
     fn the_picture_has_the_shape_of_the_screen() {

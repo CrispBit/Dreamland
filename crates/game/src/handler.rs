@@ -2,9 +2,9 @@
 //! only for show: nothing can reach them, and how far the remote gets is the fight's business
 //! (`dreamland_fight::ball::signal`). The third does it, unless somebody plays as him. Then the second does.
 
+use crate::Match;
 use crate::arena::Slab;
 use crate::rig::{Actor, Body, Look, Rig};
-use crate::{Match, Tick};
 use bevy::prelude::*;
 use dreamland_fight::fighter::flat;
 use dreamland_fight::pose::Manner;
@@ -13,7 +13,10 @@ use dreamland_fight::{Action, Fighter, Kind};
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Handlers>()
-        .add_systems(FixedUpdate, stand.in_set(Tick).after(crate::tick).before(crate::rig::fill))
+        .add_systems(
+            FixedUpdate,
+            stand.run_if(resource_exists::<Match>).after(crate::tick).before(crate::rig::fill),
+        )
         .add_systems(Update, (furnish, carry.after(crate::rig::bend)));
 }
 

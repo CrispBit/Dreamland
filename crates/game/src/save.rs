@@ -2,6 +2,7 @@
 //! saved by itself wherever a new part begins, and carries on from there.
 
 use crate::hud::{Art, slab, text};
+use crate::menu::{Mouse, Target, button};
 use crate::sound::Play;
 use crate::{Screen, store};
 use bevy::prelude::*;
@@ -128,6 +129,14 @@ pub struct Slots {
 #[derive(Component)]
 struct Page;
 
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum Click {
+    Slot(usize),
+    Delete(usize),
+    Confirm,
+    Back,
+}
+
 pub fn plugin(app: &mut App) {
     app.init_resource::<Saves>()
         .add_systems(OnEnter(Screen::Menu), |mut s: ResMut<Saves>| *s = Saves::read())
@@ -187,23 +196,38 @@ fn work(
     mut next: ResMut<NextState<Screen>>,
     mut sounds: MessageWriter<Play>,
     mut stick: Local<bool>,
+    mouse: Mouse<Click>,
 ) {
     // The press that opened the page is still down.
     if page.is_added() {
         return;
     }
-    let (_, mut y, go, back, start) = crate::menu::pressed(&keys, &pads);
+    let (_, mut y, mut go, back, start) = crate::menu::pressed(&keys, &pads);
     let push = pads.iter().map(|p| p.left_stick().y).find(|y| y.abs() > 0.6);
     if let (Some(s), false) = (push, *stick) {
         y = -s.signum() as i32;
     }
     *stick = push.is_some();
-    let delete = keys.any_just_pressed([KeyCode::Delete, KeyCode::Backspace]) || pads.iter().any(|p| p.just_pressed(GamepadButton::North));
+    let mut delete =
+        keys.any_just_pressed([KeyCode::Delete, KeyCode::Backspace]) || pads.iter().any(|p| p.just_pressed(GamepadButton::North));
+    let click = mouse.click();
+    match click {
+        Some(Click::Slot(i)) if !page.sure => {
+            page.row = i;
+            go = true;
+        }
+        Some(Click::Delete(i)) if !page.sure => {
+            page.row = i;
+            (go, delete) = (false, true);
+        }
+        Some(Click::Confirm) if page.sure => go = true,
+        _ => {}
+    }
     if y != 0 {
         page.row = (page.row as i32 + y).rem_euclid(SLOTS as i32) as usize;
         page.sure = false;
         sounds.write(Play::new("menu_move"));
-    } else if back || start {
+    } else if back || start || click == Some(Click::Back) {
         sounds.write(Play::new("menu_move"));
         if page.sure {
             page.sure = false;
@@ -222,6 +246,11 @@ fn work(
     } else if delete && saves.all[page.row].is_some() {
         page.sure = true;
         sounds.write(Play::new("menu_move"));
+    } else if !page.sure
+        && let Some(Click::Slot(i) | Click::Delete(i)) = mouse.hover()
+        && i != page.row
+    {
+        page.row = i;
     }
 }
 
@@ -258,6 +287,7 @@ fn draw(
     commands
         .spawn((
             Page,
+            dreamland_engine::quality::Opaque,
             DespawnOnExit(Screen::Menu),
             GlobalZIndex(20),
             BackgroundColor(Color::srgb(0.012, 0.018, 0.04)),
@@ -291,6 +321,8 @@ fn draw(
                     false => BackgroundGradient::default(),
                 };
                 p.spawn((
+                    Target,
+                    Click::Slot(i),
                     Node {
                         width: vh(112),
                         height: vh(13.6),
@@ -327,11 +359,7 @@ fn draw(
                         let name = save.map_or("New game", |s| s.at.name());
                         p.spawn(art.loud(name, 4.2, if save.is_some() || on { Color::WHITE } else { soft }));
                         if on && page.sure {
-                            p.spawn(text(
-                                "Delete this save for good?  Enter / A: delete    Esc / Start: keep",
-                                2.2,
-                                Color::srgb(1.0, 0.72, 0.5),
-                            ));
+                            p.spawn(text("Delete this save for good?", 2.2, Color::srgb(1.0, 0.72, 0.5)));
                         } else if let Some(s) = save {
                             p.spawn(text(ago(now.saturating_sub(s.when)), 2.2, soft));
                         }
@@ -344,16 +372,27 @@ fn draw(
                                 ..default()
                             },
                         ));
+                        if !page.sure {
+                            p.spawn((Click::Delete(i), button("Delete")));
+                        }
                     }
                 });
             }
-            p.spawn((
-                text("Enter / A: play        Delete / Y: delete        Esc / Start: back", 2.0, soft),
-                Node {
-                    margin: UiRect::top(vh(1)),
-                    ..default()
-                },
-            ));
+            p.spawn(Node {
+                width: vh(112),
+                align_items: AlignItems::Center,
+                column_gap: vh(4),
+                ..default()
+            })
+            .with_children(|p| {
+                if page.sure {
+                    p.spawn((Click::Back, button("Keep   Esc / Start")));
+                    p.spawn((Click::Confirm, button("Delete for good   Enter / A")));
+                } else {
+                    p.spawn((Click::Back, button("Back   Esc / Start")));
+                    p.spawn(text("Enter / A: play        Delete / Y: delete", 2.0, soft));
+                }
+            });
         });
 }
 

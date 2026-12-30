@@ -23,8 +23,12 @@ fn noise(p: vec2<f32>) -> f32 {
 fn fbm(start: vec2<f32>) -> f32 {
     var p = start;
     var sum = 0.0;
-    var amp = 0.5;
-    for (var i = 0; i < 5; i++) {
+    @if(WEBGL2)
+    const layers = 3;
+    @else
+    const layers = 5;
+    var amp = select(0.5, 0.5 * (31.0 / 28.0), layers == 3);
+    for (var i = 0; i < layers; i++) {
         sum += noise(p) * amp;
         p = mat2x2<f32>(1.6, 1.2, -1.2, 1.6) * p + 3.7;
         amp *= 0.5;
@@ -72,6 +76,9 @@ fn day(d: vec3<f32>, t: f32) -> vec3<f32> {
     let haze = vec3(0.214, 0.342, 0.394);
     var c = mix(haze, vec3(0.115, 0.255, 0.40), smoothstep(0.05, 0.75, up));
     c += vec3(1.0, 0.74, 0.42) * (pow(s, 6.0) * 0.10 + pow(s, 60.0) * 0.35);
+    if up <= 0.02 {
+        return c;
+    }
     let p = d.xz / (up + 0.16) * 1.15 + vec2(t * 0.006, t * 0.002);
     let warp = vec2(fbm(p * 0.7), fbm(p * 0.7 + 5.0)) * 1.1;
     let high = fbm(p + warp);

@@ -30,6 +30,7 @@ const PARRY: u16 = 5;
 const DASH_LEAST: u16 = 7;
 /// And from here on it is a run, which has to brake to turn.
 const DASH_MOST: u16 = 11;
+pub const DANCE_ENERGY: f32 = 1.0;
 /// How much of its speed a dash back has on its first frames: he plants a foot and pushes off.
 const PUSH_OFF: [f32; 2] = [0.15, 0.6];
 /// After a block, the next letting go only parries if it comes this much later.
@@ -42,7 +43,10 @@ const BLACKOUT_FRAMES: u16 = 150;
 const TECH_WINDOW: u16 = 20;
 /// Presses this soon after one that counted do not: it has to be timed, not mashed.
 const TECH_REST: u16 = 40;
-const BUFFER: u16 = 6;
+/// A press on any of the last nine recovery frames counts on the first free frame.
+const BUFFER: u16 = 9;
+/// Turning a dash and starting a fast fall have their own shorter window.
+const MOTION: u16 = 6;
 /// How far one push of the stick moves someone frozen by a hit. This is smash DI.
 pub const PUSH: f32 = 3.0 * U;
 /// Pushes that count for each hit.
@@ -57,11 +61,12 @@ const FLAILING: f32 = 2.4;
 pub const GO: f32 = 0.7;
 /// How far up the stick asks for what goes up.
 pub const UP: f32 = 0.6;
-/// A stick that got this far up or down, within so many frames of the attack, makes it a smash.
+/// Ultimate's normal stick sensitivity, counting the frame of the flick.
 const HARD: f32 = 0.8;
-const FLICK: u16 = 4;
-/// Frames in which a dash can still become a forward tilt.
-const LIGHT: u16 = 4;
+const VERTICAL: u16 = 4;
+const SIDE: u16 = 6;
+/// Release the stick and attack before the first dash turn for a dash attack.
+const DASH_HIT: u16 = DASH_LEAST - 1;
 const FLAIL_WORTH: f32 = 0.2;
 /// Frames a light hit leaves someone open for who was lying down.
 const RESET: u16 = 22;
@@ -70,6 +75,15 @@ const RESET: u16 = 22;
 fn glide(frame: u16, long: u16, far: f32) -> f32 {
     let t = (f32::from(frame) / f32::from(long)).min(1.0);
     12.0 * t * (1.0 - t) * (1.0 - t) * far / f32::from(long)
+}
+
+/// Time from leaving the dead zone or reversing, not from reaching the rim.
+fn flick_age(age: u16, before: f32, now: f32) -> u16 {
+    if now != 0.0 && now * before <= 0.0 {
+        0
+    } else {
+        age.saturating_add(1)
+    }
 }
 
 /// Frames a roll takes, and the one on which the turn is over.
@@ -189,17 +203,20 @@ pub struct Fighter {
     /// The way to the opponent, and how far off they are. Set by the world on every frame.
     pub ahead: Vec2,
     pub gap: f32,
-    /// How far up the stick is, -1 for down, and frames since it was pushed there hard.
+    /// How far up the stick is, -1 for down. Smash DI counts the hard push itself.
     pub up: f32,
-    flick: u16,
+    up_push: bool,
+    up_flick: u16,
+    side_flick: u16,
     /// Frames since the last blocked hit let go of him, and whether this shield can still parry.
     braced: u16,
     parries: bool,
     /// Frames since the stick was pushed against the dash he is in, and whether that began as a turn itself.
     against: u16,
     doubled: bool,
-    /// The last attack was asked for with up held.
-    upward: bool,
+    /// Pick the move and its direction at the press, not when recovery ends.
+    attack: Move,
+    aim: Vec2,
     /// To the right along the line, as the camera has it. Set by the world on every frame.
     pub right: Vec2,
     /// Always at its start value for fighters without an energy meter.
@@ -225,7 +242,7 @@ pub struct Fighter {
     pub charge: u16,
     /// Which hit groups of the current move already connected.
     pub hit_groups: u8,
-    pub combo: bool,
+    bounced: bool,
     /// Total damage dealt this match, for scoring and training rewards.
     pub damage_dealt: f32,
     pub input: Input,
@@ -351,15 +368,18 @@ impl Fighter {
             flip: 0,
             hop: 0,
             up: 0.0,
-            flick: 999,
+            up_push: false,
+            up_flick: 999,
+            side_flick: 999,
             braced: 999,
             parries: false,
             against: 999,
             doubled: false,
-            upward: false,
+            attack: Move::Jab1,
+            aim: Vec2::ZERO,
             charge: 0,
             hit_groups: 0,
-            combo: false,
+            bounced: false,
             damage_dealt: 0.0,
             input: Input::default(),
             last: Input::default(),
@@ -549,13 +569,11 @@ impl Fighter {
 
     /// What needs no letting go first: a jump, an up smash, and the way up.
     fn out_of_shield(&mut self) -> bool {
-        let c = self.input.cstick();
-        let up = c.y > UP || self.up > UP;
-        if self.buffered(b::ATTACK) && (up || self.upward) || c.y > UP && self.last.cstick().y < UP {
+        if self.buffered(b::ATTACK) && self.attack == Move::UpSmash {
             self.eat(b::ATTACK);
             self.start_attack(Move::UpSmash, false);
             true
-        } else if (up || self.input.held(b::JUMP)) && self.special() {
+        } else if self.attack == Move::Rise && self.special() {
             true
         } else if self.buffered(b::JUMP) {
             self.eat(b::JUMP);
@@ -576,7 +594,7 @@ impl Fighter {
 
     /// Pressed within the last few frames, so a slightly early press still counts.
     fn buffered(&self, btn: u8) -> bool {
-        self.since[btn.trailing_zeros() as usize] < BUFFER
+        self.since[btn.trailing_zeros() as usize] <= BUFFER
     }
 
     fn eat(&mut self, btn: u8) {
@@ -589,16 +607,49 @@ impl Fighter {
         }
     }
 
+    pub fn can_dash_attack(&self) -> bool {
+        self.action == Action::Dash && self.frame < DASH_HIT
+    }
+
+    fn strike(&self, c: Vec2) -> (Move, Vec2) {
+        use Move::*;
+        let stick = self.input.stick();
+        let light = self.input.held(b::TILT);
+        if c != Vec2::ZERO {
+            return if c.x.abs() > c.y.abs() {
+                (if light { ForwardTilt } else { ForwardSmash }, self.right * c.x.signum())
+            } else if c.y > 0.0 {
+                (if light { UpTilt } else { UpSmash }, stick)
+            } else {
+                (if light { DownTilt } else { DownSmash }, stick)
+            };
+        }
+        let side = stick.length();
+        let hard = !light && self.up.abs() > HARD && self.up_flick < VERTICAL;
+        let m = if self.up > UP.min(side) {
+            if hard { UpSmash } else { UpTilt }
+        } else if self.up < -UP.min(side) || self.input.held(b::DOWN) {
+            if hard { DownSmash } else { DownTilt }
+        } else if side > 0.3 {
+            if !light && side > HARD && self.side_flick < SIDE {
+                ForwardSmash
+            } else {
+                ForwardTilt
+            }
+        } else if self.can_dash_attack() {
+            DashAttack
+        } else {
+            Jab1
+        };
+        (m, stick)
+    }
+
     /// Move the timers that run even in hitlag, and remember the input.
     pub fn read(&mut self, input: Input) {
         self.last = self.input;
         self.input = input;
-        let up = input.cstick().y > UP;
-        // While the shield is stuck, the right stick is waited for like a button.
-        let flicked = up && self.last.cstick().y < UP && matches!(self.action, Action::ShieldStun { .. });
-        if self.pressed(b::ATTACK) || flicked {
-            self.upward = up || self.up > UP;
-        }
+        let stick = input.stick();
+        self.side_flick = flick_age(self.side_flick, self.last.stick().dot(self.right), stick.dot(self.right));
         for i in 0..6 {
             self.since[i] = match self.pressed(bit(i)) {
                 true => 0,
@@ -607,8 +658,29 @@ impl Fighter {
                 false => self.since[i].saturating_add(1),
             };
         }
-        if flicked {
-            self.since[b::ATTACK.trailing_zeros() as usize] = 0;
+        // A new attack replaces the old one, even when switching between special and normal.
+        let c = input.cstick();
+        let flicked = Input::c_active(c) && !Input::c_active(self.last.cstick());
+        if self.pressed(b::SPECIAL) {
+            self.eat(b::ATTACK);
+            self.aim = stick;
+            self.attack = if input.held(b::JUMP) || c.y > UP || self.up > UP {
+                Move::Rise
+            } else if input.held(b::DOWN) {
+                Move::Discharge
+            } else if stick.length() > 0.4 {
+                Move::Rush
+            } else {
+                Move::Bolt
+            };
+        } else if self.pressed(b::ATTACK) || flicked {
+            let (m, aim) = self.strike(if flicked { c } else { Vec2::ZERO });
+            // A C-stick tilt is not a shield grab.
+            if self.pressed(b::ATTACK) || m == Move::UpSmash || !matches!(self.action, Action::Shield | Action::ShieldStun { .. }) {
+                self.eat(b::SPECIAL);
+                self.since[b::ATTACK.trailing_zeros() as usize] = 0;
+                (self.attack, self.aim) = (m, aim);
+            }
         }
         if self.pressed(b::SHIELD) && self.tech > TECH_REST {
             self.tech = 0;
@@ -616,7 +688,7 @@ impl Fighter {
             self.tech = self.tech.saturating_add(1);
         }
         self.jump_held = if input.held(b::JUMP) { self.jump_held.saturating_add(1) } else { 0 };
-        if self.input.buttons & !self.last.buttons != 0 {
+        if self.input.buttons & !self.last.buttons & !b::TILT != 0 {
             self.mash += 1;
         }
         self.flail = (self.flail - 0.06).max(0.0);
@@ -625,18 +697,6 @@ impl Fighter {
             self.flail = (self.flail + 1.0).min(FLAILING * 1.6);
         } else {
             self.pushed = self.pushed.saturating_add(1);
-        }
-        // Counted here, where presses during the freeze of a hit are seen too.
-        if self.pressed(b::ATTACK)
-            && matches!(
-                self.action,
-                Action::Attack {
-                    m: Move::Jab1 | Move::Jab2,
-                    ..
-                }
-            )
-        {
-            self.combo = true;
         }
     }
 
@@ -678,8 +738,8 @@ impl Fighter {
 
     /// How far up the stick is, before [`Self::read`].
     pub fn lean(&mut self, up: f32) {
-        let fresh = up.abs() > HARD && self.up * up.signum() < HARD;
-        self.flick = if fresh { 0 } else { self.flick.saturating_add(1) };
+        self.up_push = up.abs() > HARD && self.up * up.signum() <= HARD;
+        self.up_flick = flick_age(self.up_flick, self.up, up);
         self.up = up;
     }
 
@@ -751,9 +811,13 @@ impl Fighter {
                 // Dash dance: pushed the other way, he turns as soon as the dash has gone somewhere.
                 self.against = self.against.saturating_add(1);
                 if stick.length() > GO && stick.dot(self.facing) < 0.0 {
+                    // An early turn still moves him, but only a timed push earns energy.
+                    if self.grounded && (DASH_LEAST..=DASH_MOST).contains(&self.frame) && self.against >= MOTION {
+                        self.add_energy((START_ENERGY - self.energy).clamp(0.0, DANCE_ENERGY));
+                    }
                     self.against = 0;
                 }
-                if self.frame >= DASH_LEAST && self.against < BUFFER {
+                if self.frame >= DASH_LEAST && self.against < MOTION {
                     self.start_dash(-self.facing);
                 } else if self.frame >= DASH_MOST && stick.length() > 0.6 {
                     self.set(Action::Run);
@@ -805,8 +869,8 @@ impl Fighter {
                 if self.special() {
                     return;
                 }
-                let c = self.input.cstick();
-                if c.y > 0.6 && self.last.cstick().y < 0.6 {
+                if self.buffered(b::ATTACK) && self.attack == Move::UpSmash {
+                    self.eat(b::ATTACK);
                     return self.start_attack(Move::UpSmash, false);
                 }
                 if self.frame > s.jump_squat {
@@ -879,7 +943,7 @@ impl Fighter {
                         self.face(stick);
                         self.set(Action::Grab);
                     }
-                } else if self.input.held(b::DOWN) && self.last.held(b::DOWN) && self.since[5] < 6 {
+                } else if self.input.held(b::DOWN) && self.last.held(b::DOWN) && self.since[5] < MOTION {
                     self.set(Action::SpotDodge);
                     self.events.push(Cue::Dodge);
                 } else if stick.length() > 0.8 && self.last.stick().length() < 0.8 {
@@ -997,7 +1061,7 @@ impl Fighter {
                 }
             }
             Action::Respawn => {
-                let ready = self.frame > 45 && (self.input.buttons != 0 || stick.length() > 0.5);
+                let ready = self.frame > 45 && (self.input.buttons & !b::TILT != 0 || stick.length() > 0.5);
                 if ready || self.frame > 240 {
                     self.invuln = 120;
                     self.set(Action::Air);
@@ -1058,45 +1122,16 @@ impl Fighter {
             self.set(Action::Shield);
             return true;
         }
-        let (stick, c) = (self.input.stick(), self.input.cstick());
-        let c_new = c.length() > 0.6 && self.last.cstick().length() < 0.6;
-        let down = self.input.held(b::DOWN);
-        if c_new {
-            // Right stick: smashes. Up is up, down is down, sideways goes that way.
-            let m = if c.y > 0.6 {
-                Move::UpSmash
-            } else if c.y < -0.6 {
-                Move::DownSmash
-            } else {
-                Move::ForwardSmash
-            };
-            self.start_attack(m, false);
-            return true;
-        }
         if self.buffered(b::ATTACK) {
+            // A late neutral press waits for the dash to open up instead of becoming a lunge.
+            if self.action == Action::Dash && self.frame < DASH_MOST && self.attack == Move::Jab1 {
+                return true;
+            }
             self.eat(b::ATTACK);
-            let flicked = stick.length() > 0.85 && self.last.stick().length() < 0.6;
-            let hard = self.flick <= FLICK;
-            let light = !standing && self.action == Action::Dash && self.frame <= LIGHT && stick.length() < GO;
-            // The right stick, and the keys, say exactly what they want. With the left one it is a flick.
-            let m = match (c.y, self.up) {
-                (0.6.., _) => Move::UpSmash,
-                (..-0.6, _) => Move::DownSmash,
-                (0.4.., _) => Move::UpTilt,
-                (..-0.4, _) => Move::DownTilt,
-                (_, UP..) if hard => Move::UpSmash,
-                (_, y) if hard && y < -UP => Move::DownSmash,
-                (_, UP..) => Move::UpTilt,
-                _ if down => Move::DownTilt,
-                _ if !standing && !light => Move::DashAttack,
-                _ if flicked => Move::ForwardSmash,
-                _ if stick.length() > 0.3 => Move::ForwardTilt,
-                _ => Move::Jab1,
-            };
-            self.start_attack(m, false);
+            self.start_attack(self.attack, false);
             return true;
         }
-        if down && self.pressed(b::DOWN) && self.pos.y > 0.5 {
+        if self.pressed(b::DOWN) && self.pos.y > 0.5 {
             self.drop_through = 12;
             self.grounded = false;
             self.set(Action::Air);
@@ -1170,7 +1205,7 @@ impl Fighter {
     /// Down, once past the top of a jump, drops at full speed, attacking or not. Pressing it a few
     /// frames early still counts, unless that press was for dropping through a platform.
     fn try_fast_fall(&mut self) {
-        let asked = self.since[5] < BUFFER && self.since[5] < self.air_time;
+        let asked = self.since[5] < MOTION && self.since[5] < self.air_time;
         if asked && !self.fast_fall && !self.grounded && self.vel.y < 0.0 {
             self.fast_fall = true;
             self.events.push(Cue::FastFall);
@@ -1178,43 +1213,25 @@ impl Fighter {
     }
 
     fn air_attack(&mut self) -> bool {
-        let (stick, c) = (self.input.stick(), self.input.cstick());
-        let c_new = c.length() > 0.6 && self.last.cstick().length() < 0.6;
-        if !c_new && !self.buffered(b::ATTACK) {
+        if !self.buffered(b::ATTACK) {
             return false;
         }
         self.eat(b::ATTACK);
-        // The right stick hits to the side it is pushed to: forward or back, whichever that is.
-        let stick = self.sideways().unwrap_or(stick);
-        let along = if stick.length() > 0.3 {
-            stick.normalize().dot(self.facing)
-        } else {
-            0.0
-        };
-        let aside = c_new && c.x.abs() > c.y.abs();
-        let up = !aside && ((c_new || self.input.held(b::ATTACK)) && c.y > 0.4 || self.up > UP);
-        let down = !aside && (c_new && c.y < -0.6 || self.input.held(b::DOWN) || self.input.held(b::ATTACK) && c.y < -0.4);
-        let m = if self.action == Action::Fly && self.kind == Kind::Third {
-            if up {
-                Move::SkyArc
-            } else if down {
-                Move::SkyDrop
-            } else if stick.length() > 0.3 || c_new {
-                Move::SkyLance
-            } else {
-                Move::SkySpin
+        use Move::*;
+        let flying = self.action == Action::Fly && self.kind == Kind::Third;
+        let m = match self.attack {
+            UpTilt | UpSmash if flying => SkyArc,
+            DownTilt | DownSmash if flying => SkyDrop,
+            ForwardTilt | ForwardSmash if flying => SkyLance,
+            _ if flying => SkySpin,
+            UpTilt | UpSmash => Uair,
+            DownTilt | DownSmash => {
+                self.eat(b::DOWN); // that press was for this, not for a fast fall
+                Dair
             }
-        } else if up {
-            Move::Uair
-        } else if down {
-            self.eat(b::DOWN); // that press was for this, not for a fast fall
-            Move::Dair
-        } else if along < -0.45 {
-            Move::Bair
-        } else if along > 0.3 || c_new {
-            Move::Fair
-        } else {
-            Move::Nair
+            ForwardTilt | ForwardSmash if self.aim.dot(self.facing) < 0.0 => Bair,
+            ForwardTilt | ForwardSmash => Fair,
+            _ => Nair,
         };
         self.start_attack(m, true);
         true
@@ -1263,15 +1280,7 @@ impl Fighter {
         if !self.buffered(b::SPECIAL) {
             return false;
         }
-        let m = if self.input.held(b::JUMP) || self.input.cstick().y > 0.6 || self.up > UP {
-            Move::Rise
-        } else if self.input.held(b::DOWN) {
-            Move::Discharge
-        } else if self.input.stick().length() > 0.4 {
-            Move::Rush
-        } else {
-            Move::Bolt
-        };
+        let m = self.attack;
         let spent = self.rushed && (m == Move::Rush || m == Move::Bolt && self.kind != Kind::Ball);
         if move_data(self.kind, m).is_none() || spent {
             return false;
@@ -1285,13 +1294,6 @@ impl Fighter {
         true
     }
 
-    /// The way the right stick is pushed sideways: that side of the picture, however the fighter stands.
-    /// With the aimed smash it is the left stick that says where.
-    fn sideways(&self) -> Option<Vec2> {
-        let c = self.input.cstick();
-        (c.x.abs() > 0.5 && c.x.abs() >= c.y.abs()).then(|| self.right * c.x.signum())
-    }
-
     /// Face where the stick points. Nobody is turned toward the other by themselves: which way to face is
     /// up to the player, as in Smash.
     fn face(&mut self, stick: Vec2) {
@@ -1302,10 +1304,9 @@ impl Fighter {
 
     fn start_attack(&mut self, m: Move, air: bool) {
         let Some(data) = move_data(self.kind, m) else { return };
-        let stick = self.input.stick();
         match m {
             Move::Bair | Move::Nair | Move::Uair | Move::Dair | Move::Bolt => {}
-            _ => self.face(self.sideways().unwrap_or(stick)),
+            _ => self.face(self.aim),
         }
         if data.energy > 0.0 {
             let special = matches!(m, Move::Bolt | Move::Rush | Move::Rise | Move::Discharge);
@@ -1327,7 +1328,7 @@ impl Fighter {
         self.facing = self.side(self.facing);
         self.hit_groups = 0;
         self.charge = 0;
-        self.combo = false;
+        self.bounced = false;
         self.set(Action::Attack { m, air });
         self.events.push(Cue::Swing(m));
     }
@@ -1337,7 +1338,7 @@ impl Fighter {
             return self.set(Action::Idle);
         };
         // Charging a smash.
-        let holding = self.input.held(b::ATTACK) || self.input.cstick().length() > 0.6;
+        let holding = self.input.held(b::ATTACK) || Input::c_active(self.input.cstick());
         if d.charge_at > 0 && self.frame == d.charge_at && holding && self.charge < 60 {
             self.charge += 1;
             self.frame -= 1;
@@ -1355,7 +1356,8 @@ impl Fighter {
         }
         match m {
             Move::Jab1 | Move::Jab2 => {
-                if self.combo && self.frame >= 7 && self.frame + 6 >= d.iasa.min(16) {
+                if self.buffered(b::ATTACK) && self.attack == Move::Jab1 && self.frame >= 7 && self.frame + 6 >= d.iasa.min(16) {
+                    self.eat(b::ATTACK);
                     let next = if m == Move::Jab1 { Move::Jab2 } else { Move::Jab3 };
                     return self.start_attack(next, false);
                 }
@@ -1508,7 +1510,7 @@ impl Fighter {
     fn as_a_ball(&mut self, m: Move) -> bool {
         let ahead = Vec3::new(self.facing.x, 0.0, self.facing.y);
         // The first moment after it has hit somebody, and only once.
-        let struck = self.hit_groups != 0 && !self.combo;
+        let struck = self.hit_groups != 0 && !self.bounced;
         // Rolled off somebody or a platform and past the edge: it opens up, or it could only watch itself fall.
         if matches!(m, Move::Rush | Move::Discharge)
             && self.frame > 10
@@ -1601,7 +1603,7 @@ impl Fighter {
             }
             Move::Dair => {
                 if struck {
-                    self.combo = true;
+                    self.bounced = true;
                     self.vel = Vec3::Y * 2.5 * U;
                 } else if self.frame < 11 {
                     self.vel *= 0.8;
@@ -2020,7 +2022,7 @@ impl Fighter {
     fn pushes(&self) -> bool {
         let (now, before) = (self.input.stick(), self.last.stick());
         let stick = now.length() > 0.7 && (before.length() < 0.7 || now.dot(before) < 0.5);
-        stick || self.flick == 0 || self.pressed(b::DOWN) || self.pressed(b::JUMP)
+        stick || self.up_push || self.pressed(b::DOWN) || self.pressed(b::JUMP)
     }
 
     /// Smash DI: each push during the freeze moves the victim a little, up to [`PUSHES`] for a hit.

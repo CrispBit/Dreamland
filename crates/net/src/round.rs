@@ -4,7 +4,7 @@
 
 use crate::ledger::{Ledger, News};
 use dreamland_fight::sum::checksum;
-use dreamland_fight::{Arena, Input, Kind, Replay, World};
+use dreamland_fight::{Arena, Input, Kind, Replay, World, button as b};
 use ggrs::{
     DesyncDetection, GgrsError, GgrsEvent, GgrsRequest, Message, NonBlockingSocket, P2PSession, PlayerType, PredictRepeatLast,
     SessionBuilder, SessionState,
@@ -39,6 +39,15 @@ impl State {
         self.over += u32::from(self.world.winner.is_some());
         self.world.step(inputs);
         inputs
+    }
+}
+
+fn carry(kept: Input, next: Input) -> Input {
+    let attacking = |i: Input| i.held(b::ATTACK | b::SPECIAL) || Input::c_active(i.cstick());
+    let aim = if attacking(kept) && !attacking(next) { kept } else { next };
+    Input {
+        buttons: aim.buttons | (kept.buttons | next.buttons) & !(b::ATTACK | b::SPECIAL | b::TILT),
+        ..aim
     }
 }
 
@@ -229,11 +238,7 @@ impl Round {
             return done;
         }
         // Presses on a tick that does not count are not forgotten.
-        let mine = Input {
-            buttons: mine.buttons | self.kept.buttons,
-            cstick: if mine.cstick == [0; 2] { self.kept.cstick } else { mine.cstick },
-            ..mine
-        };
+        let mine = carry(self.kept, mine);
         // Whoever is ahead of the other waits a frame now and then, so that both guess equally far.
         self.eased += 1;
         if self.session.frames_ahead() > 0 && self.eased > EASE {
@@ -301,6 +306,21 @@ mod tests {
     use dreamland_fight::bot::{Bot, Level, Policy};
 
     const KINDS: [Kind; 4] = Kind::ALL;
+
+    #[test]
+    fn waiting_does_not_reaim_a_tap_or_merge_two_attacks() {
+        use dreamland_fight::Vec2;
+        let jab = Input::new(Vec2::ZERO, Vec2::ZERO, b::ATTACK);
+        let run = Input::new(Vec2::X, Vec2::ZERO, 0);
+        let tilt = Input::new(Vec2::ZERO, Vec2::NEG_X, b::TILT);
+        let rise = Input::new(Vec2::Y, Vec2::ZERO, b::SPECIAL);
+        for tap in [jab, tilt, rise] {
+            assert_eq!(carry(tap, run), tap);
+        }
+        assert_eq!(carry(tilt, rise), rise);
+        assert_eq!(carry(rise, jab), jab);
+        assert_eq!(carry(Input::default(), run), run);
+    }
 
     /// Goes back seven frames on every single frame, and compares.
     #[test]

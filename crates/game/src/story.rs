@@ -163,6 +163,10 @@ impl Story {
         self.fade
     }
 
+    pub(crate) fn loading(&self) -> bool {
+        self.clock < 4 || self.wait > 0
+    }
+
     /// Begin where a save left off.
     fn resume(&mut self, at: Reached, places: &mut Places, commands: &mut Commands, art: &hud::Art) {
         places.keep(&[places.here()]);
@@ -237,18 +241,8 @@ impl Story {
     }
 }
 
-/// The story is about to begin, but its first place may still be on its way. Counts frames.
-#[derive(Resource, Default)]
-struct Coming(u32);
-
-/// What is said after so many frames in the dark. It moves, or it would look stuck.
-fn loading(waited: u32, from: u32) -> &'static str {
-    match waited.checked_sub(from) {
-        None => "",
-        // As wide with one dot as with three, so the word stays where it is.
-        Some(n) => ["Loading .\u{2007}\u{2007}", "Loading . .\u{2007}", "Loading . . ."][(n / 25 % 3) as usize],
-    }
-}
+#[derive(Resource)]
+struct Coming;
 
 /// `--auto`, or `?auto` on the page: the story plays itself, to see whether it can be finished there.
 fn by_itself() -> bool {
@@ -269,7 +263,7 @@ fn others(assets: &AssetServer) -> Vec<Handle<bevy::world_serialization::WorldAs
 
 #[allow(clippy::too_many_arguments)]
 fn begin(
-    mut coming: ResMut<Coming>,
+    coming: Res<Coming>,
     mut commands: Commands,
     auto: Option<Res<crate::shoot::Plan>>,
     mut places: ResMut<Places>,
@@ -280,8 +274,10 @@ fn begin(
     mut eye: ResMut<Eye>,
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
-    mut said: Single<&mut Text, With<Said>>,
 ) {
+    if coming.is_added() {
+        return;
+    }
     let save = saves.current().filter(|s| s.at != Reached::Lab);
     let (first, spot, look) = match save {
         None => ("lab", "machine", OUT),
@@ -289,8 +285,6 @@ fn begin(
     };
     let ready = load::fetch(first, &assets);
     if ready == Ok(false) {
-        coming.0 += 1;
-        said.set_if_neq(Text(loading(coming.0, 30).into()));
         if crate::menu::pressed(&keys, &pads).4 {
             next.set(Screen::Menu);
         }
@@ -327,7 +321,7 @@ fn begin(
 
 /// The dark, and room for words.
 fn curtain(mut commands: Commands) {
-    commands.insert_resource(Coming::default());
+    commands.insert_resource(Coming);
     commands.insert_resource(Cast::default());
     let layer = |z| (DespawnOnExit(Screen::Story), GlobalZIndex(z));
     commands.spawn((
@@ -1129,8 +1123,7 @@ fn show(
     saves: Res<Saves>,
 ) {
     black.set_if_neq(BackgroundColor(Color::srgba(0.0, 0.0, 0.0, s.fade)));
-    let loading = loading(s.wait, 45);
-    texts.p0().set_if_neq(Text(s.lines.front().copied().unwrap_or(loading).into()));
+    texts.p0().set_if_neq(Text(s.lines.front().copied().unwrap_or_default().into()));
     texts.p1().set_if_neq(Text(binds.fill(&s.prompt)));
     texts.p2().set_if_neq(Text(binds.fill(&s.goal)));
     let centre = match () {

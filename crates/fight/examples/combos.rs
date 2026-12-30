@@ -115,8 +115,8 @@ fn ask(w: &World, m: Next, dir: Vec2) -> Input {
         Next::Grab => i(Vec2::ZERO, Vec2::ZERO, b::GRAB),
         Next::Do(m) => match m {
             Jab1 | Nair | SkySpin => i(Vec2::ZERO, Vec2::ZERO, b::ATTACK),
-            ForwardTilt | DashAttack | SkyLance => i(dir * 0.7, Vec2::ZERO, b::ATTACK),
-            UpTilt => i(Vec2::ZERO, Vec2::Y * 0.5, b::ATTACK),
+            ForwardTilt | SkyLance => i(dir * 0.7, Vec2::ZERO, b::ATTACK),
+            UpTilt => i(Vec2::ZERO, Vec2::Y, b::TILT),
             DownTilt => i(Vec2::ZERO, Vec2::ZERO, b::ATTACK | b::DOWN),
             Dair => i(Vec2::ZERO, Vec2::NEG_Y, 0),
             ForwardSmash | Fair => i(Vec2::ZERO, w.side(dir), 0),

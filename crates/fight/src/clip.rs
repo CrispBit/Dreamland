@@ -177,20 +177,25 @@ fn idle(time: u32) -> Option<Shown> {
     let beat = t % 4.8;
     let load = accent(beat - 0.36, 0.46, 0.16, 0.34);
     let shift = accent(beat - 1.06, 0.32, 0.56, 0.68) - load;
-    let guard = accent(beat - 0.58, 0.27, 0.23, 0.48);
+    let guard = accent(t % 9.6 - 0.58, 0.27, 0.23, 0.48);
+    let glance = accent(t % 12.0 - 3.15, 0.32, 0.28, 0.46);
     let breath = (t * 2.1).sine();
     s.pose.hips += Vec3::new(-0.028 * shift, 0.012 * breath - 0.036 * load, 0.063 * shift);
     let lean = 0.062 * shift - 0.028 * breath;
     s.turns[3] *= tilt(Vec3::new(lean, 0.08 * shift, -0.04 * shift));
-    s.turns[5] *= tilt(Vec3::new(-lean - 0.055, -0.08 * shift, 0.04 * shift));
+    s.turns[5] *= tilt(Vec3::new(
+        -lean - 0.055 + 0.16 * glance,
+        -0.08 * shift - 0.21 * glance,
+        0.04 * shift,
+    ));
 
     let bones = crate::data::skeleton(Kind::Third).0;
-    let lift = accent(beat - 2.78, 0.24, 0.34, 0.55);
+    let lift = accent(t % 12.0 - 3.26, 0.36, 0.41, 0.65);
     s.turns[8] *= tilt(Vec3::X * (-0.09 * shift - 0.28 * guard));
     s.turns[10] = Quat::from_axis_angle(bones[Bone::UpperArmL as usize].hinge, 0.12 * shift - 0.39 * guard) * s.turns[10];
-    s.turns[9] *= tilt(Vec3::X * (-0.13 - 0.14 * lift));
-    s.turns[11] = Quat::from_axis_angle(bones[Bone::UpperArmR as usize].hinge, -0.18 - 0.12 * lift) * s.turns[11];
-    s.pose.fist = 1.0 - 0.28 * lift;
+    s.turns[9] *= tilt(Vec3::X * (-0.13 - 0.24 * lift));
+    s.turns[11] = Quat::from_axis_angle(bones[Bone::UpperArmR as usize].hinge, -0.18 - 0.18 * lift) * s.turns[11];
+    s.pose.fist = 1.0 - 0.64 * accent(t % 12.0 - 3.53, 0.18, 0.23, 0.22);
     Some(s)
 }
 

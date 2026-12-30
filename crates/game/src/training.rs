@@ -5,7 +5,7 @@ use crate::camera::Eye;
 use crate::controls::{Controls, Held, Past};
 use crate::hud::Art;
 use crate::lessons::{self, Course, Lesson, Look, Symbol, Way, Went, symbols};
-use crate::menu::pressed;
+use crate::menu::{ButtonFace, Mouse, Target, pressed};
 use crate::pads::{DARK, EDGE, PALE, Pen, SHELL, SOFT, keyboard};
 use crate::sound::Play;
 use crate::{Match, Screen, Tick, tick};
@@ -16,7 +16,12 @@ use std::collections::BTreeSet;
 
 pub fn plugin(app: &mut App) {
     app.add_systems(FixedUpdate, (drive.before(tick), follow.after(tick)).in_set(Tick).run_if(on))
-        .add_systems(Update, (choose, draw, light).chain().run_if(on))
+        .add_systems(
+            Update,
+            (choose, draw, light)
+                .chain()
+                .run_if(on.and_then(not(resource_exists::<crate::loading::Entering>))),
+        )
         .add_systems(OnExit(Screen::Fight), |mut c: Commands| c.remove_resource::<Training>());
 }
 
@@ -33,8 +38,6 @@ struct Demo {
     wait: u32,
     /// Ticks before the next step.
     gap: u32,
-    /// The whole lesson, as it starts with. Otherwise only what comes next.
-    whole: bool,
 }
 
 #[derive(Resource)]
@@ -141,7 +144,6 @@ impl Training {
             until: if whole { l.steps.len() } else { from + 1 },
             wait: 0,
             gap: 30,
-            whole,
         });
         self.past = Past::default();
         self.list = None;
@@ -268,6 +270,15 @@ fn follow(
     l.tend(&mut m.fight);
 }
 
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum Click {
+    Row(usize),
+    Lessons,
+    Watch,
+    Again,
+    Resume,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn choose(
     keys: Res<ButtonInput<KeyCode>>,
@@ -278,6 +289,8 @@ fn choose(
     mut sounds: MessageWriter<Play>,
     mut pushed: Local<bool>,
     mut opened: Local<bool>,
+    mouse: Mouse<Click>,
+    mut pad: ResMut<Controls>,
 ) {
     if keys.get_just_pressed().next().is_some() {
         t.by_pad = false;
@@ -287,17 +300,21 @@ fn choose(
     {
         t.by_pad = true;
     }
-    let (_, mut y, go, back, start) = pressed(&keys, &pads);
+    let (_, mut y, mut go, back, start) = pressed(&keys, &pads);
+    let click = mouse.click();
     let s = pads.iter().map(|p| p.left_stick().y).find(|y| y.abs() > 0.6);
     if let (Some(s), false) = (s, *pushed) {
         y = -s.signum() as i32;
     }
     *pushed = s.is_some();
-    let Some(row) = t.list else {
+    let Some(mut row) = t.list else {
         *opened = true;
-        if start {
+        if start || click == Some(Click::Lessons) {
             t.open(&mut m);
-        } else if keys.just_pressed(KeyCode::F1) || pads.iter().any(|p| p.just_pressed(GamepadButton::Select)) {
+        } else if click == Some(Click::Watch)
+            || keys.just_pressed(KeyCode::F1)
+            || pads.iter().any(|p| p.just_pressed(GamepadButton::Select))
+        {
             if t.demo.is_some() {
                 *m = t.hand_over();
             } else if let Some(shown) = t.show(false) {
@@ -306,7 +323,7 @@ fn choose(
         } else if go && t.demo.is_some() {
             // Seen enough.
             *m = t.hand_over();
-        } else if keys.just_pressed(KeyCode::F2) {
+        } else if keys.just_pressed(KeyCode::F2) || click == Some(Click::Again) {
             let at = t.at;
             *m = t.start(at);
         }
@@ -317,12 +334,20 @@ fn choose(
         return;
     }
     let quit = t.quit();
-    if y != 0 {
+    if let Some(Click::Row(i)) = click {
+        (row, go) = (i, true);
+    } else if y != 0 {
         t.list = Some((row as i32 + y).rem_euclid(quit as i32 + 1) as usize);
         sounds.write(Play::new("menu_move"));
+    } else if !go
+        && let Some(Click::Row(i)) = mouse.hover()
+        && i != row
+    {
+        t.list = Some(i);
     }
-    let leave = back || start || pads.iter().any(|p| p.just_pressed(GamepadButton::East));
+    let leave = back || start || click == Some(Click::Resume) || pads.iter().any(|p| p.just_pressed(GamepadButton::East));
     if go || leave {
+        pad.let_go();
         sounds.write(Play::new(if go { "menu_ok" } else { "menu_back" }));
     }
     match row {
@@ -394,19 +419,10 @@ fn opposite(a: Act) -> Act {
     }
 }
 
-/// A smash to the side goes to the side the opponent is on.
-fn sided(a: Act, to: Act) -> Act {
-    if a == Act::SmashRight && to == Act::Left {
-        Act::SmashLeft
-    } else {
-        a
-    }
-}
-
 /// The keys a step takes.
 fn wanted(keys: &'static str, to: Act) -> Held {
     symbols(keys).fold(Held::default(), |h, s| match s {
-        Symbol::Press(a, _) => h.with(sided(a, to)),
+        Symbol::Press(a, _) => h.with(a),
         Symbol::Stick(Way::Any, _) => h.and(Held::of(&[Act::Left, Act::Right])),
         Symbol::Stick(Way::To, _) => h.with(to),
         Symbol::Stick(Way::Away, _) => h.with(opposite(to)),
@@ -457,7 +473,19 @@ fn draw(
     ));
     if let Some(row) = t.list {
         board.insert(BackgroundColor(Color::srgba(0.012, 0.018, 0.042, 0.94)));
-        board.with_children(|p| list(p, pen, &art, &t, &binds, row));
+        board.with_children(|p| {
+            list(p, pen, &art, &t, &binds, row);
+            if m.fight.time > 0 {
+                p.spawn((
+                    Target,
+                    Click::Resume,
+                    ButtonFace(Color::NONE),
+                    BackgroundColor(Color::NONE),
+                    pen.at(620.0, 808.0, 210.0, 36.0),
+                ))
+                .with_child(pen.text("Resume   Esc / Start", 22.0, PALE));
+            }
+        });
         return;
     }
     board.with_children(|p| {
@@ -513,6 +541,8 @@ fn list(p: &mut ChildSpawnerCommands, pen: Pen, art: &Art, t: &Training, binds: 
             _ => lesson.map_or("Back to the menu", |l| l.name),
         };
         p.spawn((
+            Target,
+            Click::Row(i),
             node,
             BackgroundColor(if on {
                 Color::srgba(0.10, 0.26, 0.56, 0.85)
@@ -621,7 +651,6 @@ fn symbol(p: &mut ChildSpawnerCommands, pen: Pen, binds: &Binds, pad: bool, x: S
     };
     match x {
         Symbol::Press(a, held) => {
-            let a = sided(a, to);
             let fill = a.color().mix(&DARK, dim);
             let round = if pad && !binds.pad(a).is_empty() { 16.0 } else { 6.0 };
             let mut e = p.spawn((
@@ -726,15 +755,36 @@ fn plan(p: &mut ChildSpawnerCommands, pen: Pen, art: &Art, t: &Training, binds: 
                 let done = if stage == Stage::Done { GREEN } else { Color::NONE };
                 step_row(p, pen, binds, t.by_pad, s, to, stage, Some(done));
             }
-            let help = match (t.demo.as_ref().map(|d| d.whole), t.by_pad, l.steps.is_empty()) {
-                (Some(_), false, _) => "Enter  skip",
-                (Some(_), true, _) => "A  skip",
-                (None, false, false) => "F1  watch     F2  again     Esc  lessons",
-                (None, false, true) => "F2  again     Esc  lessons",
-                (None, true, false) => "Select  watch     Start  lessons",
-                (None, true, true) => "Start  lessons",
-            };
-            p.spawn(pen.text(help, 14.0, SOFT));
+            p.spawn(Node {
+                column_gap: px(12.0 * pen.k),
+                ..default()
+            })
+            .with_children(|p| {
+                let mut link = |action, label| {
+                    p.spawn((
+                        Target,
+                        action,
+                        ButtonFace(Color::NONE),
+                        BackgroundColor(Color::NONE),
+                        Node {
+                            padding: UiRect::vertical(px(4.0 * pen.k)),
+                            ..default()
+                        },
+                    ))
+                    .with_child(pen.text(label, 15.0, PALE));
+                };
+                if t.demo.is_some() {
+                    link(Click::Watch, if t.by_pad { "A  skip" } else { "Enter  skip" });
+                } else {
+                    if !l.steps.is_empty() {
+                        link(Click::Watch, if t.by_pad { "Select  watch" } else { "F1  watch" });
+                    }
+                    if !t.by_pad {
+                        link(Click::Again, "F2  again");
+                    }
+                }
+                link(Click::Lessons, if t.by_pad { "Start  lessons" } else { "Esc  lessons" });
+            });
         });
 }
 

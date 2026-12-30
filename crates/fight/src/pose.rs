@@ -1550,7 +1550,7 @@ fn figure(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
         }
         Action::Idle if f.kind == Kind::Ball => {
             let mut p = rest;
-            let beat = t % 3.8;
+            let beat = t % 8.5;
             let dip = accent(beat - 0.55, 0.23, 0.05, 0.17);
             let perk = accent(beat - 0.86, 0.15, 0.4, 0.58);
             let turn = accent(beat - 0.9, 0.18, 0.45, 0.36) - accent(beat - 2.25, 0.33, 0.16, 0.54);
@@ -1559,6 +1559,10 @@ fn figure(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
             p.head = v(0.32 * dip - 0.2 * perk, 0.64 * turn - p.chest.y, -0.18 * turn);
             p.hands[0] += v(-0.09 * perk, 0.15 * perk - 0.095 * dip, 0.07 * turn);
             p.hands[1] += v(0.055 * perk, -0.11 * turn, -0.07 * turn);
+            let reach = accent(beat - 5.14, 0.36, 0.30, 0.56);
+            p.chest.z -= 0.16 * reach;
+            p.hands[1] += v(0.13, 0.28, 0.09) * reach;
+            p.head.z += 0.21 * accent(beat - 5.31, 0.3, 0.24, 0.46);
             (p, 0.2)
         }
         Action::Idle | Action::Out => (rest, if manner == Manner::Ready { 0.18 } else { 0.1 }),
@@ -1663,9 +1667,11 @@ fn figure(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
             let mut p = air;
             p.lean = v(along.clamp(-0.6, 1.0) * 0.42, 0.0, side * 0.35);
             let hover = 1.0 - along.abs().max(side.abs()).min(1.0);
-            let bank = accent(t % 4.6 - 1.25, 0.5, 0.24, 0.72) * hover;
+            let beat = t % 9.7;
+            let bank = (accent(beat - 1.25, 0.5, 0.24, 0.72) - 0.85 * accent(beat - 5.4, 0.28, 0.71, 0.45)) * hover;
+            let dip = accent(beat - 5.12, 0.36, 0.38, 0.69) * hover;
             let bob = (t * 4.0).sine();
-            p.hips.y = bob * (0.03 + 0.035 * hover) + 0.055 * bank;
+            p.hips.y = bob * (0.03 + 0.035 * hover) + 0.055 * bank - 0.075 * dip;
             p.chest += v(0.06 * (t * 4.0 - 0.9).sine() * hover, 0.26 * bank, -0.14 * bank);
             for (i, foot) in p.feet.iter_mut().enumerate() {
                 let wave = (t * 4.0 - 1.0 - i as f32 * 0.65).sine();

@@ -9,9 +9,11 @@ use crate::{Screen, Setup};
 use bevy::picking::events::{PointerOver, PointerPress};
 use bevy::prelude::*;
 use bevy::window::{MonitorSelection, PrimaryWindow, VideoModeSelection, WindowMode};
+use dreamland_engine::WEBGL;
 use dreamland_engine::quality::{Dlaa, Dlss, Edges, Quality, RayCard, Shadows, points};
 use dreamland_engine::view::Target;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 const FILE: &str = "graphics.ron";
 
@@ -21,17 +23,25 @@ pub fn plugin(app: &mut App) {
         .init_resource::<RayCard>()
         .init_resource::<Shake>()
         .init_resource::<Display>()
+        .init_resource::<Pending>()
+        .init_resource::<Saved>()
         .add_systems(Startup, load)
         .add_systems(
             Update,
+            (work.run_if(resource_exists::<Graphics>), draw.run_if(resource_exists::<Graphics>)).chain(),
+        )
+        .add_systems(
+            PostUpdate,
             (
-                (work.run_if(resource_exists::<Graphics>), draw.run_if(resource_exists::<Graphics>)).chain(),
+                settle,
                 keep.run_if(
                     resource_changed::<Quality>
+                        .or_else(resource_changed::<Pending>)
                         .or_else(resource_changed::<Shake>)
                         .or_else(resource_changed::<Display>),
                 ),
-            ),
+            )
+                .chain(),
         )
         .add_systems(OnExit(Screen::Fight), leave)
         .add_systems(OnExit(Screen::Story), leave);
@@ -99,14 +109,16 @@ pub fn first_mode() -> WindowMode {
     }
 }
 
+#[derive(Resource, Default)]
+struct Saved(Quality, Shake, Display);
+
 fn read() -> Option<(Quality, Shake, Display)> {
     parse(&crate::store::read(FILE)?)
 }
 
 fn parse(text: &str) -> Option<(Quality, Shake, Display)> {
     let (mut q, s, d) = whole(text)?;
-    // From before there were any: not for those who had chosen less than the best.
-    q.rays &= text.contains("rays:") || q.shadows == Shadows::High;
+    q.rays &= text.split(':').any(|key| key.trim_end().ends_with("rays"));
     Some((q, s, d))
 }
 
@@ -150,9 +162,31 @@ struct Now {
     rays: RayCard,
 }
 
+const SETTLE: Duration = Duration::from_millis(350);
+
+#[derive(Resource, Default)]
+struct Pending(Option<(Quality, Duration)>);
+
+impl Pending {
+    fn selected(&self, applied: Quality) -> Quality {
+        self.0.map_or(applied, |(q, _)| q)
+    }
+}
+
+fn settle(mut pending: ResMut<Pending>, page: Option<Res<Graphics>>, time: Res<Time<Real>>, mut quality: ResMut<Quality>) {
+    if let Some((q, due)) = pending.0
+        && (page.is_none() || time.elapsed() >= due)
+    {
+        quality.set_if_neq(q);
+        pending.0 = None;
+    }
+}
+
 #[derive(bevy::ecs::system::SystemParam)]
 struct Settings<'w, 's> {
-    quality: ResMut<'w, Quality>,
+    quality: Res<'w, Quality>,
+    pending: ResMut<'w, Pending>,
+    time: Res<'w, Time<Real>>,
     shake: ResMut<'w, Shake>,
     full: ResMut<'w, Display>,
     dlss: Res<'w, Dlss>,
@@ -166,7 +200,7 @@ impl Settings<'_, '_> {
     fn now(&self) -> Now {
         let shot = self.shot.as_ref().and_then(|t| Some(self.images.as_ref()?.get(&t.0)?.size()));
         Now {
-            quality: *self.quality,
+            quality: self.pending.selected(*self.quality),
             shake: *self.shake,
             full: *self.full,
             dlss: *self.dlss,
@@ -178,7 +212,9 @@ impl Settings<'_, '_> {
     }
 
     fn set(&mut self, now: Now) {
-        self.quality.set_if_neq(now.quality);
+        if now.quality != self.pending.selected(*self.quality) {
+            self.pending.0 = (now.quality != *self.quality).then_some((now.quality, self.time.elapsed() + SETTLE));
+        }
         self.shake.set_if_neq(now.shake);
         self.full.set_if_neq(now.full);
     }
@@ -205,7 +241,6 @@ enum Line {
     Grass,
     #[cfg(not(target_arch = "wasm32"))]
     Rays,
-    #[cfg(not(target_arch = "wasm32"))]
     Corners,
     Shafts,
     Focus,
@@ -227,7 +262,6 @@ const LINES: &[Line] = &[
     Line::Grass,
     #[cfg(not(target_arch = "wasm32"))]
     Line::Rays,
-    #[cfg(not(target_arch = "wasm32"))]
     Line::Corners,
     Line::Shafts,
     Line::Focus,
@@ -240,7 +274,10 @@ const LINES: &[Line] = &[
 
 /// Those there are on this computer.
 fn lines(#[allow(unused)] rays: RayCard) -> Vec<Line> {
-    let all = LINES.iter().copied();
+    let all = LINES
+        .iter()
+        .copied()
+        .filter(|l| !WEBGL || !matches!(l, Line::Corners | Line::Shafts | Line::Focus));
     #[cfg(not(target_arch = "wasm32"))]
     let all = all.filter(|l| *l != Line::Rays || rays.0);
     all.collect()
@@ -249,21 +286,56 @@ fn lines(#[allow(unused)] rays: RayCard) -> Vec<Line> {
 /// Lines of the usual resolutions. The first stands for all the screen has.
 const LINES_OF: [u32; 9] = [0, 2160, 1440, 1200, 1080, 900, 720, 540, 480];
 const SHADOWS: [(Shadows, &str); 3] = [(Shadows::High, "High"), (Shadows::Low, "Low"), (Shadows::Off, "Off")];
-const EDGES: [(Edges, &str); 7] = [
+const EDGES: [(Edges, &str); 8] = [
     (Edges::Dlss(Dlaa::Native), "DLAA"),
     (Edges::Dlss(Dlaa::Quality), "DLSS Quality"),
     (Edges::Dlss(Dlaa::Balanced), "DLSS Balanced"),
     (Edges::Dlss(Dlaa::Performance), "DLSS Performance"),
     (Edges::Temporal, "TAA"),
     (Edges::Smaa, "SMAA"),
+    (Edges::Fxaa, "FXAA"),
     (Edges::Off, "Off"),
 ];
 
 /// The kinds of anti-aliasing this computer has.
 fn edges(dlss: Dlss) -> &'static [(Edges, &'static str)] {
-    if dlss.0 { &EDGES } else { &EDGES[4..] }
+    if WEBGL {
+        &[(Edges::Smaa, "MSAA 4x"), (Edges::Fxaa, "FXAA"), (Edges::Off, "Off")]
+    } else if dlss.0 {
+        &EDGES
+    } else {
+        &EDGES[4..]
+    }
 }
-const WHOLE: [(Quality, &str); 3] = [(Quality::HIGH, "High"), (Quality::MEDIUM, "Medium"), (Quality::LOW, "Low")];
+
+const HIGH: Quality = Quality {
+    rays: false,
+    ..Quality::HIGH
+};
+const FAST: Quality = Quality {
+    lines: 1080,
+    edges: Edges::Fxaa,
+    ..Quality::LOW
+};
+const WHOLE: &[(Quality, &str)] = &[
+    (Quality::HIGH, "Ultra"),
+    (HIGH, "High"),
+    (Quality::MEDIUM, "Medium"),
+    (FAST, "Fast"),
+    (Quality::LOW, "Low"),
+];
+
+fn presets(rays: RayCard) -> &'static [(Quality, &'static str)] {
+    if rays.0 { WHOLE } else { &WHOLE[1..] }
+}
+
+fn preset(now: &Now) -> Quality {
+    Quality {
+        rays: now.rays.0 && now.quality.rays,
+        ..now.quality
+    }
+}
+
 const SHAKES: [(f32, &str); 3] = [(1.0, "Full"), (0.5, "Half"), (0.0, "Off")];
 
 /// The one after or before the one that is set, or the first if it is none of them.
@@ -309,7 +381,7 @@ impl Line {
             Self::Grass => "Grass",
             #[cfg(not(target_arch = "wasm32"))]
             Self::Rays => "Ray tracing",
-            #[cfg(not(target_arch = "wasm32"))]
+            Self::Corners if cfg!(target_arch = "wasm32") => "Contact shadows",
             Self::Corners => "Ambient occlusion",
             Self::Shafts => "Light shafts",
             Self::Focus => "Depth of field",
@@ -323,7 +395,7 @@ impl Line {
     fn value(self, now: &Now, setup: &Setup) -> String {
         let q = &now.quality;
         match self {
-            Self::Quality => name(&WHOLE, *q),
+            Self::Quality => name(presets(now.rays), preset(now)),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Display => name(Display::all(), now.full),
             Self::Resolution => {
@@ -332,7 +404,7 @@ impl Line {
                 return format!("{} \u{d7} {}", p.x, p.y);
             }
             Self::Shadows => name(&SHADOWS, q.shadows),
-            Self::Smoothing => name(&EDGES, q.edges.here(now.dlss)),
+            Self::Smoothing => name(edges(now.dlss), q.edges.here(now.dlss)),
             Self::Glow => on(q.glow),
             Self::Grass => on(q.grass),
             #[cfg(not(target_arch = "wasm32"))]
@@ -340,7 +412,6 @@ impl Line {
             // They find that by the way.
             #[cfg(not(target_arch = "wasm32"))]
             Self::Corners if q.rays && now.rays.0 => "Ray traced",
-            #[cfg(not(target_arch = "wasm32"))]
             Self::Corners => on(q.corners),
             Self::Shafts => on(q.shafts),
             Self::Focus => on(q.focus),
@@ -353,7 +424,7 @@ impl Line {
     fn turn(self, step: i32, now: &mut Now, setup: &mut Setup) {
         let q = &mut now.quality;
         match self {
-            Self::Quality => *q = next(&WHOLE, *q, step),
+            Self::Quality => now.quality = next(presets(now.rays), preset(now), step),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Display => now.full = next(Display::all(), now.full, step),
             Self::Resolution => {
@@ -367,7 +438,6 @@ impl Line {
             Self::Grass => q.grass = !q.grass,
             #[cfg(not(target_arch = "wasm32"))]
             Self::Rays => q.rays = !q.rays,
-            #[cfg(not(target_arch = "wasm32"))]
             Self::Corners => q.corners = !q.corners,
             Self::Shafts => q.shafts = !q.shafts,
             Self::Focus => q.focus = !q.focus,
@@ -400,46 +470,58 @@ fn load(
     mut quality: ResMut<Quality>,
     mut shake: ResMut<Shake>,
     mut full: ResMut<Display>,
+    mut saved: ResMut<Saved>,
 ) {
+    if window.is_some() {
+        let first = if cfg!(target_arch = "wasm32") { FAST } else { HIGH };
+        (*quality, *shake, *full) = read().unwrap_or((first, Shake::default(), Display::default()));
+        *saved = Saved(*quality, *shake, *full);
+        if cfg!(target_arch = "wasm32") || std::env::args().any(|a| a == "--window") {
+            *full = Display::Window;
+        }
+    }
     // `quality=(edges:Smaa,shafts:false)` is the best of everything but for that, to compare.
     let asked = std::env::args().find_map(|a| ron::from_str(a.strip_prefix("quality=")?).ok());
     if let Some(asked) = asked {
         *quality = asked;
     } else if std::env::args().any(|a| a == "--low") {
         *quality = Quality::LOW;
-    } else if window.is_some()
-        && let Some((q, s, f)) = read()
-    {
-        (*quality, *shake, *full) = (q, s, f);
-    }
-    if first_mode() == WindowMode::Windowed {
-        *full = Display::Window;
     }
 }
 
 fn keep(
     window: Option<Res<bevy::winit::WinitSettings>>,
-    quality: Res<Quality>,
-    shake: Res<Shake>,
-    full: Res<Display>,
+    (quality, pending, shake, full): (Res<Quality>, Res<Pending>, Res<Shake>, Res<Display>),
+    mut saved: ResMut<Saved>,
     eye: Option<ResMut<Eye>>,
     mut screen: Query<&mut Window, With<PrimaryWindow>>,
     mut had: Local<Option<(Quality, Shake, Display)>>,
 ) {
+    let quality = pending.selected(*quality);
     if let Some(mut eye) = eye {
         eye.steady = shake.0;
     }
-    let mode = full.mode();
-    // A page is not ours to make larger.
-    for mut w in screen.iter_mut().filter(|w| w.mode != mode && !cfg!(target_arch = "wasm32")) {
-        w.mode = mode;
+    if full.is_changed() && !cfg!(target_arch = "wasm32") {
+        let mode = full.mode();
+        for mut w in screen.iter_mut().filter(|w| w.mode != mode) {
+            w.mode = mode;
+        }
     }
-    let now = (*quality, *shake, *full);
-    // The first time it is only what was read.
-    if had.replace(now).is_none_or(|h| h == now) || window.is_none() {
+    let now = (quality, *shake, *full);
+    let Some(old) = had.replace(now) else { return };
+    if now == old || window.is_none() {
         return;
     }
-    if let Ok(t) = ron::to_string(&now)
+    if quality != old.0 {
+        saved.0 = quality;
+    }
+    if *shake != old.1 {
+        saved.1 = *shake;
+    }
+    if *full != old.2 {
+        saved.2 = *full;
+    }
+    if let Ok(t) = ron::to_string(&(saved.0, saved.1, saved.2))
         && let Err(e) = crate::store::write(FILE, &t)
     {
         warn!("could not keep the graphics settings: {e}");
@@ -606,6 +688,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_last_choice_reaches_the_renderer_on_timeout_or_close() {
+        let mut app = App::new();
+        app.init_resource::<Time<Real>>()
+            .init_resource::<Graphics>()
+            .insert_resource(Quality::LOW)
+            .insert_resource(Pending(Some((Quality::HIGH, SETTLE))))
+            .add_systems(PostUpdate, settle);
+        app.update();
+        assert_eq!(*app.world().resource::<Quality>(), Quality::LOW);
+        app.insert_resource(Pending(Some((FAST, SETTLE * 2))));
+        app.world_mut().resource_mut::<Time<Real>>().advance_by(SETTLE);
+        app.update();
+        assert_eq!(*app.world().resource::<Quality>(), Quality::LOW);
+        app.world_mut().resource_mut::<Time<Real>>().advance_by(SETTLE);
+        app.update();
+        assert_eq!(*app.world().resource::<Quality>(), FAST);
+        app.insert_resource(Pending(Some((HIGH, SETTLE * 3))));
+        app.world_mut().remove_resource::<Graphics>();
+        app.update();
+        assert_eq!(*app.world().resource::<Quality>(), HIGH);
+    }
+
+    #[test]
     fn settings_from_before_are_kept_but_for_the_window() {
         let new = ron::to_string(&(Quality::LOW, Shake(0.5), Display::Exclusive)).unwrap();
         assert_eq!(parse(&new), Some((Quality::LOW, Shake(0.5), Display::Exclusive)));
@@ -616,5 +721,8 @@ mod tests {
         let before = new.replace("rays:false,", "");
         assert_ne!(before, new);
         assert_eq!(parse(&before), parse(&new));
+        let high = ron::to_string(&(Quality::HIGH, Shake(1.0), Display::Window)).unwrap();
+        assert_eq!(parse(&high).unwrap().0, Quality::HIGH);
+        assert_eq!(parse(&high.replace("rays:true,", "")).unwrap().0, HIGH);
     }
 }

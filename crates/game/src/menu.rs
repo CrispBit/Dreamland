@@ -9,16 +9,21 @@ use crate::select::{Device, Select};
 use crate::sound::Play;
 use crate::training::Training;
 use crate::{Match, Screen, Setup};
+use bevy::camera::visibility::VisibilitySystems;
+use bevy::ecs::system::SystemParam;
+use bevy::picking::events::{PointerMove, PointerOut, PointerOver, PointerPress};
 use bevy::prelude::*;
 use dreamland_engine::place::Places;
 
 pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(Screen::Menu), build)
+        .add_systems(PostUpdate, behind.before(VisibilitySystems::VisibilityPropagate))
         .add_systems(
             Update,
             (
                 navigate.run_if(
                     in_state(Screen::Menu)
+                        .and_then(not(resource_exists::<crate::loading::Starting>))
                         .and_then(not(resource_exists::<Pads>))
                         .and_then(not(resource_exists::<Graphics>))
                         .and_then(not(resource_exists::<Slots>))
@@ -34,6 +39,95 @@ pub fn plugin(app: &mut App) {
             ),
         )
         .init_resource::<Cursor>();
+    pointer(app);
+}
+
+#[derive(Component)]
+struct Home;
+
+fn behind(pages: Query<(), With<dreamland_engine::quality::Opaque>>, mut home: Query<&mut Visibility, With<Home>>) {
+    let visible = if pages.is_empty() {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    for mut v in &mut home {
+        v.set_if_neq(visible);
+    }
+}
+
+pub(crate) fn pointer(app: &mut App) {
+    app.init_resource::<Point>()
+        .add_observer(|mut on: On<PointerPress>, targets: Query<&Target>, mut point: ResMut<Point>| {
+            if on.button == PointerButton::Primary && targets.contains(on.entity) {
+                on.propagate(false);
+                point.clicked = Some(on.entity);
+            }
+        })
+        .add_observer(|mut on: On<PointerMove>, targets: Query<&Target>, mut point: ResMut<Point>| {
+            // Rebuilding a page under a parked pointer must not move the controller's selection.
+            if on.delta != Vec2::ZERO && targets.contains(on.entity) {
+                on.propagate(false);
+                point.moved = Some(on.entity);
+            }
+        })
+        .add_observer(|on: On<PointerOver>, mut faces: Query<&mut BackgroundColor, With<ButtonFace>>| {
+            if let Ok(mut color) = faces.get_mut(on.entity) {
+                color.0 = Color::srgb(0.13, 0.34, 0.63);
+            }
+        })
+        .add_observer(|on: On<PointerOut>, mut faces: Query<(&mut BackgroundColor, &ButtonFace)>| {
+            if let Ok((mut color, face)) = faces.get_mut(on.entity) {
+                color.0 = face.0;
+            }
+        })
+        .add_systems(Last, |mut point: ResMut<Point>| *point = default());
+}
+
+#[derive(Component, Default)]
+pub(crate) struct Target;
+
+#[derive(Resource, Default)]
+struct Point {
+    clicked: Option<Entity>,
+    moved: Option<Entity>,
+}
+
+#[derive(SystemParam)]
+pub(crate) struct Mouse<'w, 's, T: Component> {
+    point: Res<'w, Point>,
+    targets: Query<'w, 's, &'static T>,
+}
+
+impl<T: Component + Copy> Mouse<'_, '_, T> {
+    pub(crate) fn click(&self) -> Option<T> {
+        self.targets.get(self.point.clicked?).ok().copied()
+    }
+
+    pub(crate) fn hover(&self) -> Option<T> {
+        self.targets.get(self.point.moved?).ok().copied()
+    }
+}
+
+#[derive(Component)]
+pub(crate) struct ButtonFace(pub Color);
+
+const BUTTON: Color = Color::srgba(0.09, 0.19, 0.35, 0.95);
+
+pub(crate) fn button(label: impl Into<String> + 'static) -> impl Bundle {
+    (
+        Target,
+        ButtonFace(BUTTON),
+        Node {
+            padding: UiRect::axes(vh(1.8), vh(0.65)),
+            border_radius: BorderRadius::all(vh(0.7)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        BackgroundColor(BUTTON),
+        children![(text(label, 2.3, Color::WHITE), Pickable::IGNORE)],
+    )
 }
 
 #[derive(Resource, Default)]
@@ -44,7 +138,8 @@ struct Line(usize);
 /// The setting beside a line.
 #[derive(Component)]
 struct Value(usize);
-#[derive(Component)]
+#[derive(Component, Clone, Copy)]
+#[require(Target)]
 struct Bar(usize);
 #[cfg(not(target_arch = "wasm32"))]
 const WORDS: [&str; 9] = [
@@ -58,6 +153,7 @@ const LINES: usize = WORDS.len();
 fn build(mut commands: Commands, art: Res<Art>) {
     // Shade behind the words, clear on the side where the fighters stand.
     commands.spawn((
+        Home,
         DespawnOnExit(Screen::Menu),
         GlobalZIndex(-1),
         Node {
@@ -74,6 +170,7 @@ fn build(mut commands: Commands, art: Res<Art>) {
     ));
     commands
         .spawn((
+            Home,
             DespawnOnExit(Screen::Menu),
             Node {
                 width: percent(100),
@@ -92,7 +189,7 @@ fn build(mut commands: Commands, art: Res<Art>) {
                     ..default()
                 },
             ));
-            for i in 0..LINES {
+            for (i, word) in WORDS.into_iter().enumerate() {
                 p.spawn((
                     Bar(i),
                     Node {
@@ -107,7 +204,7 @@ fn build(mut commands: Commands, art: Res<Art>) {
                     BackgroundGradient::default(),
                 ))
                 .with_children(|p| {
-                    p.spawn((Line(i), art.loud("", 4.5, Color::WHITE)));
+                    p.spawn((Line(i), art.loud(word, 4.5, Color::WHITE)));
                     p.spawn((
                         Value(i),
                         text("", 2.9, Color::srgb(0.7, 0.86, 1.0)),
@@ -122,6 +219,7 @@ fn build(mut commands: Commands, art: Res<Art>) {
         });
     commands
         .spawn((
+            Home,
             DespawnOnExit(Screen::Menu),
             Node {
                 position_type: PositionType::Absolute,
@@ -148,9 +246,11 @@ pub fn pressed(keys: &ButtonInput<KeyCode>, pads: &Query<&Gamepad>) -> (i32, i32
     use GamepadButton as G;
     use KeyCode as K;
     (
-        (key(&[K::KeyD, K::ArrowRight]) || pad(G::DPadRight)) as i32 - (key(&[K::KeyA, K::ArrowLeft]) || pad(G::DPadLeft)) as i32,
-        (key(&[K::KeyS, K::ArrowDown]) || pad(G::DPadDown)) as i32 - (key(&[K::KeyW, K::ArrowUp]) || pad(G::DPadUp)) as i32,
-        key(&[K::Enter, K::Space, K::KeyJ]) || pad(G::South),
+        (key(&[K::KeyD, K::ArrowRight, K::KeyR]) || pad(G::DPadRight)) as i32
+            - (key(&[K::KeyA, K::ArrowLeft, K::Digit3]) || pad(G::DPadLeft)) as i32,
+        (key(&[K::KeyS, K::ArrowDown, K::Digit4]) || pad(G::DPadDown)) as i32
+            - (key(&[K::KeyW, K::ArrowUp, K::Digit0]) || pad(G::DPadUp)) as i32,
+        key(&[K::Enter, K::Space, K::KeyM]) || pad(G::South),
         key(&[K::KeyQ]) || pad(G::Select),
         key(&[K::Escape]) || pad(G::Start),
     )
@@ -189,15 +289,17 @@ fn navigate(
     (mut setup, mut places): (ResMut<Setup>, ResMut<Places>),
     mut commands: Commands,
     mut next: ResMut<NextState<Screen>>,
-    mut lines: Query<(&Line, &mut Text, &mut TextColor), Without<Value>>,
-    mut values: Query<(&Value, &mut Text), Without<Line>>,
+    mut lines: Query<(&Line, &mut TextColor)>,
+    mut values: Query<(&Value, &mut Text)>,
     mut bars: Query<(&Bar, &mut BackgroundGradient, &mut BorderColor, &mut Node)>,
+    new: Query<(), Added<Bar>>,
     mut sounds: MessageWriter<Play>,
     mut exit: MessageWriter<AppExit>,
     mut stick: Local<bool>,
     held: Query<(Entity, &Gamepad)>,
+    mouse: Mouse<Bar>,
 ) {
-    let (mut x, mut y, go, _, start) = pressed(&keys, &pads);
+    let (mut x, mut y, mut go, _, start) = pressed(&keys, &pads);
     // The stick moves one line per push.
     let s = pads.iter().map(|p| p.left_stick()).find(|s| s.length() > 0.6);
     if let (Some(s), false) = (s, *stick) {
@@ -208,7 +310,14 @@ fn navigate(
         }
     }
     *stick = s.is_some();
-    cursor.0 = (cursor.0 as i32 + y).rem_euclid(LINES as i32) as usize;
+    if let Some(Bar(i)) = mouse.click() {
+        cursor.0 = i;
+        (x, y, go) = (0, 0, true);
+    } else if let Some(Bar(i)) = mouse.hover().filter(|_| !go && x == 0 && y == 0) {
+        cursor.0 = i;
+    } else if y != 0 {
+        cursor.0 = (cursor.0 as i32 + y).rem_euclid(LINES as i32) as usize;
+    }
     let step = if x != 0 { x } else { go as i32 };
     if y != 0 {
         sounds.write(Play::new("menu_move"));
@@ -230,7 +339,7 @@ fn navigate(
             setup.watch = word == "Watch";
             let by = held.iter().find(|(_, p)| p.just_pressed(GamepadButton::South));
             let by = by.map_or(Device::Desk, |(e, _)| Device::Pad(e));
-            if by != setup.host {
+            if by != setup.host || setup.watch {
                 (setup.host, setup.guest) = (by, None);
             }
             commands.insert_resource(Select::default());
@@ -247,8 +356,10 @@ fn navigate(
     if start && cursor.0 != 0 {
         cursor.0 = 0;
     }
-    for (l, mut t, mut c) in &mut lines {
-        t.set_if_neq(Text(WORDS[l.0].into()));
+    if !cursor.is_changed() && !setup.is_changed() && new.is_empty() {
+        return;
+    }
+    for (l, mut c) in &mut lines {
         c.set_if_neq(TextColor(if l.0 == cursor.0 {
             Color::WHITE
         } else {
@@ -285,16 +396,17 @@ fn in_fight(
     pads: Query<&Gamepad>,
     m: Res<Match>,
     setup: Res<Setup>,
+    mouse: Mouse<hud::After>,
     mut commands: Commands,
     mut next: ResMut<NextState<Screen>>,
 ) {
     let (_, _, go, back, pause) = pressed(&keys, &pads);
     let done = m.over > 110;
-    if done && (pause || back) {
+    if done && (pause || back || mouse.click() == Some(hud::After::Back)) {
         // Back to choosing, with the same players.
         commands.insert_resource(Select::default());
         next.set(Screen::Menu);
-    } else if done && go {
+    } else if done && (go || mouse.click() == Some(hud::After::Again)) {
         commands.insert_resource(setup.build(m.fight.fighters[0].arena.clone()));
     }
 }

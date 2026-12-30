@@ -7,7 +7,7 @@ use crate::binds::{Act, Binds, Press, key_name};
 use crate::hud::Art;
 use crate::menu::pressed;
 use crate::sound::Play;
-use bevy::picking::events::PointerPress;
+use bevy::picking::events::{PointerMove, PointerPress};
 use bevy::prelude::*;
 
 pub fn plugin(app: &mut App) {
@@ -38,6 +38,7 @@ pub struct Pads {
 #[derive(Clone, Copy, PartialEq)]
 enum Click {
     Row(usize),
+    Clear(usize),
     /// A key in the drawing, and where on the page it is.
     Press(Press, Vec2),
     /// A line of the menu beside one.
@@ -79,6 +80,7 @@ fn assign(b: &mut Binds, act: Option<Act>, p: Press) -> String {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Row {
     Act(Act),
+    CStick(bool),
     Swap,
     Keys,
     Pad,
@@ -87,7 +89,8 @@ enum Row {
 
 fn rows() -> Vec<Row> {
     let all = Act::ALL.into_iter().map(Row::Act);
-    all.chain([Row::Swap, Row::Keys, Row::Pad, Row::Done]).collect()
+    all.chain([Row::CStick(false), Row::CStick(true), Row::Swap, Row::Keys, Row::Pad, Row::Done])
+        .collect()
 }
 
 #[derive(Component)]
@@ -155,6 +158,13 @@ fn work(
                 if let Some(Click::Row(i)) = click {
                     page.row = i;
                     page.listen = matches!(rows[i], Row::Act(_));
+                } else if click == Some(Click::Off) {
+                    page.listen = false;
+                    page.said.clear();
+                } else if click == Some(Click::Clear(page.row)) {
+                    page.listen = false;
+                    binds.clear(act);
+                    page.said = format!("{} now has nothing", act.name());
                 }
             }
         }
@@ -205,6 +215,7 @@ fn work(
                 page.row = i;
                 go = true;
             }
+            Some(Click::Clear(i)) => page.row = i,
             Some(Click::Press(p, place)) if p.free() => {
                 if let Some(i) = binds.of(p).and_then(|a| rows.iter().position(|b| *b == Row::Act(a))) {
                     page.row = i;
@@ -217,11 +228,12 @@ fn work(
             Some(_) => {}
             None => {}
         }
-        let clear =
-            keys.any_just_pressed([KeyCode::Backspace, KeyCode::Delete]) || pads.iter().any(|p| p.just_pressed(GamepadButton::West));
+        let clear = matches!(click, Some(Click::Clear(_)))
+            || keys.any_just_pressed([KeyCode::Backspace, KeyCode::Delete])
+            || pads.iter().any(|p| p.just_pressed(GamepadButton::West));
         // These have two sides.
         let at = rows[page.row];
-        go |= x != 0 && matches!(at, Row::Swap | Row::Pad);
+        go |= x != 0 && matches!(at, Row::CStick(_) | Row::Swap | Row::Pad);
         if go {
             sounds.write(Play::new("menu_ok"));
             page.said.clear();
@@ -237,6 +249,11 @@ fn work(
                 page.said = format!("{} now has nothing", a.name());
             }
             Row::Act(_) if go => page.listen = true,
+            Row::CStick(false) if go => binds.key_tilt = !binds.key_tilt,
+            Row::CStick(true) if go => {
+                let i = binds.cube as usize;
+                binds.pad_tilt[i] = !binds.pad_tilt[i];
+            }
             Row::Swap if go => binds.swap = !binds.swap,
             Row::Pad if go => binds.cube = !binds.cube,
             Row::Keys if go || clear => {
@@ -457,6 +474,7 @@ fn draw(
     commands
         .spawn((
             Page,
+            dreamland_engine::quality::Opaque,
             DespawnOnExit(Screen::Menu),
             GlobalZIndex(20),
             Node {
@@ -508,7 +526,8 @@ fn said(name: &str, changed: bool) -> String {
 
 /// Every action, and what it is on.
 fn list(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
-    for (i, r) in rows().into_iter().enumerate() {
+    let rows = rows();
+    for (i, r) in rows.iter().copied().enumerate() {
         let on = i == page.row;
         let y = 118.0 + i as f32 * 32.4 + if matches!(r, Row::Act(_)) { 0.0 } else { 14.0 };
         let mut node = pen.block(52.0, y, 440.0, 31.0, 6.0);
@@ -522,12 +541,16 @@ fn list(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
                 let has = if all.is_empty() { "nothing".into() } else { all.join("   ") };
                 (a.name(), if on && page.listen { "press something ...".into() } else { has })
             }
+            Row::CStick(pad) => (
+                if pad { "Controller C stick" } else { "Keyboard C keys" },
+                said(if b.c_tilt(pad) { "Tilt" } else { "Smash" }, false),
+            ),
             Row::Swap => (
                 "Sticks",
                 if b.swap {
-                    "\u{2039}  right moves, left smashes  \u{203a}"
+                    "\u{2039}  right moves, left attacks  \u{203a}"
                 } else {
-                    "\u{2039}  left moves, right smashes  \u{203a}"
+                    "\u{2039}  left moves, right attacks  \u{203a}"
                 }
                 .into(),
             ),
@@ -556,7 +579,7 @@ fn list(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
                 Pickable::IGNORE,
             ));
             p.spawn(pen.text(name, 19.0, if on { Color::WHITE } else { PALE }));
-            let missing = act.is_some_and(|a| b.at_desk(a).next().is_none());
+            let missing = act.is_some_and(|a| b.keys(a).is_empty());
             let tint = match () {
                 _ if on && page.listen => Color::srgb(1.0, 0.86, 0.30),
                 _ if missing => Color::srgb(1.0, 0.45, 0.38),
@@ -570,7 +593,30 @@ fn list(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
                 pen.text(value, 16.0, tint),
             ));
         })
+        .observe(move |on: On<PointerMove>, page: Option<ResMut<Pads>>| {
+            if let Some(mut page) = page
+                && on.delta != Vec2::ZERO
+                && !page.listen
+                && page.pick.is_none()
+                && page.row != i
+            {
+                page.row = i;
+            }
+        })
         .observe(click(Click::Row(i)));
+    }
+    if let Some(i) = rows.iter().position(|r| *r == Row::Pad).filter(|_| page.pick.is_none()) {
+        let (label, i, x) = if page.listen {
+            ("Clear this action", page.row, 272.0)
+        } else {
+            ("Reset controller", i, 52.0)
+        };
+        let mut node = pen.block(x, 800.0, 220.0, 34.0, 6.0);
+        node.align_items = AlignItems::Center;
+        node.justify_content = JustifyContent::Center;
+        p.spawn((node, BackgroundColor(SHELL), BorderColor::all(EDGE)))
+            .with_child(pen.text(label, 19.0, PALE))
+            .observe(click(Click::Clear(i)));
     }
 }
 
@@ -625,6 +671,15 @@ fn choices(p: &mut ChildSpawnerCommands, pen: Pen, pick: Pick) {
                 ));
                 p.spawn(pen.text(act.map_or("Nothing", Act::name), 16.0, if on { Color::WHITE } else { PALE }));
             })
+            .observe(move |on: On<PointerMove>, page: Option<ResMut<Pads>>| {
+                if let Some(mut page) = page
+                    && on.delta != Vec2::ZERO
+                    && page.pick.is_some_and(|p| p.at != i)
+                    && let Some(pick) = &mut page.pick
+                {
+                    pick.at = i;
+                }
+            })
             .observe(click(Click::Choice(i)));
         }
     });
@@ -672,6 +727,8 @@ fn keys(p: &mut ChildSpawnerCommands, pen: Pen, b: &Binds) {
 fn mouse(p: &mut ChildSpawnerCommands, pen: Pen, b: &Binds) {
     use MouseButton as M;
     let (x, y) = (1424.0, 420.0);
+    p.spawn(pen.at(x - 10.0, y - 36.0, 174.0, 28.0))
+        .with_child(pen.text("Mouse   (on foot)", 18.0, PALE));
     for (m, name, at) in [
         // The two by the thumb stick out from under the body.
         (M::Forward, "", (x - 12.0, y + 62.0, 24.0, 36.0, 7.0)),
@@ -736,11 +793,11 @@ fn controller(p: &mut ChildSpawnerCommands, pen: Pen, b: &Binds) {
     p.spawn((pen.block(cx - 150.0, cy - 30.0, 300.0, 98.0, 40.0), BackgroundColor(SHELL)));
 
     // Sticks: their name says what they do, pressing them is a button.
-    let (moves, hits) = ("Move", "Smash, look");
+    let (moves, hits) = ("Move", if b.c_tilt(true) { "Tilt, look" } else { "Smash, look" });
     let does = if b.swap { [hits, moves] } else { [moves, hits] };
     for (x, y, press, act) in [
-        (cx - 118.0, cy - 36.0, G::LeftThumb, if b.swap { Act::SmashUp } else { Act::Up }),
-        (cx + 58.0, cy + 34.0, G::RightThumb, if b.swap { Act::Up } else { Act::SmashUp }),
+        (cx - 118.0, cy - 36.0, G::LeftThumb, if b.swap { Act::CUp } else { Act::Up }),
+        (cx + 58.0, cy + 34.0, G::RightThumb, if b.swap { Act::Up } else { Act::CUp }),
     ] {
         p.spawn((
             pen.block(x - 36.0, y - 36.0, 72.0, 72.0, 36.0),
@@ -789,7 +846,7 @@ fn controller(p: &mut ChildSpawnerCommands, pen: Pen, b: &Binds) {
     let thumb = |g: G, stick: &str| of(g).map(|a| format!("{stick}; press: {}", a.short())).unwrap_or(stick.into());
     pen.note(p, l, first, true, "LT", of(G::LeftTrigger2), None);
     pen.note(p, l, first + 40.0, true, "LB", of(G::LeftTrigger), None);
-    let (la, ra) = if b.swap { (Act::SmashUp, Act::Up) } else { (Act::Up, Act::SmashUp) };
+    let (la, ra) = if b.swap { (Act::CUp, Act::Up) } else { (Act::Up, Act::CUp) };
     pen.note(
         p,
         l,
@@ -859,8 +916,8 @@ fn words(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
         ),
         ("Attack in flight", "spin.  To the side: lance.  Up: arc.  Down: drop".to_string()),
         (
-            "Up and down",
-            b.fill("with an attack: a smash.  Hold {Tilt} for a tilt, and to walk.  Down alone crouches and drops"),
+            "Attack",
+            b.fill("Flick and attack to smash. Hold a direction to tilt, or hold {Tilt} to tilt right away."),
         ),
     ]
     .into_iter()
@@ -974,7 +1031,18 @@ mod tests {
         click(&mut app, key(KeyCode::Space));
         click(&mut app, Click::Off);
         assert!(app.world().resource::<Pads>().pick.is_none());
-        assert_eq!(of(&app, KeyCode::Space), Some(Act::Jump));
+        assert_eq!(of(&app, KeyCode::Space), Some(Act::CDown));
+        let row = |r| Click::Row(rows().iter().position(|x| *x == r).unwrap());
+        click(&mut app, row(Row::CStick(true)));
+        click(&mut app, row(Row::Pad));
+        assert!(!app.world().resource::<Binds>().c_tilt(true));
+        click(&mut app, row(Row::CStick(false)));
+        click(&mut app, row(Row::Pad));
+        let binds = app.world().resource::<Binds>();
+        assert!(binds.key_tilt && binds.c_tilt(true));
+        click(&mut app, row(Row::Keys));
+        let binds = app.world().resource::<Binds>();
+        assert!(!binds.key_tilt && binds.c_tilt(true));
         // The list still works the other way round.
         let i = nth(Act::Shield);
         click(&mut app, Click::Row(i));

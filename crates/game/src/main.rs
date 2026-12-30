@@ -10,6 +10,7 @@ mod graphics;
 mod handler;
 mod hud;
 mod lessons;
+mod loading;
 mod menu;
 mod music;
 mod online;
@@ -33,7 +34,7 @@ mod wear;
 
 use bevy::prelude::*;
 use dreamland_engine::EnginePlugin;
-use dreamland_engine::place::{Place, Places};
+use dreamland_engine::place::Places;
 use dreamland_fight::bot::{Bot, Level, Policy};
 use dreamland_fight::pose::Manner;
 use dreamland_fight::{Arena, Event, Input, Kind, Replay, World as Fight};
@@ -275,6 +276,7 @@ fn main() {
     let shoot = shoot::Plan::from_args();
     let window = Window {
         title: "Dreamland".into(),
+        visible: cfg!(target_arch = "wasm32"),
         mode: graphics::first_mode(),
         // On a web page: this one, as large as the page lets it be.
         canvas: Some("#dreamland".into()),
@@ -315,7 +317,10 @@ fn main() {
         .init_state::<Screen>()
         .add_message::<Happened>()
         .add_message::<Undone>()
-        .configure_sets(FixedUpdate, Tick.run_if(resource_exists::<Match>))
+        .configure_sets(
+            FixedUpdate,
+            Tick.run_if(resource_exists::<Match>.and_then(not(resource_exists::<loading::Entering>))),
+        )
         .add_plugins((
             EnginePlugin,
             part::plugin,
@@ -344,44 +349,11 @@ fn main() {
         .add_systems(OnExit(Screen::Fight), leave)
         .add_systems(OnExit(Screen::Story), leave)
         .add_systems(OnExit(Screen::Roam), leave)
-        .add_systems(Startup, hang)
-        .add_systems(Update, curtain);
+        .add_plugins(loading::plugin);
     if let Some(name) = args.iter().skip_while(|a| *a != "--level").nth(1) {
         app.insert_resource(roam::Wanted(name.clone())).add_systems(Startup, start);
     }
     dreamland_engine::run(app)
-}
-
-#[derive(Component)]
-struct Curtain;
-
-fn hang(mut commands: Commands) {
-    commands.spawn((
-        Curtain,
-        Node {
-            position_type: PositionType::Absolute,
-            width: percent(100),
-            height: percent(100),
-            ..default()
-        },
-        BackgroundColor(Color::BLACK),
-        GlobalZIndex(50),
-    ));
-}
-
-/// Dark until everything can be seen at once. The story has its own way of doing that.
-fn curtain(
-    places: Res<Places>,
-    screen: Res<State<Screen>>,
-    mut it: Single<&mut Visibility, With<Curtain>>,
-    stage: Query<(), With<arena::Deck>>,
-    mut up: Local<bool>,
-) {
-    // The floating stage is there from the start, so only wait for it once.
-    *up |= places.here() == Place::HOME && places.drawn() && !stage.is_empty();
-    let wait = if places.here() == Place::HOME { !*up } else { !places.drawn() };
-    let wait = wait && *screen.get() != Screen::Story;
-    it.set_if_neq(if wait { Visibility::Inherited } else { Visibility::Hidden });
 }
 
 /// Straight into a level: onto it, if it is a stage to fight on.
@@ -438,7 +410,6 @@ fn check(names: &[String]) -> bool {
 
 fn tick(
     mut m: ResMut<Match>,
-    places: Res<Places>,
     mut pad: ResMut<controls::Controls>,
     mut second: ResMut<controls::Second>,
     mut happened: MessageWriter<Happened>,
@@ -473,9 +444,7 @@ fn tick(
         inputs = default();
     }
     if m.intro > 0 {
-        // Not before there is something to see.
-        let ready = m.intro < COUNT || places.here() == Place::HOME || places.drawn();
-        m.intro -= u32::from(ready);
+        m.intro -= 1;
         inputs = default();
     }
     if m.fight.winner.is_some() {

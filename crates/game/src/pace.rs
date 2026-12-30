@@ -140,6 +140,9 @@ pub fn plugin(app: &mut App) {
     #[cfg(not(target_arch = "wasm32"))]
     app.add_systems(Startup, load.run_if(resource_exists::<crate::Setup>))
         .add_systems(Update, limit.run_if(resource_exists::<bevy::winit::WinitSettings>));
+    // A stall must not turn the next input into a long run of identical ticks.
+    let step = Time::<Fixed>::from_hz(60.0).timestep();
+    app.world_mut().resource_mut::<Time<Virtual>>().set_max_delta(step * 4);
     app.insert_resource(Between(1.0))
         .add_systems(RunFixedMainLoop, keep.in_set(RunFixedMainLoopSystems::AfterFixedMainLoop));
 }
@@ -166,7 +169,11 @@ fn keep(
         0
     };
     if beat.1 < SURE || clock.is_paused() || clock.effective_speed() != 1.0 {
-        between.0 = fixed.overstep_fraction();
+        between.0 = if clock.delta() >= fixed.timestep().mul_f32(1.5) {
+            1.0
+        } else {
+            fixed.overstep_fraction()
+        };
         return;
     }
     // Half a tick in hand, so that a picture a little early or late still gets exactly one.
@@ -218,6 +225,17 @@ mod tests {
     fn a_picture_that_was_missed_is_made_up_for() {
         let seen = run((0..300).map(|i| if i == 200 { 2.0 / 60.0 } else { 1.0 / 60.0 }));
         assert_eq!(seen.iter().map(|s| s.0).sum::<u32>(), 181);
+    }
+
+    #[test]
+    fn a_stall_does_not_leave_a_queue_of_ticks() {
+        let seen = run(std::iter::repeat_n(1.0 / 60.0, 120).chain([2.0, 1.0 / 60.0]));
+        assert_eq!(seen, [(4, 1.0), (1, 1.0)]);
+        for hz in [15, 30] {
+            let seen = run(std::iter::repeat_n(1.0 / hz as f64, 120 + hz));
+            assert_eq!(seen.iter().map(|s| s.0).sum::<u32>(), 60);
+            assert!(seen.iter().all(|s| s.1 == 1.0));
+        }
     }
 
     #[test]

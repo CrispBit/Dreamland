@@ -239,15 +239,14 @@ fn typing(mut plan: ResMut<Plan>, m: Res<Match>, eye: Res<crate::camera::Eye>, b
     let c = i.cstick();
     let mut held = Held::default();
     for (act, on) in [
-        (Act::Up, c.y > 0.2 && c.y <= 0.6),
         (
             Act::Tilt,
-            i.held(b::ATTACK) && (i.held(b::DOWN) || c.y > 0.2 && c.y <= 0.6) || (0.25..0.7).contains(&stick.length()),
+            i.held(b::TILT) || i.held(b::ATTACK) && i.held(b::DOWN) || (0.25..0.7).contains(&stick.length()),
         ),
-        (Act::SmashUp, c.y > 0.6),
-        (Act::SmashDown, c.y < -0.6),
-        (Act::SmashLeft, c.x < -0.6),
-        (Act::SmashRight, c.x > 0.6),
+        (Act::CUp, c.y > 0.6),
+        (Act::CDown, c.y < -0.6),
+        (Act::CLeft, c.x < -0.6),
+        (Act::CRight, c.x > 0.6),
         (Act::Attack, i.held(b::ATTACK)),
         (Act::Special, i.held(b::SPECIAL)),
         (Act::Jump, i.held(b::JUMP)),
@@ -424,7 +423,10 @@ fn tour(w: &World) -> Input {
             },
             0,
         ),
-        _ => Input::new(Vec2::ZERO, Vec2::Y * 0.5, if w.time.is_multiple_of(2) { b::ATTACK } else { 0 }),
+        _ => go(
+            dreamland_fight::world::up(w.line),
+            if w.time.is_multiple_of(2) { b::ATTACK | b::TILT } else { 0 },
+        ),
     }
 }
 
@@ -476,7 +478,7 @@ fn sky(w: &World) -> Input {
     }
 }
 
-/// One dash attack after another, from a run.
+/// One dash attack after another.
 fn charge(w: &World) -> Input {
     let (f, o) = (&w.fighters[0], &w.fighters[1]);
     let Some(t) = w.time.checked_sub(150) else {
@@ -485,9 +487,10 @@ fn charge(w: &World) -> Input {
     let to = flat(o.pos - f.pos);
     let go = |stick: Vec2, buttons: u8| Input::new(stick, Vec2::ZERO, buttons);
     match f.action {
-        Action::Dash | Action::Run if to.length() < 2.5 && f.frame > 3 && t % 150 > 40 => go(to.normalize(), b::ATTACK),
-        _ if t % 150 < 40 && to.length() < 5.0 => go(-to.normalize(), 0),
-        _ if (40..70).contains(&(t % 150)) && o.grounded => go(to.normalize(), 0),
+        Action::Dash if f.can_dash_attack() && f.facing.dot(to) > 0.0 && to.length() < 2.5 => go(Vec2::ZERO, b::ATTACK),
+        _ if t % 150 < 35 && to.length() < 3.2 => go(-to.normalize(), 0),
+        _ if t % 150 >= 40 && o.grounded && to.length() > 3.0 => go(to.normalize() * 0.6, 0),
+        _ if t % 150 >= 40 && f.action != Action::Dash && o.grounded => go(to.normalize(), 0),
         _ => Input::default(),
     }
 }
@@ -516,7 +519,7 @@ fn acts(w: &World) -> Input {
         2 => hop(Vec2::ZERO, 0),
         3 if t < 2 || (14..16).contains(&t) || (28..30).contains(&t) => go(Vec2::ZERO, Vec2::ZERO, b::ATTACK),
         4 => still(ahead * 0.5, Vec2::ZERO, b::ATTACK),
-        5 => still(Vec2::ZERO, Vec2::Y * 0.5, b::ATTACK),
+        5 => still(Vec2::ZERO, Vec2::Y, b::TILT),
         6 if t < 14 => go(Vec2::ZERO, Vec2::ZERO, b::DOWN | if t > 10 { b::ATTACK } else { 0 }),
         // Off the platform if he was on one, so once more on the floor.
         6 if (40..46).contains(&t) => go(Vec2::ZERO, Vec2::ZERO, b::DOWN | if t > 43 { b::ATTACK } else { 0 }),
@@ -529,7 +532,8 @@ fn acts(w: &World) -> Input {
         12 => hop(w.side(-ahead), 0),
         13 => hop(Vec2::Y, 0),
         14 => hop(Vec2::NEG_Y, 0),
-        15 if t < 22 => go(ahead, Vec2::ZERO, if t > 19 { b::ATTACK } else { 0 }),
+        15 if (15..20).contains(&t) => go(ahead, Vec2::ZERO, 0),
+        15 if t == 20 => go(Vec2::ZERO, Vec2::ZERO, b::ATTACK),
         _ => Input::default(),
     }
 }

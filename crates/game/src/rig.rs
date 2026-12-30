@@ -115,6 +115,17 @@ pub fn fill(
         cast.back = m.back();
     } else if !matches!(screen.get(), Screen::Story | Screen::Roam) {
         // In the menu: you, and whoever is picked as the opponent.
+        cast.time += 1;
+        cast.still = false;
+        if cast.actors.len() == 2
+            && cast
+                .actors
+                .iter()
+                .zip(setup.kinds)
+                .all(|(a, k)| !a.live && a.manner == Manner::Ready && a.f.kind == k)
+        {
+            return;
+        }
         let (you, foe) = (Vec3::new(-0.75, 0.0, 0.0), Vec3::new(0.95, 0.0, -0.9));
         let stand = |kind: Kind, look, at: Vec3, to: Vec3| {
             let mut f = Fighter::new(kind, at, flat(to - at).normalize_or(Vec2::Y));
@@ -137,8 +148,6 @@ pub fn fill(
             stand(setup.kinds[0], look(0), you, front),
             stand(setup.kinds[1], look(1), foe, front),
         ];
-        cast.time += 1;
-        cast.still = false;
     }
 }
 
@@ -414,6 +423,7 @@ fn animate(cast: Res<Cast>, mut rigs: Query<(&Body, &mut Rig)>) {
         } else {
             if fresh {
                 r.body = Flesh::new(b.kind, f.facing);
+                r.body.waiting = b.who as u32 * 103;
             }
             r.body.tick(f, a.manner);
         }
