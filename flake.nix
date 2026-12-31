@@ -165,7 +165,7 @@
         # For the downloads: ./dev nix develop .#release -c tools/release.sh
         # Zig links for any older Linux, and for Windows, from here. pkg-config finds only what Linux itself has to have.
         release = pkgs.mkShellNoCC ({
-          nativeBuildInputs = with pkgs; [ toolchain pkg-config clang mold cargo-zigbuild zig pkgsCross.mingwW64.buildPackages.binutils zip rustPlatform.bindgenHook ];
+          nativeBuildInputs = with pkgs; [ toolchain pkg-config clang mold cargo-zigbuild zig pkgsCross.mingwW64.buildPackages.binutils zip jq patch rustPlatform.bindgenHook ];
           buildInputs = with pkgs; [ alsa-lib udev wayland ];
           # NVIDIA's library was made with this one, not with Zig's.
           STDCXX = "${lib.getLib pkgs.stdenv.cc.cc}/lib/libstdc++.so.6";

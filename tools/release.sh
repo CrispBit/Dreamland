@@ -28,7 +28,7 @@ cp -r assets LICENSE LICENSE-ASSETS.md "$work/linux/Dreamland/"
 tar -C "$work/linux" -czf "$out/Dreamland-linux.tar.gz" Dreamland
 
 if [ "${1:-}" = windows ]; then
-  RUSTFLAGS="$strip" cargo zigbuild --release --locked -p dreamland --target x86_64-pc-windows-gnu
+  RUSTFLAGS="$strip" tools/windows.sh --release
   cp "$target/x86_64-pc-windows-gnu/release/dreamland.exe" "$work/windows/Dreamland/Dreamland.exe"
   cp -r assets LICENSE LICENSE-ASSETS.md "$work/windows/Dreamland/"
   # zip would add to what is there.

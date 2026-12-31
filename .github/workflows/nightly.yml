@@ -82,7 +82,7 @@ jobs:
           key: nightly-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.run_id }}
           restore-keys: nightly-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
       - name: Build
-        run: cargo build --release --locked -p dreamland --features dlss
+        run: bash tools/windows.sh --release --features dlss
       - name: Pack
         run: |
           mkdir -p /d/pack/Dreamland /d/release

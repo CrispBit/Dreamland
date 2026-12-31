@@ -1,0 +1,42 @@
+--- a/src/platform_impl/windows/monitor.rs
++++ b/src/platform_impl/windows/monitor.rs
+@@ -184,7 +184,9 @@
+             mode.dmSize = mem::size_of_val(&mode) as u16;
+             if EnumDisplaySettingsExW(device_name, ENUM_CURRENT_SETTINGS, &mut mode, 0)
+                 == false.into()
++                || !has_flag(mode.dmFields, DM_DISPLAYFREQUENCY)
++                || mode.dmDisplayFrequency <= 1
+             {
+                 None
+             } else {
+                 Some(mode.dmDisplayFrequency * 1000)
+@@ -225,8 +227,7 @@
+         let device_name = monitor_info.szDevice.as_ptr();
+ 
+-        let mut i = 0;
+-        loop {
++        for i in 0.. {
+             let mut mode: DEVMODEW = unsafe { mem::zeroed() };
+             mode.dmSize = mem::size_of_val(&mode) as u16;
+             if unsafe { EnumDisplaySettingsExW(device_name, i, &mut mode, 0) } == false.into() {
+                 break;
+@@ -235,7 +236,9 @@
+ 
+             const REQUIRED_FIELDS: u32 =
+                 DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+-            assert!(has_flag(mode.dmFields, REQUIRED_FIELDS));
++            if !has_flag(mode.dmFields, REQUIRED_FIELDS) || mode.dmDisplayFrequency <= 1 {
++                continue;
++            }
+ 
+             // Use Ord impl of RootVideoModeHandle
+             modes.insert(RootVideoModeHandle {
+@@ -247,8 +250,6 @@
+                     native_video_mode: Box::new(mode),
+                 },
+             });
+-
+-            i += 1;
+         }
+ 
+         modes.into_iter().map(mod_map)
