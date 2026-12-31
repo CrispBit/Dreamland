@@ -92,11 +92,10 @@ pub fn plugin(app: &mut App) {
             Render,
             (
                 build.in_set(RenderSystems::PrepareResources),
-                // Bevy ties its own ambient occlusion together at a moment nobody can put anything before or after.
-                // So it does, and afterwards what the materials read is put together once more, with ours in it.
-                (lend, prepare_mesh_view_bind_groups)
+                (lend, prepare_mesh_view_bind_groups, take_back)
                     .chain()
-                    .after(RenderSystems::PrepareBindGroups)
+                    .run_if(|store: Res<Store>| store.now.is_some())
+                    .after(RenderSystems::Prepare)
                     .before(RenderSystems::Render),
             )
                 .run_if(on),
@@ -990,22 +989,21 @@ impl Pictures {
     }
 }
 
-/// Give the materials our picture where they look for ambient occlusion, and keep Bevy from working that out.
-fn lend(
-    store: Res<Store>,
-    scene: Res<Scene>,
-    mut views: Query<&mut ScreenSpaceAmbientOcclusionResources, With<ScreenSpaceAmbientOcclusion>>,
-    mut commands: Commands,
-) {
-    let (Some((view, _)), Some(pictures)) = (scene.view, &store.pictures) else {
-        return;
-    };
-    if let Ok(mut there) = views.get_mut(view) {
-        there.screen_space_ambient_occlusion_texture = pictures.out.clone();
-        commands
-            .entity(view)
-            .remove::<(ScreenSpaceAmbientOcclusion, SsaoPipelineId, SsaoBindGroups)>();
+/// The materials read the rays through the ambient occlusion binding.
+fn lend(store: Res<Store>, mut views: Query<&mut ScreenSpaceAmbientOcclusionResources>) {
+    if let Ok(mut there) = views.get_mut(store.now.as_ref().unwrap().view) {
+        there.screen_space_ambient_occlusion_texture = store.pictures.as_ref().unwrap().out.clone();
     }
+}
+
+/// The bind group keeps the texture. Bevy must never reuse it as an R16Float output, even on an inactive camera.
+fn take_back(store: Res<Store>, mut commands: Commands) {
+    commands.entity(store.now.as_ref().unwrap().view).remove::<(
+        ScreenSpaceAmbientOcclusion,
+        ScreenSpaceAmbientOcclusionResources,
+        SsaoPipelineId,
+        SsaoBindGroups,
+    )>();
 }
 
 #[allow(clippy::too_many_arguments)]
