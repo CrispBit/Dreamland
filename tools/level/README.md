@@ -57,6 +57,9 @@ The story listens for some too.
   attribute called `mix` (red dirt, green fallen leaves, blue stones, black grass). Meshes called `turf...` throw no shadow.
 - Lamps throw no shadow unless you tick *Shadow* on them. Shadows are dear: one sun and a lamp or two.
 - *Custom Distance* on a lamp is how far it reaches.
+- Under *Light and air*, *Ray fill* sets how much ambient light stays when ray tracing adds bounced light.
+  Leave it at `-1` to follow the sky (Plain `0.4`, Storm `0.55`, Day `0.75`), or choose a value from `0` to `1`.
+  It has no effect when ray tracing is off.
 - `start`, and the spots Exits and Resets lead to, must be free to stand on.
 - On a battle stage, a mesh inside a Platform's circle and up to 2.5 m under it fades with it when it hides a fighter.
   Stages also show up in the menu, under Stage.

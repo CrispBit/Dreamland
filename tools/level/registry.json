@@ -5,8 +5,8 @@
     "modulePath": "alloc::string",
     "reflectTypes": [
       "Deserialize",
-      "Serialize",
-      "Default"
+      "Default",
+      "Serialize"
     ],
     "shortPath": "String",
     "type": "string",
@@ -16,8 +16,8 @@
     "kind": "Value",
     "reflectTypes": [
       "Deserialize",
-      "Serialize",
-      "Default"
+      "Default",
+      "Serialize"
     ],
     "shortPath": "bool",
     "type": "boolean",
@@ -41,8 +41,8 @@
       }
     },
     "reflectTypes": [
-      "Default",
-      "Component"
+      "Component",
+      "Default"
     ],
     "required": [
       "who",
@@ -121,6 +121,11 @@
           "$ref": "#/$defs/alloc::string::String"
         }
       },
+      "ray_fill": {
+        "type": {
+          "$ref": "#/$defs/f32"
+        }
+      },
       "reflections": {
         "type": {
           "$ref": "#/$defs/f32"
@@ -133,8 +138,8 @@
       }
     },
     "reflectTypes": [
-      "Default",
-      "Component"
+      "Component",
+      "Default"
     ],
     "required": [
       "sky",
@@ -142,6 +147,7 @@
       "ambient",
       "ambient_brightness",
       "reflections",
+      "ray_fill",
       "fog",
       "music",
       "bottom"
@@ -173,8 +179,8 @@
       }
     },
     "reflectTypes": [
-      "Default",
-      "Component"
+      "Component",
+      "Default"
     ],
     "required": [
       "turn",
@@ -203,8 +209,8 @@
       }
     },
     "reflectTypes": [
-      "Default",
-      "Component"
+      "Component",
+      "Default"
     ],
     "required": [
       "level",
@@ -220,8 +226,8 @@
     "kind": "Struct",
     "modulePath": "dreamland_engine::level::part",
     "reflectTypes": [
-      "Default",
-      "Component"
+      "Component",
+      "Default"
     ],
     "shortPath": "Ground",
     "type": "object",
@@ -233,8 +239,8 @@
     "kind": "Struct",
     "modulePath": "dreamland_engine::level::part",
     "reflectTypes": [
-      "Default",
-      "Component"
+      "Component",
+      "Default"
     ],
     "shortPath": "Hidden",
     "type": "object",
@@ -253,8 +259,8 @@
       }
     },
     "reflectTypes": [
-      "Default",
-      "Component"
+      "Component",
+      "Default"
     ],
     "required": [
       "event"
@@ -281,8 +287,8 @@
       }
     },
     "reflectTypes": [
-      "Default",
-      "Component"
+      "Component",
+      "Default"
     ],
     "required": [
       "radius",
@@ -305,8 +311,8 @@
       }
     },
     "reflectTypes": [
-      "Default",
-      "Component"
+      "Component",
+      "Default"
     ],
     "required": [
       "spot"
@@ -328,8 +334,8 @@
       }
     },
     "reflectTypes": [
-      "Default",
-      "Component"
+      "Component",
+      "Default"
     ],
     "required": [
       "radius"
@@ -377,8 +383,8 @@
       }
     },
     "reflectTypes": [
-      "Default",
-      "Component"
+      "Component",
+      "Default"
     ],
     "required": [
       "wall_jump",
@@ -395,8 +401,8 @@
     "kind": "Struct",
     "modulePath": "dreamland_engine::level::part",
     "reflectTypes": [
-      "Default",
-      "Component"
+      "Component",
+      "Default"
     ],
     "shortPath": "Spot",
     "type": "object",
@@ -435,8 +441,8 @@
       }
     },
     "reflectTypes": [
-      "Default",
-      "Component"
+      "Component",
+      "Default"
     ],
     "required": [
       "radius",
@@ -467,8 +473,8 @@
       }
     },
     "reflectTypes": [
-      "Default",
-      "Component"
+      "Component",
+      "Default"
     ],
     "required": [
       "event",
@@ -482,8 +488,8 @@
     "kind": "Value",
     "reflectTypes": [
       "Deserialize",
-      "Serialize",
-      "Default"
+      "Default",
+      "Serialize"
     ],
     "shortPath": "f32",
     "type": "float",
@@ -513,8 +519,8 @@
     },
     "reflectTypes": [
       "Deserialize",
-      "Serialize",
-      "Default"
+      "Default",
+      "Serialize"
     ],
     "required": [
       "x",

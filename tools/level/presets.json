@@ -21,6 +21,7 @@
       "bottom": -14.0,
       "fog": 120.0,
       "music": "jungle",
+      "ray_fill": -1.0,
       "reflections": 1500.0,
       "sky": "Day"
     }

@@ -56,9 +56,10 @@ impl Default for Rays {
 }
 
 fn suit(places: Res<Places>, mut cam: Query<&mut Rays>) {
-    let want = match places.air().sky {
-        Sky::Plain => Rays::default(),
-        _ => Rays { reach: 4.0, share: 0.55 },
+    let air = places.air();
+    let want = Rays {
+        reach: if air.sky == Sky::Plain { 2.0 } else { 4.0 },
+        share: air.ray_fill(),
     };
     cam.iter_mut().for_each(|mut r| {
         r.set_if_neq(want);
@@ -1190,6 +1191,31 @@ fn trace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_level_can_override_sky_fill() {
+        use crate::level::part::Air;
+        let mut air: Air = serde_json::from_str(r#"{"sky":"Day"}"#).unwrap();
+        assert_eq!(air.ray_fill(), 0.75);
+        air.sky = Sky::Plain;
+        assert_eq!(air.ray_fill(), 0.4);
+        air.sky = Sky::Storm;
+        assert_eq!(air.ray_fill(), 0.55);
+        for fill in [0.0, 0.63, 1.0] {
+            air.ray_fill = fill;
+            let saved: Air = serde_json::from_value(serde_json::to_value(&air).unwrap()).unwrap();
+            assert_eq!(saved.ray_fill(), fill);
+        }
+        for fill in [-0.1, 1.1] {
+            air.ray_fill = fill;
+            assert_eq!(air.ray_fill(), 0.55);
+            let level = crate::level::Level {
+                air: air.clone(),
+                ..default()
+            };
+            assert!(level.check().iter().any(|error| error.contains("Ray fill")));
+        }
+    }
 
     fn unfold(p: u32) -> Vec3 {
         let half = |x: u32| (x as u16 as i16) as f32 / 32767.0;

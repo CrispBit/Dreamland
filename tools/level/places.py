@@ -259,7 +259,7 @@ def outside():
     light("room_lamp", "POINT", h + Vector((.6, 2.0, -3.6)), 32_000, (1, .74, .46), 4.2)
     light("porch_lamp", "POINT", h + Vector((-.6, 2.2, -2.2)), 60_000, (1, .76, .5), 7)
     light("sun", "SUN", (9, 14, 11), 19_500, (1, .91, .76), shadow=True, toward=(0, 0, 0))
-    put(scene, "Air", sky="Day", fog=170.0)
+    put(scene, "Air", sky="Day", ambient_brightness=600.0, fog=170.0)
     heights(notes["fields"])
 
 

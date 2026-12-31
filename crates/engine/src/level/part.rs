@@ -200,6 +200,7 @@ pub struct Air {
     pub ambient_brightness: f32,
     /// How much the sky lights things and shows in metal.
     pub reflections: f32,
+    pub ray_fill: f32,
     /// How far you can see, in metres. 0 for no fog.
     pub fog: f32,
     /// The loop in `assets/music` to play, without its ending.
@@ -216,9 +217,24 @@ impl Default for Air {
             ambient: Vec3::new(0.80, 0.90, 1.0),
             ambient_brightness: 130.0,
             reflections: 1500.0,
+            ray_fill: -1.0,
             fog: 120.0,
             music: "jungle".into(),
             bottom: -14.0,
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Air {
+    pub(crate) fn ray_fill(&self) -> f32 {
+        if (0.0..=1.0).contains(&self.ray_fill) {
+            return self.ray_fill;
+        }
+        match self.sky {
+            Sky::Plain => 0.4,
+            Sky::Storm => 0.55,
+            Sky::Day => 0.75,
         }
     }
 }

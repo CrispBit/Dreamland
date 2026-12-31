@@ -18,6 +18,9 @@ impl Level {
         if !self.lights.iter().any(|l| l.power > 0.0) {
             out.push("there is no light in it".into());
         }
+        if self.air.ray_fill != -1.0 && !(0.0..=1.0).contains(&self.air.ray_fill) {
+            out.push("Ray fill must be -1 for automatic or between 0 and 1".into());
+        }
         if !["", "main-menu", "fight"].contains(&self.air.music.as_str())
             && !load::assets().join(format!("music/{}.ogg", self.air.music)).exists()
         {
