@@ -36,7 +36,9 @@ pub fn plugin(app: &mut App) {
         );
     #[cfg(not(target_arch = "wasm32"))]
     if !app.world().contains_resource::<crate::shoot::Plan>() {
-        app.add_systems(PreStartup, splash).add_systems(Update, reveal);
+        app.add_systems(PreStartup, splash)
+            .add_systems(First, show_window.run_if(resource_added::<FirstPicture>))
+            .add_systems(Update, reveal);
         app.sub_app_mut(bevy::render::RenderApp).add_systems(
             bevy::render::ExtractSchedule,
             first_picture.before(bevy::ui_render::RenderUiSystems::ExtractCameraViews),
@@ -45,13 +47,23 @@ pub fn plugin(app: &mut App) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Resource)]
+struct FirstPicture;
+
+// Winit applies visibility in Last. Changing it during extraction instead leaves Windows waiting
+// for a redraw from a window that is still hidden.
+#[cfg(not(target_arch = "wasm32"))]
+fn show_window(mut window: Single<&mut Window, With<bevy::window::PrimaryWindow>>) {
+    window.visible = true;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn first_picture(
     mut world: ResMut<bevy::render::MainWorld>,
     phases: Res<bevy::render::render_phase::ViewSortedRenderPhases<bevy::ui_render::TransparentUi>>,
     cache: Res<bevy::render::render_resource::PipelineCache>,
-    mut shown: Local<bool>,
 ) {
-    if *shown {
+    if world.contains_resource::<FirstPicture>() {
         return;
     }
     // Look at the last picture before Bevy clears the draw list. On a cold start the UI shader can take several frames.
@@ -63,10 +75,7 @@ fn first_picture(
     {
         return;
     }
-    for mut window in world.query::<&mut Window>().iter_mut(&mut world) {
-        window.visible = true;
-    }
-    *shown = true;
+    world.insert_resource(FirstPicture);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
