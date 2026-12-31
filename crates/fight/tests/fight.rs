@@ -1697,8 +1697,31 @@ fn only_a_recent_flick_smashes() {
             let mut w = open(T2);
             run(&mut w, delay, |_| [Input::new(axis, Vec2::ZERO, 0), NONE]);
             w.step([Input::new(axis, Vec2::ZERO, b::ATTACK), NONE]);
-            let m = if delay < window { smash } else { tilt };
+            let m = if delay > 0 && smash == ForwardSmash {
+                DashAttack
+            } else if delay < window {
+                smash
+            } else {
+                tilt
+            };
             assert_eq!(w.fighters[0].action, Action::Attack { m, air: false }, "{axis} + {delay}");
+        }
+    }
+}
+
+#[test]
+fn attacking_forward_out_of_a_dash_or_run_lunges_unless_a_tilt_or_c_stick_attack_was_requested() {
+    for delay in [1, 6, 10, 15] {
+        for (buttons, c, want) in [
+            (b::ATTACK, Vec2::ZERO, Move::DashAttack),
+            (b::ATTACK | b::TILT, Vec2::ZERO, Move::ForwardTilt),
+            (0, Vec2::X, Move::ForwardSmash),
+        ] {
+            let mut w = open(T2);
+            let go = Input::new(w.line, Vec2::ZERO, 0);
+            run(&mut w, delay, |_| [go, NONE]);
+            w.step([Input::new(w.line, c, buttons), NONE]);
+            assert_eq!(w.fighters[0].action, Action::Attack { m: want, air: false }, "delay {delay}");
         }
     }
 }

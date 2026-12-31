@@ -65,7 +65,7 @@ pub const UP: f32 = 0.6;
 const HARD: f32 = 0.8;
 const VERTICAL: u16 = 4;
 const SIDE: u16 = 6;
-/// Release the stick and attack before the first dash turn for a dash attack.
+/// A neutral press still lunges this early in a dash.
 const DASH_HIT: u16 = DASH_LEAST - 1;
 const FLAIL_WORTH: f32 = 0.2;
 /// Frames a light hit leaves someone open for who was lying down.
@@ -607,6 +607,7 @@ impl Fighter {
         }
     }
 
+    /// Whether a dash attack still comes out with the stick released.
     pub fn can_dash_attack(&self) -> bool {
         self.action == Action::Dash && self.frame < DASH_HIT
     }
@@ -630,6 +631,8 @@ impl Fighter {
             if hard { UpSmash } else { UpTilt }
         } else if self.up < -UP.min(side) || self.input.held(b::DOWN) {
             if hard { DownSmash } else { DownTilt }
+        } else if !light && matches!(self.action, Action::Dash | Action::Run) && stick.dot(self.facing) > GO {
+            DashAttack
         } else if side > 0.3 {
             if !light && side > HARD && self.side_flick < SIDE {
                 ForwardSmash

@@ -546,7 +546,7 @@ pub fn all() -> Vec<Lesson> {
             gap: 2.4,
             ..lesson(
                 "Quick attacks",
-                "Hold a direction to tilt. Tap a dash, let go and attack right away to lunge. Wait a little to jab instead.",
+                "Hold Walk to tilt. For a dash attack, start running and press attack while holding forward.",
                 vec![
                     step("Jab", "Attack", |l, _| l.hit(Move::Jab1), |l, _| l.up_to(1.2, l.tap(Act::Attack))),
                     step(
@@ -579,7 +579,7 @@ pub fn all() -> Vec<Lesson> {
                         |l, _| l.hit(Move::DownTilt),
                         |l, _| l.up_to(1.2, l.light(Act::Down)),
                     ),
-                    step("Dash attack", "to > Attack", |l, _| l.hit(Move::DashAttack), dash_attack),
+                    step("Dash attack", "to_ > Attack", |l, _| l.hit(Move::DashAttack), dash_attack),
                 ],
             )
         },
@@ -977,9 +977,9 @@ pub fn all() -> Vec<Lesson> {
             percent: [0.0, 35.0],
             ..lesson(
                 "Longer string",
-                "A dash attack that lands leaves time for a grab.",
+                "Hold forward, then attack once the dash starts. Grab as soon as the hit lands.",
                 vec![
-                    step("Dash attack", "to > Attack", |l, _| l.hit(Move::DashAttack), dash_attack),
+                    step("Dash attack", "to_ > Attack", |l, _| l.hit(Move::DashAttack), dash_attack),
                     step(
                         "Down throw",
                         "Grab > Down",
@@ -1158,7 +1158,14 @@ fn dash_attack(l: &Look, _: &Memo) -> Held {
     let f = l.me();
     let to = l.to();
     match f.action {
-        Action::Dash if f.can_dash_attack() && f.facing.dot(to) > 0.0 && to.length() < 2.35 => l.tap(Act::Attack),
+        Action::Dash | Action::Run if f.facing.dot(to) > 0.0 => {
+            let forward = l.go(to);
+            if to.length() < 2.35 {
+                forward.and(l.tap(Act::Attack))
+            } else {
+                forward
+            }
+        }
         Action::Idle | Action::Walk if l.foe().action == Action::Idle => match to.length() {
             gap if gap > 3.0 => l.go(to).with(Act::Tilt),
             gap if gap < 2.0 => l.go(-to).with(Act::Tilt),
