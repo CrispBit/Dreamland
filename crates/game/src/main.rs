@@ -277,7 +277,6 @@ fn main() {
     let window = Window {
         title: "Dreamland".into(),
         visible: cfg!(target_arch = "wasm32"),
-        mode: graphics::first_mode(),
         // On a web page: this one, as large as the page lets it be.
         canvas: Some("#dreamland".into()),
         fit_canvas_to_parent: true,

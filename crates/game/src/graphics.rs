@@ -96,19 +96,6 @@ impl Display {
     }
 }
 
-/// How the window begins, so that it is not first small and then large. `--window` starts in one.
-pub fn first_mode() -> WindowMode {
-    if cfg!(target_arch = "wasm32") || std::env::args().any(|a| a == "--window") {
-        return WindowMode::Windowed;
-    }
-    match read().map(|r| r.2).unwrap_or_default() {
-        // There is no saying yet which screen it will be on.
-        Display::Borderless => WindowMode::BorderlessFullscreen(MonitorSelection::Primary),
-        Display::Exclusive => WindowMode::Fullscreen(MonitorSelection::Primary, VideoModeSelection::Current),
-        Display::Window => WindowMode::Windowed,
-    }
-}
-
 #[derive(Resource, Default)]
 struct Saved(Quality, Shake, Display);
 
@@ -501,6 +488,7 @@ fn keep(
     if let Some(mut eye) = eye {
         eye.steady = shake.0;
     }
+    // At the first PostUpdate the window has a monitor, but the splash has not shown it yet.
     if full.is_changed() && !cfg!(target_arch = "wasm32") {
         let mode = full.mode();
         for mut w in screen.iter_mut().filter(|w| w.mode != mode) {
@@ -709,6 +697,41 @@ mod tests {
         app.world_mut().remove_resource::<Graphics>();
         app.update();
         assert_eq!(*app.world().resource::<Quality>(), HIGH);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_hidden_window_takes_the_chosen_mode_before_it_is_shown() {
+        for (saved, expected) in [
+            (None, WindowMode::BorderlessFullscreen(MonitorSelection::Current)),
+            (Some(Display::Window), WindowMode::Windowed),
+            (
+                Some(Display::Exclusive),
+                WindowMode::Fullscreen(MonitorSelection::Current, VideoModeSelection::Current),
+            ),
+        ] {
+            let mut app = App::new();
+            app.init_resource::<Quality>()
+                .init_resource::<Pending>()
+                .init_resource::<Shake>()
+                .init_resource::<Saved>()
+                .insert_resource(saved.unwrap_or_default())
+                .add_systems(PostUpdate, keep);
+            let id = app
+                .world_mut()
+                .spawn((
+                    PrimaryWindow,
+                    Window {
+                        visible: false,
+                        ..default()
+                    },
+                ))
+                .id();
+            app.update();
+            let window = app.world().get::<Window>(id).unwrap();
+            assert!(!window.visible);
+            assert_eq!(window.mode, expected);
+        }
     }
 
     #[test]

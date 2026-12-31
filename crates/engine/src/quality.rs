@@ -282,6 +282,8 @@ fn switch(
             #[cfg(feature = "dlss")]
             Edges::Dlss(points) => {
                 use bevy::anti_alias::dlss::DlssPerfQualityMode as Mode;
+                // NGX clears the output image with vkCmdClearColorImage.
+                e.insert(bevy::camera::CameraMainTextureUsages::default().with(bevy::render::render_resource::TextureUsages::COPY_DST));
                 e.insert(bevy::anti_alias::dlss::Dlss::<bevy::anti_alias::dlss::DlssSuperResolutionFeature> {
                     perf_quality_mode: match points {
                         Dlaa::Native => Mode::Dlaa,
@@ -417,6 +419,7 @@ fn cut(
 #[allow(clippy::too_many_arguments)]
 fn fit(
     quality: Res<Quality>,
+    dlss: Res<Dlss>,
     picture: Option<ResMut<Picture>>,
     cam: Single<(Entity, &RenderTarget, &mut Camera), With<Camera3d>>,
     pages: Query<(), With<Opaque>>,
@@ -433,7 +436,8 @@ fn fit(
             .map_or_else(RenderTarget::default, |t| RenderTarget::Image(t.0.clone().into()))
     };
     let (world, target, mut camera) = cam.into_inner();
-    let visible = pages.is_empty();
+    // Bevy destroys the DLSS context when a camera goes inactive, even for one menu frame.
+    let visible = pages.is_empty() || matches!(quality.edges.here(*dlss), Edges::Dlss(_));
     if camera.is_active != visible {
         camera.is_active = visible;
         for (_, mut v) in &mut shown {
@@ -605,10 +609,25 @@ mod tests {
     }
 
     #[test]
+    fn a_full_page_keeps_the_dlss_camera_alive() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<Quality>()
+            .insert_resource(Dlss(true))
+            .add_systems(PostUpdate, fit);
+        let world = app.world_mut().spawn((Camera3d::default(), IsDefaultUiCamera)).id();
+        app.world_mut().spawn(Opaque);
+        app.update();
+        assert!(app.world().get::<Camera>(world).unwrap().is_active);
+        assert!(app.world().get::<IsDefaultUiCamera>(world).is_some());
+    }
+
+    #[test]
     fn a_full_page_pauses_only_the_world_even_when_resolution_changes_under_it() {
         let mut app = App::new();
         app.init_resource::<Assets<Image>>()
             .init_resource::<Quality>()
+            .init_resource::<Dlss>()
             .add_systems(PostUpdate, fit);
         let world = app.world_mut().spawn((Camera3d::default(), IsDefaultUiCamera)).id();
         for lines in [540, 0] {
