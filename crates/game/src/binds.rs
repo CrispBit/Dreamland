@@ -119,12 +119,6 @@ pub struct Binds {
     pub key_tilt: bool,
     #[serde(default)]
     pub pad_tilt: [bool; 2],
-    #[serde(default)]
-    box_layout: bool,
-    #[serde(default)]
-    other_desk: BTreeMap<Act, Desk>,
-    #[serde(default)]
-    other_tilt: bool,
 }
 
 type Of<T> = (Act, &'static [T]);
@@ -132,30 +126,25 @@ type Of<T> = (Act, &'static [T]);
 /// So many keys or buttons at most are a shield, on each set of controls.
 const SHIELDS: usize = 2;
 
-fn keyboard(box_layout: bool) -> [(Act, KeyCode); 14] {
+const KEYS: [Of<KeyCode>; 14] = {
     use KeyCode as K;
-    let (attack, special, grab) = if box_layout {
-        (K::KeyN, K::Semicolon, K::KeyU)
-    } else {
-        (K::KeyU, K::KeyO, K::Semicolon)
-    };
     [
-        (Act::Up, K::KeyW),
-        (Act::Down, K::KeyS),
-        (Act::Left, K::KeyA),
-        (Act::Right, K::KeyD),
-        (Act::Attack, attack),
-        (Act::Special, special),
-        (Act::Jump, K::Space),
-        (Act::Shield, K::ShiftLeft),
-        (Act::Grab, grab),
-        (Act::CUp, K::KeyI),
-        (Act::CDown, K::KeyK),
-        (Act::CLeft, K::KeyJ),
-        (Act::CRight, K::KeyL),
-        (Act::Tilt, K::KeyC),
+        (Act::Up, &[K::Enter]),
+        (Act::Down, &[K::KeyE]),
+        (Act::Left, &[K::KeyW]),
+        (Act::Right, &[K::KeyF]),
+        (Act::Attack, &[K::AltRight]),
+        (Act::Special, &[K::Semicolon]),
+        (Act::Jump, &[K::BracketLeft, K::Minus]),
+        (Act::Shield, &[K::KeyA, K::KeyP]),
+        (Act::Grab, &[K::BracketRight]),
+        (Act::CUp, &[K::Period]),
+        (Act::CDown, &[K::Space]),
+        (Act::CLeft, &[K::Comma]),
+        (Act::CRight, &[K::Slash]),
+        (Act::Tilt, &[K::KeyV]),
     ]
-}
+};
 
 const MOUSE: [Of<MouseButton>; 2] = [(Act::Attack, &[MouseButton::Left]), (Act::Special, &[MouseButton::Right])];
 
@@ -187,10 +176,10 @@ const CUBE: [Of<GamepadButton>; 7] = {
     ]
 };
 
-fn desk(box_layout: bool) -> BTreeMap<Act, Desk> {
+fn desk() -> BTreeMap<Act, Desk> {
     let mut desk = BTreeMap::<Act, Desk>::new();
-    for (a, k) in keyboard(box_layout) {
-        desk.entry(a).or_default().keys.push(k);
+    for (a, keys) in KEYS {
+        desk.entry(a).or_default().keys = keys.to_vec();
     }
     for (a, m) in MOUSE {
         desk.entry(a).or_default().mouse = m.to_vec();
@@ -206,10 +195,7 @@ fn controller(cube: bool) -> BTreeMap<Act, Vec<GamepadButton>> {
 impl Default for Binds {
     fn default() -> Self {
         Self {
-            desk: desk(false),
-            other_desk: desk(true),
-            box_layout: false,
-            other_tilt: false,
+            desk: desk(),
             pads: [controller(false), controller(true)],
             cube: false,
             swap: false,
@@ -251,23 +237,13 @@ impl Binds {
         if pad { self.pad_tilt[self.cube as usize] } else { self.key_tilt }
     }
 
-    pub fn keyboard_name(&self) -> &'static str {
-        if self.box_layout { "Box" } else { "Simple" }
-    }
-
-    pub fn switch_keys(&mut self) {
-        self.box_layout = !self.box_layout;
-        std::mem::swap(&mut self.desk, &mut self.other_desk);
-        std::mem::swap(&mut self.key_tilt, &mut self.other_tilt);
-    }
-
     /// Restore only the layout in use.
     pub fn reset(&mut self, pad: bool) {
         if pad {
             self.pads[self.cube as usize] = controller(self.cube);
             self.pad_tilt[self.cube as usize] = false;
         } else {
-            self.desk = desk(self.box_layout);
+            self.desk = desk();
             self.key_tilt = false;
         }
     }
@@ -279,9 +255,9 @@ impl Binds {
         }
         let buttons = if self.cube { &CUBE } else { &PAD };
         let keys = self.key_tilt
-            || keyboard(self.box_layout)
+            || KEYS
                 .into_iter()
-                .any(|(a, k)| self.keys(a) != [k] || self.mouse(a) != usual(&MOUSE, a));
+                .any(|(a, k)| self.keys(a) != k || self.mouse(a) != usual(&MOUSE, a));
         let pad = self.c_tilt(true) || Act::ALL.into_iter().any(|a| self.pad(a) != usual(buttons, a));
         (keys, pad)
     }
@@ -424,10 +400,7 @@ impl Binds {
     fn read(text: &str) -> Result<Self, String> {
         let mut b: Self = ron::from_str(text).map_err(|e| e.to_string())?;
         // Something newer than the file: its usual keys, if nothing else has them by now.
-        let (cube, mut usual) = (b.cube, Self::default());
-        if b.box_layout {
-            usual.switch_keys();
-        }
+        let (cube, usual) = (b.cube, Self::default());
         for i in [false, true] {
             b.cube = i;
             for a in Act::ALL {
@@ -442,8 +415,6 @@ impl Binds {
                     }
                 }
             }
-            b.switch_keys();
-            usual.switch_keys();
         }
         b.cube = cube;
         Ok(b)
@@ -551,7 +522,7 @@ mod tests {
     fn a_key_moves_to_whoever_gets_it_and_comes_off_again() {
         let mut b = Binds::default();
         for (p, was) in [
-            (Press::Key(KeyCode::KeyU), Act::Attack),
+            (Press::Key(KeyCode::AltRight), Act::Attack),
             (Press::Mouse(MouseButton::Right), Act::Special),
             (Press::Pad(GamepadButton::South), Act::Attack),
         ] {
@@ -582,47 +553,33 @@ mod tests {
     #[test]
     fn something_missing_gets_its_usual_keys_if_they_are_free() {
         let mut b = Binds::default();
-        b.give(Act::Jump, Press::Key(KeyCode::Semicolon));
+        b.give(Act::Jump, Press::Key(KeyCode::BracketRight));
         b.desk.remove(&Act::Grab);
         b.desk.remove(&Act::Special);
         let read = Binds::read(&ron::to_string(&b).unwrap()).unwrap();
         assert!(read.keys(Act::Grab).is_empty());
-        assert_eq!(read.keys(Act::Special), [KeyCode::KeyO]);
-        assert_eq!(read.of(Press::Key(KeyCode::Semicolon)), Some(Act::Jump));
+        assert_eq!(read.keys(Act::Special), [KeyCode::Semicolon]);
+        assert_eq!(read.of(Press::Key(KeyCode::BracketRight)), Some(Act::Jump));
     }
 
     #[test]
     fn old_smash_keys_keep_their_assignments() {
         let old = "(desk:{SmashLeft:(keys:[KeyI],mouse:[]),Attack:(keys:[KeyJ],mouse:[])},pads:({},{}),cube:false,swap:false)";
-        let mut b = Binds::read(old).unwrap();
+        let b = Binds::read(old).unwrap();
         assert_eq!(b.keys(Act::CLeft), [KeyCode::KeyI]);
         assert_eq!(b.of(Press::Key(KeyCode::KeyJ)), Some(Act::Attack));
         assert!(!b.key_tilt && !b.c_tilt(true));
-        b.switch_keys();
-        assert_eq!(b.keys(Act::Attack), [KeyCode::KeyN]);
     }
 
     #[test]
-    fn switching_and_resetting_leave_the_other_keyboard_alone() {
-        let mut b = Binds::default();
-        b.give(Act::Attack, Press::Key(KeyCode::KeyG));
-        b.key_tilt = true;
-        b.switch_keys();
-        assert_eq!(b.changed(), (false, false));
-        b.give(Act::Special, Press::Mouse(MouseButton::Middle));
-        b.give(Act::Jump, Press::Key(KeyCode::Space));
-        let mut b = Binds::read(&ron::to_string(&b).unwrap()).unwrap();
-        assert_eq!(b.fill("{Attack}"), "N / A");
-        assert!(b.keys(Act::Jump).is_empty());
-        assert_eq!(b.of(Press::Mouse(MouseButton::Middle)), Some(Act::Special));
-        b.reset(false);
-        assert_eq!(b.keys(Act::Jump), [KeyCode::Space]);
-        assert_eq!(b.keys(Act::Attack), [KeyCode::KeyN]);
-        assert_eq!(b.changed(), (false, false));
-        b.switch_keys();
+    fn the_active_custom_keyboard_survives_until_reset() {
+        let old =
+            "(desk:{Attack:(keys:[KeyG],mouse:[Left])},box_layout:true,other_desk:{},key_tilt:true,pads:({},{}),cube:false,swap:false)";
+        let mut b = Binds::read(old).unwrap();
+        assert_eq!(b.fill("{Attack}"), "G / A");
         assert!(b.key_tilt);
-        assert_eq!(b.keys(Act::Attack), [KeyCode::KeyU, KeyCode::KeyG]);
-        assert_eq!(b.of(Press::Mouse(MouseButton::Middle)), None);
+        b.reset(false);
+        assert_eq!(b, Binds::default());
     }
 
     #[test]
@@ -630,7 +587,7 @@ mod tests {
         let mut b = Binds::default();
         assert_eq!(
             b.fill("Move: {move}. Hit: {Attack}, {Jump}. Listen: {use}"),
-            "Move: WASD / left stick. Hit: U / A, Space / X. Listen: LMB / A"
+            "Move: Enter W E F / left stick. Hit: R Alt / A, [ / X. Listen: LMB / A"
         );
         b.clear(Act::Attack);
         b.give(Act::Attack, Press::Mouse(MouseButton::Left));
@@ -645,9 +602,6 @@ mod tests {
         let mut b = Binds::default();
         for i in [false, true] {
             b.cube = i;
-            if i {
-                b.switch_keys();
-            }
             for a in Act::ALL {
                 assert!(!b.keys(a).is_empty(), "{a:?}");
                 for p in b.all(a) {

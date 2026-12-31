@@ -440,13 +440,15 @@ pub mod tests {
 
     #[test]
     fn a_key_used_in_the_menu_does_nothing_in_the_fight() {
-        for attack in [KeyCode::KeyU, KeyCode::KeyN] {
+        for attack in [KeyCode::AltRight, KeyCode::KeyN] {
             let mut app = paused();
             if attack == KeyCode::KeyN {
-                app.world_mut().resource_mut::<Binds>().switch_keys();
-                press(&mut app, KeyCode::KeyU);
-                assert!(open(&app), "grab must not confirm");
+                app.world_mut()
+                    .resource_mut::<Binds>()
+                    .give(crate::binds::Act::Attack, crate::binds::Press::Key(attack));
             }
+            press(&mut app, KeyCode::BracketRight);
+            assert!(open(&app), "grab must not confirm");
             key(&mut app, attack, true);
             assert!(!open(&app));
             assert!(!app.world().resource::<Controls>().peek().held(b::ATTACK));

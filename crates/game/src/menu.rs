@@ -247,10 +247,10 @@ pub fn typed(keys: &ButtonInput<KeyCode>, binds: &Binds) -> Held {
     let mut held = Held::default();
     for &key in keys.get_just_pressed() {
         let act = match key {
-            K::ArrowLeft | K::KeyA => Some(Act::Left),
-            K::ArrowRight | K::KeyD => Some(Act::Right),
-            K::ArrowUp | K::KeyW => Some(Act::Up),
-            K::ArrowDown | K::KeyS => Some(Act::Down),
+            K::ArrowLeft => Some(Act::Left),
+            K::ArrowRight => Some(Act::Right),
+            K::ArrowUp => Some(Act::Up),
+            K::ArrowDown => Some(Act::Down),
             K::Enter | K::Space => Some(Act::Attack),
             K::KeyQ | K::Escape | K::Backspace | K::Delete => None,
             _ => binds.of(Press::Key(key)),

@@ -231,9 +231,8 @@ fn work(
         let clear = matches!(click, Some(Click::Clear(_)))
             || keys.any_just_pressed([KeyCode::Backspace, KeyCode::Delete])
             || pads.iter().any(|p| p.just_pressed(GamepadButton::West));
-        // These have two sides.
         let at = rows[page.row];
-        go |= x != 0 && matches!(at, Row::CStick(_) | Row::Swap | Row::Keys | Row::Pad);
+        go |= x != 0 && matches!(at, Row::CStick(_) | Row::Swap | Row::Pad);
         if go {
             sounds.write(Play::new("menu_ok"));
             page.said.clear();
@@ -255,11 +254,10 @@ fn work(
                 binds.pad_tilt[i] = !binds.pad_tilt[i];
             }
             Row::Swap if go => binds.swap = !binds.swap,
-            Row::Keys | Row::Pad if clear => {
+            Row::Keys | Row::Pad if clear || at == Row::Keys && go => {
                 binds.reset(at == Row::Pad);
                 page.said = "Back to how it was at first".into();
             }
-            Row::Keys if go => binds.switch_keys(),
             Row::Pad if go => binds.cube = !binds.cube,
             Row::Done if go => {
                 shown.iter().for_each(|e| commands.entity(e).despawn());
@@ -552,14 +550,10 @@ fn list(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
                 }
                 .into(),
             ),
-            Row::Keys => {
-                let layout = b.keyboard_name();
-                let name = match b.keys(Act::Attack).first() {
-                    Some(k) => format!("{layout}: {} to attack", key_name(*k)),
-                    None => layout.into(),
-                };
-                ("Keyboard", said(&name, changed.0))
-            }
+            Row::Keys => (
+                "Keyboard",
+                if changed.0 { "Custom: restore recommended" } else { "Recommended" }.into(),
+            ),
             Row::Pad => ("Controller", said(if b.cube { "GameCube" } else { "Standard" }, changed.1)),
             Row::Done => ("Done", String::new()),
         };
@@ -907,7 +901,9 @@ fn words(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
         format!(
             "Press a key or button for \u{201c}{act}\u{201d}, or click one. Press one it has to take it off.    Esc / Start: never mind"
         )
-    } else if matches!(rows()[page.row], Row::Keys | Row::Pad) {
+    } else if rows()[page.row] == Row::Keys {
+        "Enter / A: restore recommended keyboard and mouse controls      Esc / B: back".into()
+    } else if rows()[page.row] == Row::Pad {
         "Enter / A: switch layout      Backspace / X: reset this layout      Esc / B: back".into()
     } else {
         "Click a key to change it      Enter / A: change this line      Backspace / X: take all off      Esc / B: back".into()
@@ -986,11 +982,16 @@ mod tests {
                 app.update();
                 app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
             };
-            press(&mut app, KeyCode::Enter);
-            assert_eq!(app.world().resource::<Binds>().keys(Act::Attack), [KeyCode::KeyN]);
             press(&mut app, KeyCode::ArrowLeft);
             assert_eq!(app.world().resource::<Binds>().of(Press::Key(KeyCode::KeyG)), Some(Act::Jump));
-            press(&mut app, KeyCode::Backspace);
+            press(
+                &mut app,
+                if out == KeyCode::Escape {
+                    KeyCode::Backspace
+                } else {
+                    KeyCode::Enter
+                },
+            );
             assert_eq!(*app.world().resource::<Binds>(), Binds::default());
             let row = find(row);
             app.world_mut().resource_mut::<Pads>().row = row;
@@ -1042,7 +1043,7 @@ mod tests {
         click(&mut app, key(KeyCode::Space));
         click(&mut app, Click::Off);
         assert!(app.world().resource::<Pads>().pick.is_none());
-        assert_eq!(of(&app, KeyCode::Space), Some(Act::Jump));
+        assert_eq!(of(&app, KeyCode::Space), Some(Act::CDown));
         let row = |r| Click::Row(rows().iter().position(|x| *x == r).unwrap());
         click(&mut app, row(Row::CStick(true)));
         click(&mut app, row(Row::Pad));
@@ -1054,9 +1055,8 @@ mod tests {
         click(&mut app, row(Row::Keys));
         let binds = app.world().resource::<Binds>();
         assert!(!binds.key_tilt && binds.c_tilt(true));
-        assert_eq!(of(&app, KeyCode::KeyN), Some(Act::Attack));
-        click(&mut app, row(Row::Keys));
-        assert!(app.world().resource::<Binds>().key_tilt);
+        assert_eq!(of(&app, KeyCode::AltRight), Some(Act::Attack));
+        assert_eq!(of(&app, KeyCode::KeyH), None);
         // The list still works the other way round.
         let i = nth(Act::Shield);
         click(&mut app, Click::Row(i));

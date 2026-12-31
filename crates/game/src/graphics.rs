@@ -122,7 +122,7 @@ fn whole(text: &str) -> Option<(Quality, Shake, Display)> {
 /// F11 and Alt+Enter, as everywhere, whatever is on the screen.
 #[cfg(not(target_arch = "wasm32"))]
 fn toggle(mut keys: ResMut<ButtonInput<KeyCode>>, mut display: ResMut<Display>, mut last: Local<Display>) {
-    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]) && keys.just_pressed(KeyCode::Enter);
+    let alt = keys.pressed(KeyCode::AltLeft) && keys.just_pressed(KeyCode::Enter);
     if alt {
         // It is not also for the menu.
         keys.clear_just_pressed(KeyCode::Enter);
@@ -675,6 +675,20 @@ fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn up_attack_does_not_toggle_fullscreen() {
+        for (alt, expected) in [(KeyCode::AltRight, Display::Borderless), (KeyCode::AltLeft, Display::Window)] {
+            let mut keys = ButtonInput::default();
+            keys.press(alt);
+            keys.press(KeyCode::Enter);
+            let mut app = App::new();
+            app.insert_resource(keys).init_resource::<Display>().add_systems(PreUpdate, toggle);
+            app.update();
+            assert_eq!(*app.world().resource::<Display>(), expected);
+        }
+    }
 
     #[test]
     fn only_the_last_choice_reaches_the_renderer_on_timeout_or_close() {
