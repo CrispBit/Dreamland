@@ -1178,6 +1178,7 @@ impl Fighter {
                 }
                 self.events.push(Cue::Brake);
             }
+            self.eat(b::SHIELD);
             self.set(Action::Shield);
             return true;
         }

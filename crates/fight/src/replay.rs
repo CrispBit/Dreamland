@@ -6,7 +6,7 @@ use crate::{Input, Kind, World};
 
 const MAGIC: &[u8; 4] = b"DLR3";
 /// Raise this whenever frame data or rules change: old inputs no longer give the old fight.
-pub const RULES: u32 = 38;
+pub const RULES: u32 = 39;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Replay {

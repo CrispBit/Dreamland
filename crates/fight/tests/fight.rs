@@ -427,6 +427,41 @@ fn a_shield_out_of_a_run_faces_the_way_the_stick_is_held() {
 }
 
 #[test]
+fn jumping_after_a_shield_pivot_needs_a_new_press_to_wavedash() {
+    for steps in [5, 15] {
+        let mut pivot = World::new(T2);
+        let back = -pivot.line;
+        run(&mut pivot, steps, |_| [Input::new(-back, Vec2::ZERO, 0), NONE]);
+        pivot.step([Input::new(back, Vec2::ZERO, b::SHIELD), NONE]);
+        assert_eq!((pivot.fighters[0].action, pivot.fighters[0].facing), (Action::Shield, back));
+
+        for held in [0, b::SHIELD] {
+            for dodge in [false, true] {
+                let mut w = pivot.clone();
+                w.step([press(held | b::JUMP), NONE]);
+                let squat = w.fighters[0].stats().jump_squat;
+                for frame in 1..=squat + 1 {
+                    let buttons = if dodge && frame == squat {
+                        if held == 0 { b::SHIELD } else { held | b::RESHIELD }
+                    } else {
+                        held
+                    };
+                    w.step([Input::new(back, Vec2::ZERO, buttons), NONE]);
+                }
+                let f = &w.fighters[0];
+                if dodge {
+                    assert_eq!(f.action, Action::Land { lag: 10 });
+                    assert!(flat(f.vel).dot(back) > 0.0);
+                } else {
+                    assert_eq!(f.action, Action::Air);
+                    assert!(f.vel.y > 0.0);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn attack_out_of_a_shield_is_a_grab() {
     // Standing, and out of a run that the shield stops.
     for run_up in [0, 8] {
@@ -791,6 +826,23 @@ fn a_worn_out_flyer_fights_on_foot() {
     (f.spent, f.lift, f.grounded, f.action) = (true, 0.0, true, Action::Idle);
     let ev = run(&mut w, 30, |i| [NONE, press(if i == 2 { b::ATTACK } else { 0 })]);
     assert!(hit(&ev, 0) && w.fighters[1].grounded);
+}
+
+#[test]
+fn a_double_jump_turns_once_in_the_direction_of_travel() {
+    for way in [-1.0, 0.0, 1.0] {
+        let mut w = World::new(T2);
+        let ahead = w.fighters[0].facing;
+        run(&mut w, 15, |i| [if i < 10 { press(b::JUMP) } else { NONE }, NONE]);
+        assert_eq!(w.fighters[0].body.spin.1, Vec3::ZERO);
+        w.step([Input::new(ahead * way, Vec2::ZERO, b::JUMP), NONE]);
+        run(&mut w, 11, |_| [NONE; 2]);
+        let spin = w.fighters[0].body.spin.1.x;
+        let half = if way < 0.0 { -std::f32::consts::PI } else { std::f32::consts::PI };
+        assert!((spin - half).abs() < 0.01);
+        run(&mut w, 11, |_| [NONE; 2]);
+        assert_eq!(w.fighters[0].body.spin.1, Vec3::ZERO);
+    }
 }
 
 #[test]

@@ -26,6 +26,12 @@ pub fn fighter(w: &Walker, time: u32) -> Fighter {
     };
     f.grounded |= !matches!(f.action, Action::Air | Action::Fly);
     f.frame = time as u16;
+    if f.action == Action::Air
+        && let Some(frame) = w.second_jump()
+    {
+        f.flip = 1;
+        f.frame = frame.min(u16::MAX as u32) as u16;
+    }
     f
 }
 
@@ -70,6 +76,13 @@ mod tests {
             let mut y: f32 = -99.0;
             for i in 0..90 {
                 w.step(&l, Vec2::ZERO, i == 0 || (double && i == 24), true);
+                if i == 35 {
+                    let f = fighter(&w, 500);
+                    assert_eq!(f.flip, i8::from(double));
+                    if double {
+                        assert_eq!(f.frame, 11);
+                    }
+                }
                 y = y.max(w.pos.y);
             }
             y - l.spot("start").y

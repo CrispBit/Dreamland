@@ -71,6 +71,7 @@ pub struct Walker {
     pub facing: Vec2,
     pub grounded: bool,
     jumps: u8,
+    second: bool,
     /// Which way the wall being touched pushes, and how long ago.
     wall: Vec3,
     wall_age: u32,
@@ -92,6 +93,7 @@ impl Walker {
             facing,
             grounded: true,
             jumps: 1,
+            second: false,
             wall: Vec3::ZERO,
             wall_age: 99,
             air: 0,
@@ -214,11 +216,17 @@ impl Walker {
         self.overlap(l, up).is_none() && l.hulls().all(|(h, _)| h.push(self.pos.xz(), feet, head, HALF * 0.8).is_none())
     }
 
+    /// Counts ticks from the second jump, starting at zero.
+    pub fn second_jump(&self) -> Option<u32> {
+        self.second.then(|| self.air - 6)
+    }
+
     /// Returns true on the tick a jump starts.
     pub fn step(&mut self, l: &Level, stick: Vec2, jump: bool, held: bool) -> bool {
         self.let_go = self.let_go.saturating_sub(1);
         if self.grounded || self.grip.is_some() {
             self.kicked = Vec3::ZERO;
+            self.second = false;
         }
         if let Some(g) = self.grip {
             return self.hang(l, g, stick, jump);
@@ -229,6 +237,7 @@ impl Walker {
         let spent = jump && self.jumps == 0 && self.air >= 6 && !self.on_wall();
         let past = held && self.vel.y < 0.0 && self.air > 12 && self.wall_age > 20;
         if self.wings.can && !self.grounded && !self.wings.on && (spent || past) {
+            self.second = false;
             self.wings.on = true;
             self.fly(l, stick, held);
             return true;
@@ -254,6 +263,7 @@ impl Walker {
             if self.grounded || self.air < 6 {
                 self.vel.y = JUMP;
             } else if self.on_wall() {
+                self.second = false;
                 self.vel = self.wall * WALL.x + Vec3::Y * WALL.y;
                 self.facing = self.wall.xz();
                 self.steer_lock = 9;
@@ -266,6 +276,7 @@ impl Walker {
                 self.kicked = self.wall;
             } else if self.jumps > 0 {
                 self.jumps -= 1;
+                self.second = true;
                 self.vel.y = SECOND;
             } else {
                 jumped = false;

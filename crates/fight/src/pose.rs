@@ -496,8 +496,7 @@ fn jumping(f: &Fighter, frame: f32) -> (Pose, f32, Vec3) {
     }
     let turn = frame / crate::clip::FLIP;
     if f.flip != 0 && turn < 1.0 {
-        // Quick over the top, slower as it opens out again.
-        let k = 1.0 - (1.0 - turn) * (1.0 - turn);
+        let k = smooth(turn, 1.0);
         let tuck = (turn * PI).sine();
         let mut q = p;
         q.chest = v(0.75, 0.0, 0.0);
