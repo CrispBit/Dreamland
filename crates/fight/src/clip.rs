@@ -253,15 +253,15 @@ fn shown(f: &Fighter, manner: Manner, phase: f32, time: u32) -> Option<Shown> {
         Action::Attack { m, .. } => {
             // Those that can be done on the ground and off it have two of them, for the legs.
             let name = match (m, f.grounded) {
-                (Move::Bolt, false) => "BoltAir".into(),
-                (Move::Discharge, false) => "DischargeAir".into(),
-                _ => format!("{m:?}"),
+                (Move::Bolt, false) => "BoltAir",
+                (Move::Discharge, false) => "DischargeAir",
+                _ => m.name(),
             };
             let d = f.move_data()?.1;
             let first = d.hits.iter().map(|h| h.frames.0).min().unwrap_or(12);
             let last = d.hits.iter().map(|h| h.frames.1).max().unwrap_or(26);
             // Out of the stance before it, but there long before it hits.
-            let mut s = at(&name, frame, if first > 9 { 4 } else { first.min(5).div_ceil(2) as u8 })?;
+            let mut s = at(name, frame, if first > 9 { 4 } else { first.min(5).div_ceil(2) as u8 })?;
             if m == Move::Bair && f.frame < first {
                 s.pose.feet[0] -= Vec3::new(0.0, 0.16, 0.10);
             }
@@ -559,35 +559,12 @@ mod tests {
 
     #[test]
     fn every_clip_is_there_and_as_long_as_its_move() {
-        use Move::*;
-        let all = [
-            Jab1,
-            Jab2,
-            Jab3,
-            DashAttack,
-            ForwardTilt,
-            UpTilt,
-            DownTilt,
-            ForwardSmash,
-            UpSmash,
-            DownSmash,
-            Nair,
-            Fair,
-            Bair,
-            Uair,
-            Dair,
-            Bolt,
-            Rush,
-            Rise,
-            Discharge,
-            SkySpin,
-            SkyLance,
-            SkyArc,
-            SkyDrop,
-        ];
-        for m in all {
-            let name = &format!("{m:?}");
-            let c = THIRD.iter().find(|c| c.name == *name).expect(name);
+        for (name, m) in Move::ALL
+            .iter()
+            .map(|&m| (m.name(), m))
+            .chain([("BoltAir", Move::Bolt), ("DischargeAir", Move::Discharge)])
+        {
+            let c = THIRD.iter().find(|c| c.name == name).expect(name);
             let long = crate::data::move_data(Kind::Third, m).expect(name).total as usize;
             assert!(c.frames.len() > long, "{name}: {} frames for {long}", c.frames.len());
         }

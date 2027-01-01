@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")"
+blender() {
+  local tools
+  tools=$(./dev nix build --no-link --print-out-paths .#level-tools)
+  exec "$tools/bin/blender" "$@"
+}
+case "$*" in
+  frames) exec ./dev cargo run -q --locked -p dreamland-fight --example frames ;;
+  check|export) blender -b --python-exit-code 1 --python art/moves.py -- "$1" ;;
+  edit|edit\ *)
+    if (( $# <= 2 )); then
+      blender art/moves/third.blend --python-exit-code 1 --python art/timing.py -- "${2:-}"
+    fi ;;
+  preview\ *)
+    if (( $# == 4 )); then
+      exec ./dev cargo run -q --locked -p dreamland -- --shoot "$2" moves "$3" "move=$4" --boxes
+    fi ;;
+esac
+cat <<'HELP'
+./moves edit [DashAttack]             Open Blender with fight timing in the Dreamland sidebar.
+./moves frames > moves.csv            List every fighter's hitboxes and timing at 60 Hz.
+./moves preview DIR third DashAttack  Render the first and last frames of each hitbox in game.
+./moves check                         Compare saved actions with the bake without changing it.
+./moves export                        Check timing and bake saved actions before building the game.
+HELP
+[[ ${1:-help} == help || ${1:-} == --help ]]

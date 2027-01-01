@@ -10,7 +10,7 @@ use glam::{EulerRot, Mat3, Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// The bones a box can ride on, by the names they have in the model files.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Bone {
     Root,

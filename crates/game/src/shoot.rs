@@ -60,6 +60,8 @@ pub struct Plan {
     frame: u32,
     taken: usize,
     foe: Kind,
+    actions: Vec<(&'static str, Action, u16)>,
+    single_move: bool,
     /// Which match of all the matches the bots could play.
     seed: u32,
     /// For the story: where to carry on from, `save=Flyer`.
@@ -126,8 +128,31 @@ impl Plan {
             Some("play" | "guard") => Show::Fight(ticks(), true),
             _ => Show::Fight(ticks(), false),
         };
+        let selected = args.iter().find_map(|a| a.strip_prefix("move="));
+        let actions = match show {
+            Show::Moves(kind) => {
+                if !matches!(extra.as_str(), "" | "third" | "ball" | "flyer" | "robot") {
+                    eprintln!("Unknown fighter {extra}: use third, robot, flyer or ball");
+                    std::process::exit(2);
+                }
+                let list = actions(kind, selected);
+                if list.is_empty() {
+                    eprintln!("No such move for {kind:?}: {}", selected.unwrap_or_default());
+                    std::process::exit(2);
+                }
+                list
+            }
+            _ => vec![],
+        };
+        let dir = args.get(1)?.clone();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            eprintln!("Cannot create {dir}: {e}");
+            std::process::exit(1);
+        }
         Some(Self {
-            dir: args.get(1)?.clone(),
+            dir,
+            actions,
+            single_move: selected.is_some(),
             show,
             frame: 0,
             taken: 0,
@@ -299,38 +324,29 @@ fn typed(mut plan: ResMut<Plan>, m: Res<Match>, c: Res<controls::Controls>, eye:
     let _ = writeln!(plan.pressed, "{line}");
 }
 
-fn actions(kind: Kind) -> Vec<(String, Action, u16)> {
+fn actions(kind: Kind, selected: Option<&str>) -> Vec<(&'static str, Action, u16)> {
     use Move::*;
     let mut out = vec![];
-    for m in [
-        Jab1,
-        Jab2,
-        Jab3,
-        DashAttack,
-        ForwardTilt,
-        UpTilt,
-        DownTilt,
-        ForwardSmash,
-        UpSmash,
-        DownSmash,
-        Nair,
-        Fair,
-        Bair,
-        Uair,
-        Dair,
-        Bolt,
-        Rush,
-        Rise,
-        SkySpin,
-        SkyLance,
-        SkyArc,
-        SkyDrop,
-        Discharge,
-    ] {
+    for &m in Move::ALL {
+        if selected.is_some_and(|name| !m.name().eq_ignore_ascii_case(name)) {
+            continue;
+        }
         let Some(d) = move_data(kind, m) else { continue };
         let air = matches!(m, Nair | Fair | Bair | Uair | Dair | Rush | Rise) || m.sky();
-        let at = d.hits.first().map_or(16, |h| h.frames.0 + 1);
-        out.push((format!("{m:?}"), Action::Attack { m, air }, at));
+        let pose = |at| (m.name(), Action::Attack { m, air }, at);
+        if selected.is_some() && !d.hits.is_empty() {
+            for h in d.hits {
+                out.push(pose(h.frames.0));
+                out.push(pose(h.frames.1));
+            }
+            out.sort_unstable_by_key(|p| p.2);
+            out.dedup_by_key(|p| p.2);
+        } else {
+            out.push(pose(d.hits.first().map_or(16, |h| h.frames.0)));
+        }
+    }
+    if selected.is_some() {
+        return out;
     }
     let others = [
         ("Idle", Action::Idle, 1),
@@ -345,16 +361,11 @@ fn actions(kind: Kind) -> Vec<(String, Action, u16)> {
         ("Down", Action::Down, 40),
         ("Ledge", Action::Ledge, 30),
     ];
-    out.extend(
-        others
-            .into_iter()
-            .filter(|o| match o.0 {
-                "Fly" => kind.stats().flight.is_some(),
-                "Grab" | "Throw" => kind.stats().can_grab,
-                _ => true,
-            })
-            .map(|(n, a, f)| (n.to_string(), a, f)),
-    );
+    out.extend(others.into_iter().filter(|o| match o.0 {
+        "Fly" => kind.stats().flight.is_some(),
+        "Grab" | "Throw" => kind.stats().can_grab,
+        _ => true,
+    }));
     out
 }
 
@@ -702,28 +713,33 @@ fn hold(plan: Res<Plan>, mut m: ResMut<Match>) {
         m.fight.fighters[1].pos = Vec3::new(60.0, 0.0, 0.0);
         return;
     }
-    let Show::Moves(kind) = plan.show else { return };
+    let Show::Moves(_) = plan.show else { return };
     m.paused = true;
-    let list = actions(kind);
     let n = plan.frame.saturating_sub(WARMUP);
-    let Some((_, action, at)) = list.get((n / EACH) as usize) else {
+    let Some((_, action, at)) = plan.actions.get((n / EACH) as usize) else {
         return;
     };
+    // Keep the previous pose for the swept hitboxes while the camera settles.
+    let Some(left) = (EACH - 12).checked_sub(n % EACH) else { return };
     let f = &mut m.fight.fighters[0];
-    // Count up to the frame that hits and stay there.
-    let left = (EACH - 12).saturating_sub(n % EACH);
+    if n.is_multiple_of(EACH) {
+        *f = Fighter::new(f.kind, Vec3::ZERO, Vec2::X);
+    }
     f.action = *action;
-    f.frame = at.saturating_sub(left as u16);
     f.grounded = !matches!(action, Action::Attack { air: true, .. } | Action::Air | Action::Fly | Action::Ledge);
     f.pos = Vec3::new(0.0, if f.grounded { 0.0 } else { 0.3 }, 0.0);
-    f.facing = Vec2::new(1.0, 0.0);
     f.vel = if matches!(action, Action::Fly | Action::Run) {
         Vec3::X * 0.2
     } else {
         Vec3::ZERO
     };
     f.prev = f.pos;
-    f.pose(Manner::Ready);
+    let target = at.saturating_sub(left as u16);
+    for frame in (f.frame + 1).min(target)..=target {
+        f.frame = frame;
+        f.pose(Manner::Ready);
+    }
+    f.ecb = dreamland_fight::ecb::Ecb::of(f);
     m.fight.fighters[1].pos = Vec3::new(60.0, 0.0, 0.0);
 }
 
@@ -746,8 +762,11 @@ fn run(
     plan.waiting.retain(|p| !std::fs::exists(p).unwrap_or(true));
     if let Some(since) = plan.leaving {
         // Saving takes a moment.
-        if plan.waiting.is_empty() || since > 600 {
+        if plan.waiting.is_empty() {
             exit.write(AppExit::Success);
+        } else if since > 600 {
+            error!("Screenshots not saved: {:?}", plan.waiting);
+            exit.write(AppExit::error());
         }
         plan.leaving = Some(since + 1);
         return;
@@ -980,14 +999,25 @@ fn run(
                 next.set(Screen::Fight);
             }
             hud.iter_mut().for_each(|mut v| *v = Visibility::Hidden);
-            eye.look(Vec3::new(0.9, 1.6, 4.2), Vec3::new(0.15, 1.15, 0.0));
-            let list = actions(*kind);
+            eye.hold = true;
+            eye.look(Vec3::new(0.15, 1.2, 3.4), Vec3::new(0.15, 1.15, 0.0));
+            let list = &plan.actions;
             let n = frame.saturating_sub(WARMUP);
             if frame >= WARMUP
                 && n % EACH == EACH - 2
-                && let Some((name, ..)) = list.get((n / EACH) as usize)
+                && let Some((name, _, at)) = list.get((n / EACH) as usize)
             {
-                shot(&mut commands, format!("{:02}-{name}", n / EACH));
+                if m.as_ref().is_none_or(|m| m.fight.fighters[0].frame != *at) {
+                    error!("Preview missed {name} frame {at}");
+                    exit.write(AppExit::error());
+                    return;
+                }
+                let file = if plan.single_move {
+                    format!("{kind:?}-{name}-{at:03}")
+                } else {
+                    format!("{:02}-{name}", n / EACH)
+                };
+                shot(&mut commands, file);
             }
             done = n > EACH * list.len() as u32 + 20;
         }

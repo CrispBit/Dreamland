@@ -5,7 +5,7 @@ import subprocess
 
 import bpy
 from bpy.app.handlers import persistent
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, StringProperty
 from mathutils import Matrix, Vector
 
 from . import check, draw, parts, shape
@@ -212,7 +212,7 @@ def watch():
         return .3
     state["job"] = None
     state["bad"] = job.returncode != 0
-    state["said"] = "Export failed, see .cache/logs" if state["bad"] else "Exported"
+    state["said"] = "Export failed: try Check" if state["bad"] else "Exported"
     if state["again"]:
         state["again"] = False
         export()
@@ -359,6 +359,36 @@ class DREAMLAND_OT_play(bpy.types.Operator):
 
 # --- the panel -------------------------------------------------------------------
 
+# Views of Skein's values, never a second copy in the .blend.
+def colour(field, description):
+    def get(scene):
+        v = getattr(parts.slot(scene, "Air")[1], field)
+        return v.x, v.y, v.z
+
+    def set_rgb(scene, rgb):
+        v = getattr(parts.slot(scene, "Air")[1], field)
+        v.x, v.y, v.z = rgb
+
+    # The game reads these as sRGB, unlike a Blender lamp's linear colour.
+    return FloatVectorProperty(name=field.capitalize(), description=description, subtype="COLOR_GAMMA",
+                               size=3, min=0, max=1, get=get, set=set_rgb, options=set())
+
+
+def ray_fill(scene):
+    air = parts.slot(scene, "Air")[1]
+    if air.ray_fill == -1:
+        return parts.file("registry.json")["dreamland_engine::level::part::Sky"]["x-ray-fill"][air.sky]
+    return air.ray_fill
+
+
+def set_fill(scene, value):
+    parts.slot(scene, "Air")[1].ray_fill = value
+
+
+AIR_LABELS = {"ambient_brightness": "Brightness (cd/m²)", "reflections": "Reflections (cd/m²)",
+              "bottom": "Reset below (m)", "fog": "Fog (m, 0 off)"}
+
+
 def form(layout, owner, short):
     """The fields of a part, drawn from what Skein made of them."""
     c, group = parts.slot(owner, short)
@@ -367,7 +397,17 @@ def form(layout, owner, short):
     for field, kind in inspect.get_annotations(type(group)).items():
         value = getattr(group, field, None)
         row = layout.row()
-        if kind.function.__name__ == "PointerProperty":
+        if short == "Air" and field in ("ambient", "backdrop"):
+            row.label(text=field.capitalize())
+            row.prop(owner, "dreamland_" + field, text="")
+        elif short == "Air" and field == "ray_fill":
+            row.prop(owner, "dreamland_auto_fill")
+            row = layout.row()
+            row.enabled = value != -1
+            row.prop(owner, "dreamland_ray_fill", slider=True)
+        elif short == "Air" and field in AIR_LABELS:
+            row.prop(group, field, text=AIR_LABELS[field])
+        elif kind.function.__name__ == "PointerProperty":
             inner = inspect.get_annotations(type(value))
             if "skein_enum_index" in inner:
                 row.prop(value, "skein_enum_index", text=field.replace("_", " ").capitalize())
@@ -450,6 +490,15 @@ class DREAMLAND_PT_thing(Tab, bpy.types.Panel):
     def draw(self, context):
         l, ob = self.layout, context.object
         l.prop(ob, "name", text="", icon="OBJECT_DATA")
+        if ob.type == "LIGHT" and ob.data.type != "AREA":
+            light = ob.data
+            l.prop(light, "color")
+            l.prop(light, "energy", text="Strength (W/m²)" if light.type == "SUN" else "Power (W)")
+            l.prop(light, "use_shadow", text="Shadow")
+            if light.type != "SUN":
+                l.prop(light, "use_custom_distance")
+                if light.use_custom_distance:
+                    l.prop(light, "cutoff_distance", text="Reach")
         for short in parts.names(ob):
             box = l.box()
             row = box.row()
@@ -492,6 +541,16 @@ def changed(*_):
 def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
+    scene = bpy.types.Scene
+    scene.dreamland_ambient = colour("ambient", "Light from all sides (sRGB)")
+    scene.dreamland_backdrop = colour("backdrop", "Colour of the plain sky and distant fog (sRGB)")
+    scene.dreamland_auto_fill = BoolProperty(
+        name="Ray fill follows sky", description="Use the sky's fill. Untick to start with that value and adjust it",
+        get=lambda s: parts.slot(s, "Air")[1].ray_fill == -1,
+        set=lambda s, auto: set_fill(s, -1 if auto else ray_fill(s)), options=set())
+    scene.dreamland_ray_fill = FloatProperty(
+        name="Ray fill", description="Ambient light kept with ray tracing on: 0 for none, 1 for all",
+        min=0, max=1, get=ray_fill, set=set_fill, options=set())
     wm = bpy.types.WindowManager
     wm.dreamland_auto = BoolProperty(name="Export when saving", default=True, description="The running game follows by itself")
     wm.dreamland_overlay = BoolProperty(name="Show parts", default=True, description="Draw solids, zones and the rest over the level")
@@ -508,5 +567,7 @@ def unregister():
     bpy.app.handlers.save_post.remove(saved)
     bpy.app.handlers.depsgraph_update_post.remove(changed)
     del bpy.types.WindowManager.dreamland_auto, bpy.types.WindowManager.dreamland_overlay
+    scene = bpy.types.Scene
+    del scene.dreamland_ambient, scene.dreamland_backdrop, scene.dreamland_auto_fill, scene.dreamland_ray_fill
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

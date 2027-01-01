@@ -6,8 +6,8 @@
 
 use crate::skeleton::{BONES, Bone, Rest, link, model};
 use glam::Vec3;
+use serde::de::{Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::HashMap;
 use std::sync::LazyLock;
 
 /// Metres per Melee unit.
@@ -198,8 +198,23 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Move {
+// The order is part of replays. Blender actions use the same names.
+macro_rules! moves {
+    ($($(#[$doc:meta])* $name:ident),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        pub enum Move { $($(#[$doc])* $name),+ }
+
+        impl Move {
+            pub const ALL: &'static [Move] = &[$(Self::$name),+];
+
+            pub fn name(self) -> &'static str {
+                match self { $(Self::$name => stringify!($name)),+ }
+            }
+        }
+    };
+}
+
+moves! {
     Jab1,
     Jab2,
     Jab3,
@@ -335,7 +350,7 @@ pub struct MoveData {
     pub after_hit: u16,
     #[serde(default)]
     pub landing_lag: u16,
-    /// Landing before the first or from the second frame gives only normal landing lag.
+    /// Landing outside this inclusive interval gives only normal landing lag.
     #[serde(default = "whenever")]
     pub auto_cancel: (u16, u16),
     /// Frame at which a smash waits while the button is held.
@@ -353,6 +368,17 @@ pub struct MoveData {
     pub hits: &'static [Hit],
 }
 
+impl MoveData {
+    /// First frame open to another action, given the groups that have connected.
+    pub fn interrupt_at(&self, hit_groups: u8) -> u16 {
+        if hit_groups == 0 {
+            self.iasa
+        } else {
+            self.iasa.min(self.after_hit)
+        }
+    }
+}
+
 fn never() -> u16 {
     999
 }
@@ -366,6 +392,31 @@ fn forever<'de, D: Deserializer<'de>>(d: D) -> Result<&'static [Hit], D::Error> 
     Ok(Vec::leak(Vec::deserialize(d)?))
 }
 
+type Table<T> = [Option<T>; Move::ALL.len()];
+
+fn table<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Table<T>, D::Error> {
+    struct Moves<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Moves<T> {
+        type Value = Table<T>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a map keyed by move")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut entries = [const { None }; Move::ALL.len()];
+            while let Some(m) = map.next_key::<Move>()? {
+                if entries[m as usize].is_some() {
+                    return Err(A::Error::custom(format_args!("{m:?} is defined twice")));
+                }
+                entries[m as usize] = Some(map.next_value()?);
+            }
+            Ok(entries)
+        }
+    }
+    d.deserialize_map(Moves(std::marker::PhantomData))
+}
+
 /// One fighter's file in `crates/fight/data`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -375,29 +426,30 @@ struct Sheet {
     hurt: Vec<Hurt>,
     /// The middle of its shield, from where it stands, and how far that reaches while it is whole.
     shield: (Vec3, f32),
-    moves: HashMap<Move, MoveData>,
-    #[serde(default)]
-    same: HashMap<Move, (Kind, Move)>,
+    #[serde(deserialize_with = "table")]
+    moves: Table<MoveData>,
+    #[serde(default, deserialize_with = "table")]
+    same: Table<(Kind, Move)>,
 }
 
 /// Built into the program, so a replay or a trained agent cannot meet other numbers by accident.
 static SHEETS: LazyLock<[Sheet; Kind::ALL.len()]> = LazyLock::new(|| {
-    [
+    let mut sheets = [
         ("third", include_str!("../data/third.ron")),
         ("robot", include_str!("../data/robot.ron")),
         ("flyer", include_str!("../data/flyer.ron")),
         ("ball", include_str!("../data/ball.ron")),
     ]
-    .map(|(name, text)| ron::from_str(text).unwrap_or_else(|e| panic!("data/{name}.ron:{e}")))
+    .map(|(name, text)| ron::from_str(text).unwrap_or_else(|e| panic!("data/{name}.ron:{e}")));
+    prepare(&mut sheets).unwrap_or_else(|e| panic!("{e}"));
+    sheets
 });
 
+mod check;
+use check::prepare;
+
 pub fn move_data(kind: Kind, m: Move) -> Option<MoveData> {
-    let sheet = &SHEETS[kind as usize];
-    match sheet.same.get(&m) {
-        // That one may borrow it in turn.
-        Some(&(k, m)) => move_data(k, m),
-        None => sheet.moves.get(&m).copied(),
-    }
+    SHEETS[kind as usize].moves[m as usize]
 }
 
 pub fn shield(kind: Kind) -> (Vec3, f32) {

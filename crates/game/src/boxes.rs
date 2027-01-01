@@ -54,7 +54,9 @@ fn draw(show: Res<Show>, m: Res<Match>, mut g: Gizmos) {
         }
         for l in Fight::live_hits(f) {
             let r = l.hit.radius;
-            outline(&mut g, &Solid::round(l.was[0], l.was[1], r), Color::srgba(1.0, 0.5, 0.1, 0.5));
+            if l.was != l.now {
+                outline(&mut g, &Solid::round(l.was[0], l.was[1], r), Color::srgba(1.0, 0.5, 0.1, 0.5));
+            }
             outline(&mut g, &Solid::round(l.now[0], l.now[1], r), Color::srgb(1.0, 0.1, 0.1));
         }
         if let Some([a, b]) = Fight::live_grab(f) {

@@ -353,10 +353,9 @@ fn busy(f: &Fighter) -> u16 {
         Action::Land { lag } => lag.saturating_sub(f.frame),
         Action::Throwing { t } => t.total().saturating_sub(f.frame),
         Action::JumpSquat { .. } => f.stats().jump_squat.saturating_sub(f.frame),
-        _ => f.move_data().map_or(0, |(_, d)| {
-            let end = if f.hit_groups != 0 { d.after_hit.min(d.iasa) } else { d.iasa };
-            end.saturating_sub(f.frame)
-        }),
+        _ => f
+            .move_data()
+            .map_or(0, |(_, d)| d.interrupt_at(f.hit_groups).saturating_sub(f.frame)),
     };
     rest + f.hitlag
 }

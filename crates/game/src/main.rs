@@ -221,15 +221,24 @@ pub struct Undone(pub Event);
 /// The list of parts for Blender and how each starts out, in the form Skein reads: `--registry tools/level`.
 fn registry(path: &str) {
     use bevy::remote::{builtin_methods::export_registry_types, schemas::SchemaTypesMetadata};
+    use dreamland_engine::level::part::{Air, Sky};
     let mut app = App::new();
     app.add_plugins((dreamland_engine::level::part::plugin, part::plugin))
         .init_resource::<SchemaTypesMetadata>()
         .register_type::<Vec3>();
-    let all = app
+    let mut all = app
         .world_mut()
         .run_system_cached_with(export_registry_types, None)
         .unwrap()
         .unwrap();
+    let sky = &mut all[Sky::type_path()];
+    let mut air = Air::default();
+    let mut fill = serde_json::Map::new();
+    for name in sky["oneOf"].as_array().unwrap() {
+        air.sky = serde_json::from_value(name.clone()).unwrap();
+        fill.insert(name.as_str().unwrap().into(), serde_json::json!(air.ray_fill()));
+    }
+    sky["x-ray-fill"] = fill.into();
     // Ours, and what they are made of. Bevy has a thousand more that a level has no use for.
     let mut keep = std::collections::BTreeMap::new();
     let mut wanted: Vec<String> = all

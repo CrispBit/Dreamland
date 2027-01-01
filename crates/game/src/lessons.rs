@@ -1181,7 +1181,7 @@ fn follow(l: &Look, then: Held) -> Held {
     let f = l.me();
     // Not a moment too soon, or it would come out as something else.
     let busy = match f.action {
-        Action::Attack { .. } => f.move_data().is_some_and(|(_, d)| f.frame + 1 < d.iasa.min(d.after_hit)),
+        Action::Attack { .. } => f.move_data().is_some_and(|(_, d)| f.frame + 1 < d.interrupt_at(f.hit_groups)),
         Action::Throwing { t } => f.frame + 1 < t.total(),
         _ => false,
     };

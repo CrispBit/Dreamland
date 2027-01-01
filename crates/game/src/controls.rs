@@ -32,6 +32,7 @@ pub struct Controls {
     direction: Option<Vec2>,
     /// The same for the right stick.
     flicked: Option<Vec2>,
+    wait_for_center: bool,
     /// The actions held now, and the stick as it is on the screen.
     pub acts: Held,
     pub screen: Vec2,
@@ -70,6 +71,7 @@ impl Controls {
     pub fn let_go(&mut self) {
         *self = Self {
             numb: self.acts,
+            wait_for_center: self.wait_for_center || Input::c_active(self.cstick),
             acts: self.acts,
             freed: self.freed,
             ..default()
@@ -350,22 +352,27 @@ fn sit(d: Device, c: &mut Controls, grip: &mut Grip, all: &Things) {
     let down = held.and(new);
     let tap = (down != held).then(|| down.sticks(&mut grip.past));
     let (mut stick, mut cstick) = held.sticks(&mut grip.past);
-    if let Some((way, flick)) = tap {
-        if way != stick {
-            c.direction = Some(turned(way, eye.forward));
+    let aiming = new.has(Act::Attack) || new.has(Act::Special);
+    let pending = c.tapped & (b::ATTACK | b::SPECIAL) != 0;
+    if let Some((_, flick)) = tap
+        && flick != cstick
+        && Input::c_active(flick)
+    {
+        c.flicked = Some(flick);
+        if binds.c_tilt(pad_c) {
+            c.tapped |= b::TILT;
         }
-        if flick != cstick && Input::c_active(flick) {
-            c.flicked = Some(flick);
-            if binds.c_tilt(pad_c) {
-                c.tapped |= b::TILT;
-            }
+    }
+    let mut way = tap.map_or(stick, |(way, _)| way);
+    if eye.walk {
+        if held.has(Act::Tilt) {
+            stick = stick.clamp_length_max(WALK);
         }
-    } else if stick != Vec2::ZERO && c.tapped & (b::ATTACK | b::SPECIAL) == 0 {
-        c.direction = None;
+        if down.has(Act::Tilt) {
+            way = way.clamp_length_max(WALK);
+        }
     }
-    if eye.walk && held.has(Act::Tilt) {
-        stick = stick.clamp_length_max(WALK);
-    }
+    let mut off_center = false;
     for pad in pads() {
         let (mut left, mut right) = (tilt(pad.left_stick()), tilt(pad.right_stick()));
         if binds.swap {
@@ -373,24 +380,25 @@ fn sit(d: Device, c: &mut Controls, grip: &mut Grip, all: &Things) {
         }
         // Whichever is further, each way by itself, so that the buttons for up and down go with the stick.
         stick = Vec2::select(left.abs().cmpgt(stick.abs()), left, stick);
-        if right.length() > cstick.length() {
+        way = Vec2::select(left.abs().cmpgt(way.abs()), left, way);
+        off_center |= Input::c_active(right);
+        if !c.wait_for_center && right.length_squared() > cstick.length_squared() {
             cstick = right;
             pad_c = true;
         }
     }
+    c.wait_for_center &= off_center;
     c.acts = every;
     c.screen = stick;
     c.stick = turned(stick, eye.forward);
     let cstick = cstick.clamp_length_max(1.0);
     c.held = held.buttons();
     c.tapped |= new.buttons();
-    if new.has(Act::Attack) || new.has(Act::Special) {
-        if tap.is_none() {
-            c.direction = Some(c.stick);
-        }
-        if new.has(Act::Attack) && down.has(Act::Tilt) {
-            c.tapped |= b::TILT;
-        }
+    if aiming || !pending && way != Vec2::ZERO {
+        c.direction = Some(if way == stick { c.stick } else { turned(way, eye.forward) });
+    }
+    if new.has(Act::Attack) && down.has(Act::Tilt) {
+        c.tapped |= b::TILT;
     }
     if Input::c_active(cstick) {
         let tilt = binds.c_tilt(pad_c);
@@ -711,6 +719,38 @@ mod tests {
         assert_eq!((first.buttons, first.cstick()), (b::ATTACK, Vec2::ZERO));
         assert!(first.stick().length() > 0.98);
         assert_eq!(pad.take(), Input::default());
+    }
+
+    #[test]
+    fn a_direction_held_between_ticks_reaches_one_tick() {
+        let (mut app, _) = plugged();
+        let key = KeyCode::KeyF;
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(key);
+        app.update();
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(key);
+        app.update();
+        let mut pad = app.world_mut().resource_mut::<Controls>();
+        assert_eq!(pad.take().stick(), Vec2::X);
+        assert_eq!(pad.take(), Input::default());
+    }
+
+    #[test]
+    fn leaving_a_menu_with_the_attack_stick_held_does_not_attack() {
+        for swap in [false, true] {
+            let (mut app, pad) = plugged();
+            app.world_mut().resource_mut::<Binds>().swap = swap;
+            let axis_x = if swap { GamepadAxis::LeftStickX } else { GamepadAxis::RightStickX };
+            axis(&mut app, pad, axis_x, 1.0);
+            app.update();
+            app.world_mut().resource_mut::<Controls>().let_go();
+            app.update();
+            assert_eq!(app.world_mut().resource_mut::<Controls>().take(), Input::default());
+            axis(&mut app, pad, axis_x, 0.0);
+            app.update();
+            axis(&mut app, pad, axis_x, -1.0);
+            app.update();
+            assert_eq!(app.world_mut().resource_mut::<Controls>().take().cstick(), Vec2::NEG_X);
+        }
     }
 
     #[test]

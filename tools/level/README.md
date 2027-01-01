@@ -55,14 +55,26 @@ The story listens for some too.
 - Copy with Alt D rather than Shift D: the copies share one mesh, which is much cheaper.
 - Material names matter: `leaf...` sways in the wind, and `ground` is the painted ground, which goes by a colour
   attribute called `mix` (red dirt, green fallen leaves, blue stones, black grass). Meshes called `turf...` throw no shadow.
-- Lamps throw no shadow unless you tick *Shadow* on them. Shadows are dear: one sun and a lamp or two.
-- *Custom Distance* on a lamp is how far it reaches.
-- Under *Light and air*, *Ray fill* sets how much ambient light stays when ray tracing adds bounced light.
-  Leave it at `-1` to follow the sky (Plain `0.4`, Storm `0.55`, Day `0.75`), or choose a value from `0` to `1`.
-  It has no effect when ray tracing is off.
 - `start`, and the spots Exits and Resets lead to, must be free to stand on.
 - On a battle stage, a mesh inside a Platform's circle and up to 2.5 m under it fades with it when it hides a fighter.
   Stages also show up in the menu, under Stage.
+
+## Light and air
+
+- Select a sun or lamp to set its colour and strength (W/m² for a sun, W for a lamp). Lamps throw no shadow
+  unless you tick *Shadow*. Shadows are dear: one sun and a lamp or two. *Custom Distance* sets a lamp's
+  reach in metres. Turn it off to let the game choose by power.
+- Click *Ambient* for the light from all sides, or *Backdrop* for the plain sky and the colour fog fades to.
+  Both use sRGB, from `0` to `1` per channel. For more light, raise *Brightness*, not the colour.
+  *Reflections* sets how strongly the sky lights surfaces and shows in metal. Both strengths are in cd/m² for white.
+- *Fog* is how far you can see in metres. Set it to `0` for clear air. *Reset below* is the height in metres
+  below which you return to the last spot.
+- With ray tracing on, *Ray fill* sets how much ambient light stays when light bounces off surfaces.
+  *Ray fill follows sky* uses Plain `0.4`, Storm `0.55` or Day `0.75`. Untick it to adjust from there:
+  `0` keeps none, `1` keeps it all. Tick it again to follow the sky.
+- **Check** points out bad colours, negative brightness or fog distances, and lamps with no reach.
+  If a lamp's temperature pushes a colour channel above `1`, lower the colour and raise the power instead.
+  You can still save the Blender file. The game keeps the last export until you fix those values and save again.
 
 ## Commands
 

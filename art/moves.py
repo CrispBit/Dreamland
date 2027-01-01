@@ -1,17 +1,26 @@
 """The third's moves, as animations in Blender.
 
+  ./moves edit DashAttack     open the action with its hit windows in the Dreamland sidebar
+  ./moves frames              print the fight's timing and damage as CSV, one row per hitbox
+  ./moves check               check saved actions against those timings and the baked clips
+  ./moves export              check and bake saved actions before building
+  ./moves preview DIR third DashAttack    see the first and last live frames with hitboxes
+
   blender -b --python art/moves.py -- make [Jab1 ...]     build them from the templates and the changes below
   blender -b --python art/moves.py -- export              bake art/moves/third.blend into the fight
+  blender -b --python-exit-code 1 --python art/moves.py -- check   compare saved actions with third.clips, without writing
   blender -b --python art/moves.py -- look DIR [Jab1 ...] pictures of every other frame, from the side
 
 art/moves/third.blend is the source: open it, pick an action and change it by hand, then export. `make` writes only
 the actions it is told to (all of them if there is no file yet), so whatever was changed by hand in others stays.
 Frame n of an action is frame n of the move in the fight, 60 a second. A run is one whole stride, left foot first.
+Start at frame 0. For loops key the first pose again at the end; that last frame isn't exported.
 """
 import math
 import os
 import struct
 import sys
+import tempfile
 
 import bpy
 from mathutils import Euler, Matrix, Quaternion, Vector
@@ -860,7 +869,8 @@ MOVES = {"Idle": idle, "Run": run, "Jab1": jab, "Jab2": cross, "Jab3": palms, "F
          "Down": still(**ON_BACK), "Faint": still(**ON_FACE), "GetUp": get_up, "RollAhead": roll(1, 30), "RollBack": roll(-1, 30), "Tech": tech, "TechAhead": roll(1, 34), "TechBack": roll(-1, 34),
          "Stand": slowly(ease), "Talk": slowly(talk), "Ponder": slowly(ponder), "Kneel": slowly(kneel), "Listen": slowly(listen), "Gaze": slowly(gaze),
          "Hover": slowly(hover), "Soar": slowly(soar), "Dizzy": slowly(dizzy), "Ledge": still(**HANGING), "Climb": climb}
-ROUND = ("Idle", "Run", "Walk", "Crouch", "Stand", "Talk", "Ponder", "Kneel", "Listen", "Gaze", "Hover", "Soar", "Dizzy")
+ROUND = {"Idle": IDLE, "Crouch": IDLE, "Run": STRIDE, "Walk": STRIDE,
+         **dict.fromkeys(("Stand", "Talk", "Ponder", "Kneel", "Listen", "Gaze", "Hover", "Soar", "Dizzy"), SLOW)}
 
 
 # --- files ------------------------------------------------------------------------------
@@ -880,7 +890,10 @@ class Templates:
 
 
 def rig():
-    return next(o for o in bpy.data.objects if o.type == "ARMATURE")
+    rigs = [o for o in bpy.context.scene.objects if o.type == "ARMATURE"]
+    if len(rigs) != 1:
+        raise ValueError(f"expected one armature in the scene, found {[o.name for o in rigs]}")
+    return rigs[0]
 
 
 def play(o, name):
@@ -942,22 +955,69 @@ ABOVE = {"pelvis": None, "foot_l": None, "foot_r": None, "spine_01": "pelvis", "
     (("clavicle", "spine_03"), ("upperarm", "clavicle"), ("lowerarm", "upperarm"), ("hand", "lowerarm"), ("thigh", "pelvis"))}
 
 
-def export():
-    bpy.ops.wm.open_mainfile(filepath=BLEND)
-    o = rig()
-    names = sorted(a.name for a in bpy.data.actions)
-    data = bytearray(b"DLCLIPS1" + struct.pack("<H", len(names)))
-    word = lambda x, scale: struct.pack("<h", max(-32767, min(32767, round(x * scale))))
+FRAME_SIZE = (4 * len(PLAYED) + 8 * 3 + 2) * 2
+
+
+def preflight(o):
+    missing = [b for b in (*PLAYED, "calf_l", "calf_r") if b not in o.pose.bones]
+    if missing:
+        raise ValueError(f"{o.name}: missing bones: {', '.join(missing)}")
+    actions = bpy.data.actions
+    missing = MOVES.keys() - actions.keys()
+    if missing:
+        raise ValueError(f"missing actions: {', '.join(sorted(missing))}")
+    # Playing.id is one byte, with zero reserved for no clip.
+    if len(actions) > 255:
+        raise ValueError(f"{len(actions)} actions, the fight can play at most 255")
+    clips = {}
+    for a in sorted(actions, key=lambda a: a.name):
+        n = a.name
+        name = n.encode()
+        if not 1 <= len(name) <= 255 or n in clips:
+            raise ValueError(f"{n!r}: expected a unique name of 1–255 UTF-8 bytes")
+        if len(a.slots) != 1 or a.slots[0].target_id_type != "OBJECT" or a.is_empty:
+            raise ValueError(f"{n}: expected a keyed action with one object slot for {o.name}")
+        start, end = a.frame_range
+        if start != 0 or not end.is_integer():
+            raise ValueError(f"{n}: frame range {start:g}..{end:g} must start at 0 and end on a whole frame")
+        frames = int(end) + (n not in ROUND)
+        if not 1 <= frames <= 65535:
+            raise ValueError(f"{n}: {frames} frames, expected 1–65535 after omitting any loop endpoint")
+        if n in ROUND and frames != ROUND[n]:
+            raise ValueError(f"{n}: loop ends at frame {end:g}, expected {ROUND[n]} (repeat frame 0 there)")
+        clips[n] = name, frames
+    return clips
+
+
+def bake(o, clips):
+    data = bytearray(b"DLCLIPS1" + struct.pack("<H", len(clips)))
+    starts = {}
+
+    def word(x, scale):
+        if not math.isfinite(x):
+            raise ValueError(f"{n} frame {f}: non-finite sample {x}")
+        return struct.pack("<h", max(-32767, min(32767, round(x * scale))))
+
     # Blender's axes to the fight's (right, up, backward).
     axes = Matrix(((1, 0, 0), (0, 0, 1), (0, -1, 0)))
-    for n in names:
+    bones = o.pose.bones
+    rest = {b: bones[b].bone.matrix_local.to_3x3().inverted() for b in PLAYED}
+    inverse_axes = axes.transposed()
+    for n, (name, frames) in clips.items():
         play(o, n)
-        frames = round(bpy.data.actions[n].frame_range[1]) + (0 if n in ROUND else 1)
-        data += struct.pack("<B", len(n)) + n.encode() + struct.pack("<BH", n in ROUND, frames)
+        data += struct.pack("<B", len(name)) + name + struct.pack("<BH", n in ROUND, frames)
+        starts[n] = len(data)
         for f in range(frames):
             bpy.context.scene.frame_set(f)
-            bones = o.pose.bones
-            turn = {b.name: axes @ (b.matrix.to_3x3() @ b.bone.matrix_local.to_3x3().inverted()) @ axes.transposed() for b in bones}
+            turn = {}
+            for b in PLAYED:
+                m = bones[b].matrix
+                if not all(math.isfinite(x) for row in m for x in row):
+                    raise ValueError(f"{n} frame {f}, bone {b}: non-finite transform")
+                turn[b] = axes @ (m.to_3x3() @ rest[b]) @ inverse_axes
+                det = turn[b].determinant()
+                if not math.isfinite(det) or det == 0:
+                    raise ValueError(f"{n} frame {f}, bone {b}: invalid transform, check scale")
             turn[None] = Matrix.Identity(3)
             for b in PLAYED:
                 q = (turn[ABOVE[b]].inverted() @ turn[b]).to_quaternion()
@@ -990,8 +1050,51 @@ def export():
                     data += word(x, 8192)
             for x in toe:
                 data += word(x, 8192)
-    open(OUT, "wb").write(data)
-    print("CLIPS", len(names), "moves", len(data), "bytes")
+        assert len(data) - starts[n] == FRAME_SIZE * frames, n
+    return data, starts
+
+
+def check(data, starts):
+    def stale(reason):
+        raise ValueError(f"third.clips: {reason}. Run blender -b --python art/moves.py -- export")
+
+    try:
+        with open(OUT, "rb") as baked:
+            old = baked.read()
+    except FileNotFoundError:
+        stale("missing bake")
+    if old == data:
+        return
+    offset = next((i for i, (a, b) in enumerate(zip(old, data)) if a != b), min(len(old), len(data)))
+    if offset == len(data):
+        stale("unexpected trailing data")
+    if offset < 10:
+        stale("header or action count changed")
+    for n, start in reversed(starts.items()):
+        if offset >= start:
+            frame, part = divmod(offset - start, FRAME_SIZE)
+            channel = PLAYED[part // 8] if part < len(PLAYED) * 8 else "pose"
+            stale(f"{n} frame {frame} ({channel}) differs or is truncated")
+        if offset >= start - len(n.encode()) - 4:
+            stale(f"{n}: action name, loop or frame count differs")
+
+
+def export(check_only):
+    bpy.ops.wm.open_mainfile(filepath=BLEND)
+    o = rig()
+    clips = preflight(o)
+    import timing
+    timing.check_lengths(clips, timing.timings())
+    data, starts = bake(o, clips)
+    if check_only:
+        check(data, starts)
+    else:
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(OUT)) as folder:
+            path = os.path.join(folder, "third.clips")
+            with open(path, "wb") as f:
+                f.write(data)
+            os.replace(path, OUT)
+    print("CLIPS", "checked" if check_only else "exported", len(clips), "moves", len(data), "bytes")
 
 
 def yxz(m):
@@ -1029,10 +1132,16 @@ def look(folder, names):
                 bpy.ops.render.render(write_still=True)
 
 
-what, *rest = sys.argv[sys.argv.index("--") + 1:]
-if what == "make":
-    make(rest)
-elif what == "export":
-    export()
-else:
-    look(rest[0], rest[1:])
+if __name__ == "__main__":
+    args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    if args and args[0] == "make":
+        make(args[1:])
+    elif args in (["check"], ["export"]):
+        try:
+            export(args[0] == "check")
+        except (ValueError, RuntimeError, OSError) as error:
+            raise SystemExit(f"{BLEND}: {error}") from None
+    elif len(args) >= 2 and args[0] == "look":
+        look(args[1], args[2:])
+    else:
+        raise SystemExit(__doc__)

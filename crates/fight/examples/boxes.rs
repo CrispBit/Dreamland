@@ -10,31 +10,10 @@ fn main() {
         _ => Kind::Third,
     };
     let mut rows = vec![];
-    for m in [
-        Move::Jab1,
-        Move::Jab2,
-        Move::Jab3,
-        Move::DashAttack,
-        Move::ForwardTilt,
-        Move::UpTilt,
-        Move::DownTilt,
-        Move::ForwardSmash,
-        Move::UpSmash,
-        Move::DownSmash,
-        Move::Nair,
-        Move::Fair,
-        Move::Bair,
-        Move::Uair,
-        Move::Dair,
-        Move::Bolt,
-        Move::Rush,
-        Move::Rise,
-        Move::Discharge,
-        Move::SkySpin,
-        Move::SkyLance,
-        Move::SkyArc,
-        Move::SkyDrop,
-    ] {
+    for &m in Move::ALL {
+        if data::move_data(kind, m).is_none() {
+            continue;
+        }
         let air = matches!(m, Move::Nair | Move::Fair | Move::Bair | Move::Uair | Move::Dair) || m.sky();
         rows.push((format!("{m:?}"), Action::Attack { m, air }, air));
     }
@@ -70,7 +49,8 @@ fn main() {
         f.hit_groups = 0;
         let mut last: Option<Vec3> = None;
         let mut out = vec![];
-        for _ in 0..60 {
+        let total = f.move_data().map_or(data::GRAB_TOTAL, |(_, d)| d.total);
+        for _ in 0..total {
             w.step([still; 2]);
             let f = &w.fighters[0];
             if f.action != action {
@@ -97,7 +77,6 @@ fn main() {
         }
         let s: Vec<String> = out
             .iter()
-            .take(7)
             .map(|(n, a, b, lo, hi, by)| format!("{n}: {a:+.2}..{b:+.2} h{lo:.1}-{hi:.1} {by:.2}"))
             .collect();
         println!("{name:13} {}", s.join(" | "));

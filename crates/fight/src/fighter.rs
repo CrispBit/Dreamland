@@ -1479,8 +1479,7 @@ impl Fighter {
         if matches!(m, Move::Nair | Move::Fair | Move::Bair | Move::Uair | Move::Dair) && !self.aloft() {
             self.try_fast_fall();
         }
-        let free = if self.hit_groups != 0 { d.after_hit.min(d.iasa) } else { d.iasa };
-        if self.frame >= free {
+        if self.frame >= d.interrupt_at(self.hit_groups) {
             let grounded = self.grounded;
             if grounded && !air {
                 if self.ground_options(true) {

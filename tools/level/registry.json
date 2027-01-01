@@ -358,7 +358,12 @@
     ],
     "shortPath": "Sky",
     "type": "string",
-    "typePath": "dreamland_engine::level::part::Sky"
+    "typePath": "dreamland_engine::level::part::Sky",
+    "x-ray-fill": {
+      "Day": 0.75,
+      "Plain": 0.4000000059604645,
+      "Storm": 0.550000011920929
+    }
   },
   "dreamland_engine::level::part::Solid": {
     "additionalProperties": false,

@@ -2,7 +2,7 @@
 
 use super::part::{Door, Exit, Item, Platform, Reset, Ring, Stage, Zone};
 use super::walk::{TALL, Walker};
-use super::{Level, load};
+use super::{Level, LightKind, load};
 use bevy::math::{Vec2, Vec3};
 
 impl Level {
@@ -15,12 +15,7 @@ impl Level {
     pub fn check(&self) -> Vec<String> {
         let mut out = self.problems.clone();
         let others = load::all();
-        if !self.lights.iter().any(|l| l.power > 0.0) {
-            out.push("there is no light in it".into());
-        }
-        if self.air.ray_fill != -1.0 && !(0.0..=1.0).contains(&self.air.ray_fill) {
-            out.push("Ray fill must be -1 for automatic or between 0 and 1".into());
-        }
+        self.check_lighting(&mut out);
         if !["", "main-menu", "fight"].contains(&self.air.music.as_str())
             && !load::assets().join(format!("music/{}.ogg", self.air.music)).exists()
         {
@@ -89,6 +84,45 @@ impl Level {
             }
         }
         out
+    }
+
+    fn check_lighting(&self, out: &mut Vec<String>) {
+        let rgb = |c: Vec3| c.to_array().into_iter().all(|v| (0.0..=1.0).contains(&v));
+        let air = &self.air;
+        for (name, color) in [("Ambient", air.ambient), ("Backdrop", air.backdrop)] {
+            if !rgb(color) {
+                out.push(format!("{name} RGB must be between 0 and 1"));
+            }
+        }
+        for (name, value) in [
+            ("Ambient brightness", air.ambient_brightness),
+            ("Reflections", air.reflections),
+            ("Fog", air.fog),
+        ] {
+            if !value.is_finite() || value < 0.0 {
+                out.push(format!("{name} must be finite and at least 0"));
+            }
+        }
+        if !air.bottom.is_finite() {
+            out.push("Reset height must be finite".into());
+        }
+        if air.ray_fill != -1.0 && !(0.0..=1.0).contains(&air.ray_fill) {
+            out.push("Ray fill must be automatic (-1) or between 0 and 1".into());
+        }
+        if !self.lights.iter().any(|l| l.power > 0.0) {
+            out.push("there is no light in it".into());
+        }
+        for light in &self.lights {
+            if !light.power.is_finite() || light.power < 0.0 {
+                out.push(format!("Light at {}: power must be finite and at least 0", light.pos));
+            }
+            if !rgb(light.color) {
+                out.push(format!("Light at {}: RGB must be between 0 and 1", light.pos));
+            }
+            if light.kind == LightKind::Lamp && (!light.range.is_finite() || light.range <= 0.0) {
+                out.push(format!("Lamp at {}: range must be finite and positive", light.pos));
+            }
+        }
     }
 
     /// Whether the level itself puts anybody at a spot. The rest may just mark something.
@@ -164,5 +198,38 @@ impl Level {
                 uneven * 100.0
             ));
         }
+    }
+}
+
+#[test]
+fn lighting_allows_zero_fill_but_not_invalid_colours_or_distances() {
+    let mut level = Level::default();
+    level.air.fog = 0.0;
+    level.air.reflections = 0.0;
+    level.air.ambient_brightness = 0.0;
+    level.air.ambient = Vec3::ZERO;
+    level.air.backdrop = Vec3::ONE;
+    level.lights.push(super::Light {
+        kind: LightKind::Lamp,
+        pos: Vec3::ZERO,
+        dir: Vec3::NEG_Y,
+        color: Vec3::ONE,
+        power: 1.0,
+        range: 1.0,
+        shadow: false,
+    });
+    let mut errors = vec![];
+    level.check_lighting(&mut errors);
+    assert!(errors.is_empty(), "{errors:?}");
+
+    level.air.fog = -1.0;
+    level.air.reflections = f32::INFINITY;
+    level.air.ambient.x = f32::NAN;
+    level.air.backdrop.y = 1.01;
+    level.lights[0].power = -1.0;
+    level.lights[0].range = 0.0;
+    level.check_lighting(&mut errors);
+    for field in ["Fog", "Reflections", "Ambient RGB", "Backdrop RGB", "power", "range"] {
+        assert!(errors.iter().any(|e| e.contains(field)), "{field}: {errors:?}");
     }
 }

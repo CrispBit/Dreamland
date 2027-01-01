@@ -227,7 +227,7 @@ impl Default for Air {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Air {
-    pub(crate) fn ray_fill(&self) -> f32 {
+    pub fn ray_fill(&self) -> f32 {
         if (0.0..=1.0).contains(&self.ray_fill) {
             return self.ray_fill;
         }
