@@ -40,6 +40,8 @@ pub mod button {
     pub const DOWN: u8 = 32;
     /// Walk with attack, or a C stick set to tilt. The stick keeps its full range for aiming.
     pub const TILT: u8 = 64;
+    /// Another shield key went down while one was held: a new press, and the shield stays up.
+    pub const RESHIELD: u8 = 128;
 }
 
 /// What one player does on one frame. `stick` is in world space (x, z), already turned by the

@@ -101,7 +101,8 @@
         UpSmash: (
             total: 42, iasa: 38, charge_at: 5,
             hits: [
-                (frames: (8, 11), a: On(lowerarm_r), b: On(hand_r), radius: 0.42, damage: 15, angle: 82, base: 32, growth: 104),
+                // From the hips up, or it goes over anybody low or bent down right in front of him.
+                (frames: (8, 11), a: Near(pelvis, (0, 0, 0.25)), b: On(hand_r), radius: 0.42, damage: 15, angle: 82, base: 32, growth: 104),
                 (frames: (12, 16), a: On(lowerarm_r), b: On(hand_r), radius: 0.42, damage: 13, angle: 88, base: 28, growth: 98),
             ],
         ),

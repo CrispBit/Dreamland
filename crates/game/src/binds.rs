@@ -136,7 +136,7 @@ const KEYS: [Of<KeyCode>; 14] = {
         (Act::Attack, &[K::AltRight]),
         (Act::Special, &[K::Semicolon]),
         (Act::Jump, &[K::BracketLeft, K::Minus]),
-        (Act::Shield, &[K::KeyA, K::KeyP]),
+        (Act::Shield, &[K::KeyQ, K::KeyP]),
         (Act::Grab, &[K::BracketRight]),
         (Act::CUp, &[K::Period]),
         (Act::CDown, &[K::Space]),
@@ -646,7 +646,7 @@ mod tests {
     #[test]
     fn there_are_two_shields_at_most() {
         let mut b = Binds::default();
-        for k in [KeyCode::KeyQ, KeyCode::KeyT, KeyCode::KeyG] {
+        for k in [KeyCode::KeyR, KeyCode::KeyT, KeyCode::KeyG] {
             b.give(Act::Shield, Press::Key(k));
             b.give(Act::Shield, Press::Pad(GamepadButton::LeftTrigger));
             assert_eq!(b.of(Press::Key(k)), Some(Act::Shield));

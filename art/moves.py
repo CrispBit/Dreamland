@@ -571,6 +571,14 @@ def holding(air):
     return lambda T: still(pelvis=(5, 8, 0), chest=(12, 10, 0), head=(6, 0, 0), left=(-0.18, 0.64, 1.36), right=(0.18, 0.62, 1.32), **legs(air, dict(hips=(0, -0.03, -0.17), front=(-0.17, 0.32, -12, 0), back=(0.21, -0.34, 36, 10)), {"l": (-0.13, 0.12, 0.24, 48), "r": (0.15, -0.16, 0.34, 56)}))(T)
 
 
+def knee(T):
+    """Pulls whoever he holds onto his knee."""
+    g = holding(False)(T)[0]
+    coil = body(T, hips=(0, -0.10, -0.20), pelvis=(10, 20, 0), chest=(16, 14, 0), head=(6, 0, 0), left=(-0.18, 0.66, 1.38), right=(0.18, 0.64, 1.34), front=(-0.17, 0.26, -12, 0), back=(0.21, -0.38, 36, 40))
+    hit = lambda k: body(T, hips=(0, 0.14, -0.08), pelvis=(-12, -14, 0), chest=(14 + 2 * k, 0, 0), head=(10, 0, 0), left=(-0.18, 0.50, 1.26), right=(0.18, 0.48, 1.22), front=(-0.16, 0.20, -14, 20), kick=(0.07, 0.24 - 0.02 * k, 0.56), toes=40)
+    return acted((0, g, None), (1, coil, SNAP), (3, coil, EVEN), (4, hit(0), SNAP), (7, hit(1), EVEN), (14, g, DROP))
+
+
 def thrown(way, air):
     """Pulls whoever it is in, turning away, and lets go with the whole body."""
     def made(T):
@@ -863,7 +871,7 @@ MOVES = {"Idle": idle, "Run": run, "Jab1": jab, "Jab2": cross, "Jab3": palms, "F
          "Bolt": throw(False), "BoltAir": throw(True), "Discharge": discharge(False), "DischargeAir": discharge(True), "Rush": rush, "Rise": rise,
          "SkySpin": spin, "SkyLance": lance, "SkyArc": arc, "SkyDrop": drop,
          "Shield": still(**SHIELD), "ShieldStun": still(**dict(SHIELD, hips=(0, -0.13, -0.38), pelvis=(-2, 14, 0))), "Lower": lower, "Parry": parry, "SpotDodge": spot_dodge, "AirDodge": air_dodge,
-         "Helpless": still(**DROPPING), "Grab": grab(False), "GrabAir": grab(True), "Holding": holding(False), "HoldingAir": holding(True),
+         "Helpless": still(**DROPPING), "Grab": grab(False), "GrabAir": grab(True), "Holding": holding(False), "HoldingAir": holding(True), "Pummel": knee,
          "Held": still(**dict(UPRIGHT, pelvis=(-6, 0, 0), chest=(-16, 4, 3), head=(4, 10, 4), left=(-0.40, 0.20, 1.12), right=(0.42, 0.12, 1.06), off={"l": (-0.13, 0.06, 0.16, 58), "r": (0.15, -0.10, 0.28, 62)})),
          "ThrowOut": thrown("out", False), "ThrowUp": thrown("up", False), "ThrowDown": thrown("down", False), "ThrowOutAir": thrown("out", True), "ThrowUpAir": thrown("up", True), "ThrowDownAir": thrown("down", True),
          "Down": still(**ON_BACK), "Faint": still(**ON_FACE), "GetUp": get_up, "RollAhead": roll(1, 30), "RollBack": roll(-1, 30), "Tech": tech, "TechAhead": roll(1, 34), "TechBack": roll(-1, 34),

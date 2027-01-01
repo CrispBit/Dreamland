@@ -403,7 +403,7 @@ impl Line {
             Self::Shafts => on(q.shafts),
             Self::Focus => on(q.focus),
             Self::Shake => name(&SHAKES, now.shake.0),
-            _ => setting(self.name(), setup).unwrap_or(""),
+            _ => return setting(self.name(), setup).unwrap_or_default().into(),
         }
         .into()
     }

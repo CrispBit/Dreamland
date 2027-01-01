@@ -315,7 +315,9 @@ fn sit(d: Device, c: &mut Controls, grip: &mut Grip, all: &Things) {
     }
     let (mut held, mut new, mut clicks) = (Held::default(), Held::default(), Held::default());
     let mut pad_c = false;
+    let mut shielding = false;
     let mut press = |a: Act, on: bool, fresh: bool| {
+        shielding |= a == Act::Shield && on && !fresh;
         if on {
             held = held.with(a);
         }
@@ -394,6 +396,9 @@ fn sit(d: Device, c: &mut Controls, grip: &mut Grip, all: &Things) {
     let cstick = cstick.clamp_length_max(1.0);
     c.held = held.buttons();
     c.tapped |= new.buttons();
+    if shielding && new.has(Act::Shield) {
+        c.tapped |= b::RESHIELD;
+    }
     if aiming || !pending && way != Vec2::ZERO {
         c.direction = Some(if way == stick { c.stick } else { turned(way, eye.forward) });
     }
@@ -609,11 +614,51 @@ mod tests {
         for (key, button) in [
             (Semicolon, b::SPECIAL),
             (BracketRight, b::GRAB),
-            (KeyA, b::SHIELD),
+            (KeyQ, b::SHIELD),
             (KeyP, b::SHIELD),
         ] {
             assert_eq!(hold(&mut app, &[key]).buttons, button);
         }
+    }
+
+    #[test]
+    fn a_second_shield_key_is_a_new_press() {
+        use bevy::input::ButtonState::{self, *};
+        use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
+        let (mut app, pad) = plugged();
+        let key = |app: &mut App, key_code, state: ButtonState| {
+            app.world_mut().write_message(KeyboardInput {
+                key_code,
+                logical_key: Key::Unidentified(NativeKey::Unidentified),
+                state,
+                text: None,
+                repeat: false,
+                window: Entity::PLACEHOLDER,
+            });
+        };
+        let next = |app: &mut App| {
+            app.update();
+            app.world_mut().resource_mut::<Controls>().take().buttons
+        };
+        for (first, second) in [(KeyCode::KeyQ, KeyCode::KeyP), (KeyCode::KeyP, KeyCode::KeyQ)] {
+            key(&mut app, first, Pressed);
+            assert_eq!(next(&mut app), b::SHIELD);
+            key(&mut app, second, Pressed);
+            assert_eq!(next(&mut app), b::SHIELD | b::RESHIELD);
+            assert_eq!(next(&mut app), b::SHIELD);
+            key(&mut app, second, Released);
+            assert_eq!(next(&mut app), b::SHIELD);
+            // Down and up again between two pictures.
+            key(&mut app, second, Pressed);
+            key(&mut app, second, Released);
+            assert_eq!(next(&mut app), b::SHIELD | b::RESHIELD);
+            key(&mut app, first, Released);
+            assert_eq!(next(&mut app), 0);
+        }
+        button(&mut app, pad, GamepadButton::LeftTrigger2, 1.0);
+        assert_eq!(next(&mut app), b::SHIELD);
+        button(&mut app, pad, GamepadButton::RightTrigger2, 1.0);
+        assert_eq!(next(&mut app), b::SHIELD | b::RESHIELD);
     }
 
     #[test]

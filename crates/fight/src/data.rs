@@ -81,8 +81,8 @@ const THIRD: Stats = Stats {
     fall: 2.8 * U,
     fast_fall: 3.5 * U,
     walk: 0.55 * U,
-    dash: 1.45 * U,
-    run: 1.55 * U,
+    dash: 1.3 * U,
+    run: 1.4 * U,
     traction: 0.08 * U,
     jump_squat: 4,
     short_hop: 1.86 * U,
@@ -115,8 +115,8 @@ const ROBOT: Stats = Stats {
     fall: 2.7 * U,
     fast_fall: 3.4 * U,
     walk: 0.45 * U,
-    dash: 1.3 * U,
-    run: 1.4 * U,
+    dash: 1.17 * U,
+    run: 1.26 * U,
     traction: 0.07 * U,
     jump_squat: 4,
     short_hop: 1.8 * U,
@@ -160,8 +160,8 @@ const BALL: Stats = Stats {
     fall: 2.75 * U,
     fast_fall: 3.45 * U,
     walk: 0.45 * U,
-    dash: 1.5 * U,
-    run: 1.7 * U,
+    dash: 1.35 * U,
+    run: 1.53 * U,
     traction: 0.07 * U,
     jump_squat: 4,
     short_hop: 1.75 * U,
@@ -485,6 +485,11 @@ pub const GRAB_TOTAL: u16 = 32;
 pub const GRAB: [Spot; 2] = [Spot::On(Bone::Spine3), Spot::On(Bone::HandR)];
 pub const GRAB_REACH: f32 = 0.1;
 pub const GRAB_RADIUS: f32 = 0.35;
+/// A blow to somebody held: when it lands, how long it takes, what it does, and how long both freeze for it.
+pub const PUMMEL_HIT: u16 = 4;
+pub const PUMMEL_TOTAL: u16 = 14;
+pub const PUMMEL_DAMAGE: f32 = 1.5;
+pub const PUMMEL_LAG: u16 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Throw {

@@ -4,6 +4,7 @@
 //! A clip has the turn of every bone, and the same moment as a `Pose`. The turns are what the bones do. The pose
 //! places the hips and feet, so feet are kept on the floor the same way for both, and one goes over into the other.
 
+use crate::data::PUMMEL_TOTAL;
 use crate::fighter::flat;
 use crate::num::Trig;
 use crate::pose::{Manner, Pose, accent, smooth, stance};
@@ -344,6 +345,10 @@ fn shown(f: &Fighter, manner: Manner, phase: f32, time: u32) -> Option<Shown> {
             s.pose.fist = 0.2;
             Some(s)
         }
+        Action::Holding { pummel, pummels, .. } if pummels > 0 && f.grounded && f.frame < pummel + PUMMEL_TOTAL => {
+            // A tick ahead: it lands before he is posed, and the freeze keeps the pose there was.
+            at("Pummel", (f.frame - pummel + 1) as f32, 1)
+        }
         Action::Holding { .. } => at(if f.grounded { "Holding" } else { "HoldingAir" }, 0.0, 4),
         Action::Throwing { t } => {
             use crate::data::Throw::*;
@@ -393,11 +398,7 @@ fn shown(f: &Fighter, manner: Manner, phase: f32, time: u32) -> Option<Shown> {
                 pitch_feet(&mut s, 1.0);
             }
             // Low for as long as a dash can still turn back, and up into the run from there.
-            let burst = match f.action {
-                Action::Dash => ((14.0 - frame) / 6.0).clamp(0.0, 1.0),
-                Action::RunTurn { .. } => 0.45,
-                _ => 0.0,
-            };
+            let burst = crate::pose::burst(f);
             s.turns[0] = tilt(Vec3::X * 0.14 * burst) * s.turns[0];
             for neck in &mut s.turns[4..6] {
                 *neck *= tilt(Vec3::X * -0.05 * burst);

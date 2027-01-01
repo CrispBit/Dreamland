@@ -1,6 +1,6 @@
 use dreamland_fight::bot::{Bot, Level, Policy};
 use dreamland_fight::button as b;
-use dreamland_fight::data::move_data;
+use dreamland_fight::data::{Throw, move_data};
 use dreamland_fight::fighter::{Cue, START_ENERGY, flat};
 use dreamland_fight::stage::{Disc, Stage};
 use dreamland_fight::*;
@@ -79,6 +79,95 @@ fn a_trade_hits_both_the_same() {
         let [a, c] = &w.fighters;
         assert_eq!(a.percent, c.percent);
         assert!((a.pos.length() - c.pos.length()).abs() < 1e-3, "{} {}", a.pos, c.pos);
+    }
+}
+
+/// Grab on tick 0 and then this, against somebody who mashes as fast as anybody could, or not at all.
+/// What he did, blow by blow, and how the hold ended.
+fn hold(kind: Kind, mash: bool, percent: f32, then: impl Fn(usize) -> Input) -> (usize, Option<Throw>) {
+    let mut w = close([kind, Kind::Third]);
+    w.fighters[1].percent = percent;
+    let (mut blows, mut held) = (0, false);
+    for i in 0..400usize {
+        let out = if mash {
+            press(if i.is_multiple_of(2) { b::ATTACK } else { b::SPECIAL })
+        } else {
+            NONE
+        };
+        w.step([if i == 0 { press(b::GRAB) } else { then(i) }, if held { out } else { NONE }]);
+        held |= w.fighters[1].action == Action::Held;
+        blows += w.events.iter().filter(|e| matches!(e, Event::Hit { by: 0, .. })).count();
+        match w.fighters[0].action {
+            Action::Throwing { t } => return (blows, Some(t)),
+            Action::Land { .. } if held => return (blows, None),
+            _ => {}
+        }
+    }
+    panic!("{kind:?} holds on for ever");
+}
+
+const HOLDERS: [Kind; 2] = [Kind::Third, Kind::Ball];
+
+#[test]
+fn only_the_first_pummel_is_sure() {
+    let mashing = |i: usize| press(if i.is_multiple_of(4) { b::ATTACK } else { 0 });
+    for kind in HOLDERS {
+        assert_eq!(hold(kind, true, 0.0, mashing), (1, None), "{kind:?}");
+        let (more, end) = hold(kind, false, 0.0, mashing);
+        assert!((3..8).contains(&more) && end.is_none(), "{kind:?}: {more} {end:?}");
+        // The more they have taken, the longer they are held.
+        assert!(hold(kind, false, 100.0, mashing).0 > more);
+        assert_eq!(hold(kind, false, 0.0, |_| NONE), (0, None));
+    }
+}
+
+/// A press on any of many frames gives the next pummel on the very same one.
+#[test]
+fn the_next_pummel_waits_for_its_turn() {
+    for kind in HOLDERS {
+        let blows = |second: usize| {
+            let mut w = close([kind, Kind::Third]);
+            (0..60)
+                .filter(|&i| {
+                    let button = if i == 0 || i == 7 { b::GRAB } else { 0 } | if i == second { b::ATTACK } else { 0 };
+                    w.step([press(button), NONE]);
+                    w.events.iter().any(|e| matches!(e, Event::Hit { .. }))
+                })
+                .collect::<Vec<_>>()
+        };
+        let best = (12..40).map(blows).filter(|b| b.len() == 2).min_by_key(|b| b[1]).expect("two");
+        let window = (12..40).filter(|i| blows(*i) == best).count();
+        println!("{kind:?}: {best:?}, {window} frames to press");
+        assert!(window >= 15, "{kind:?}: {window}");
+    }
+}
+
+#[test]
+fn the_c_stick_throws_and_can_be_early() {
+    let c = |x: f32, y: f32| Input::new(Vec2::ZERO, Vec2::new(x, y), 0);
+    // The other stands ahead. Left and right are the picture's.
+    let ahead = {
+        let w = close(T2);
+        w.fighters[0].facing.dot(w.line).signum()
+    };
+    for kind in HOLDERS {
+        for (x, y, t) in [
+            (ahead, 0.0, Throw::Forward),
+            (-ahead, 0.0, Throw::Back),
+            (0.0, 1.0, Throw::Up),
+            (0.0, -1.0, Throw::Down),
+        ] {
+            let flick = |at: usize| move |i: usize| if (at..at + 2).contains(&i) { c(x, y) } else { NONE };
+            // While the grab is still on its way, and in the hold.
+            for at in [3, 6, 9, 14, 30] {
+                assert_eq!(hold(kind, false, 0.0, flick(at)), (0, Some(t)), "{kind:?} on {at}");
+            }
+            // Out of a pummel, and nobody gets out in between.
+            for at in 14..26 {
+                let then = |i: usize| if i == 9 { press(b::ATTACK) } else { flick(at)(i) };
+                assert_eq!(hold(kind, true, 0.0, then), (1, Some(t)), "{kind:?} on {at}");
+            }
+        }
     }
 }
 
@@ -427,25 +516,109 @@ fn short_hop_is_lower_than_full_hop() {
     assert!(short > 0.8 && full > short * 1.8, "{short} {full}");
 }
 
-#[test]
-fn wavedash_slides_along_the_ground() {
-    let mut w = World::new(T2);
+/// How far a wavedash goes with the stick held like this and the dodge on tick `at`, and how fast on
+/// each tick once it is on the floor.
+fn wavedash(kind: Kind, side: f32, up: f32, at: usize) -> (f32, Vec<f32>) {
+    let mut w = World::new([kind, Kind::Third]);
+    // Out of each other's way.
+    w.fighters[0].pos = Vec3::new(0.0, 0.0, 0.0);
+    w.fighters[1].pos = Vec3::new(0.0, 0.0, -Arena::floating().radius + 0.5);
     let start = w.fighters[0].pos;
-    let line = w.line;
-    let mut lag = false;
-    for i in 0..40 {
-        let p = match i {
-            0..2 => press(b::JUMP),
-            6 => toward(line.x, line.y, b::SHIELD),
-            _ => NONE,
-        };
-        w.step([p, NONE]);
+    let stick = w.line * side + dreamland_fight::world::up(w.line) * up;
+    let (mut speeds, mut lag) = (vec![], false);
+    for i in 0..70 {
+        let buttons = if i < 2 { b::JUMP } else { 0 } | if i == at { b::SHIELD } else { 0 };
+        let stick = if (at..at + 4).contains(&i) { stick } else { Vec2::ZERO };
+        w.step([toward(stick.x, stick.y, buttons), NONE]);
         lag |= matches!(w.fighters[0].action, Action::Land { lag: 10 });
+        if lag {
+            speeds.push(flat(w.fighters[0].vel).length());
+        }
     }
-    assert!(lag, "air dodge should land straight away");
-    let slid = flat(w.fighters[0].pos - start).dot(line);
-    assert!(slid > 1.2, "slid only {slid}");
-    assert!(w.fighters[0].grounded);
+    assert!(lag && w.fighters[0].grounded, "{kind:?}: dodge on {at} should land");
+    (flat(w.fighters[0].pos - start).dot(w.line), speeds)
+}
+
+const DIAGONAL: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+/// The flyer takes off instead of jumping.
+fn jumpers() -> impl Iterator<Item = Kind> {
+    Kind::ALL.into_iter().filter(|k| *k != Kind::Flyer)
+}
+
+#[test]
+fn a_wavedash_goes_as_far_as_the_stick_says() {
+    for kind in jumpers() {
+        for at in [5, 6, 7] {
+            let [light, light_low, low, level] =
+                [(0.6, 0.0), (DIAGONAL * 0.6, -DIAGONAL), (DIAGONAL, -DIAGONAL), (1.0, 0.0)].map(|(side, up)| wavedash(kind, side, up, at));
+            println!("{kind:?} on {at}: {} {} {} {}", light.0, light_low.0, low.0, level.0);
+            for (short, _) in [&light, &light_low] {
+                assert!((0.8..1.7).contains(short), "{kind:?} on {at}: short {short}");
+                assert!(short * 1.5 < low.0, "{kind:?} on {at}: {short} and {}", low.0);
+            }
+            assert!(
+                low.0 * 1.2 < level.0 && level.0 < 4.6,
+                "{kind:?} on {at}: {} and {}",
+                low.0,
+                level.0
+            );
+            // It runs out evenly, without a jolt when the landing is over.
+            let steps: Vec<f32> = low.1.windows(2).map(|p| p[0] - p[1]).collect();
+            assert!(steps.iter().all(|d| (-1e-5..0.02).contains(d)), "{kind:?} on {at}: {steps:?}");
+        }
+    }
+}
+
+/// Early in the crouch or just as it ends, it is the same wavedash on the same tick.
+#[test]
+fn a_dodge_one_frame_early_is_a_perfect_wavedash() {
+    for kind in jumpers() {
+        let first = (2..20).find(|at| {
+            let mut w = World::new([kind, Kind::Third]);
+            (0..=*at).for_each(|i| w.step([press(if i < 2 { b::JUMP } else { 0 }), NONE]));
+            !w.fighters[0].grounded
+        });
+        let first = first.expect("he jumps");
+        let perfect = wavedash(kind, 1.0, 0.0, first);
+        assert_eq!(wavedash(kind, 1.0, 0.0, first - 1), perfect, "{kind:?}");
+    }
+}
+
+#[test]
+fn another_shield_key_dodges_while_the_first_is_held() {
+    let dodges = |again: u8| {
+        let mut w = World::new(T2);
+        (0..30).any(|i| {
+            let buttons = match i {
+                12..16 => b::SHIELD | b::JUMP,
+                24 => b::SHIELD | again,
+                _ => b::SHIELD,
+            };
+            w.step([press(buttons), NONE]);
+            matches!(w.fighters[0].action, Action::AirDodge { .. })
+        })
+    };
+    assert!(dodges(b::RESHIELD) && !dodges(0));
+}
+
+#[test]
+fn an_up_smash_hits_whoever_stands_right_in_front() {
+    for foe in Kind::ALL {
+        for gap in [0.5, 0.8, 1.0, 1.4] {
+            let mut w = World::new([Kind::Third, foe]);
+            let line = w.line;
+            for (f, side) in w.fighters.iter_mut().zip([0.0, 1.0]) {
+                f.pos = Vec3::new(line.x, 0.0, line.y) * gap * side;
+                f.facing = line * (1.0 - 2.0 * side);
+            }
+            let hit = (0..20).any(|i| {
+                w.step([Input::new(Vec2::ZERO, if i < 2 { Vec2::Y } else { Vec2::ZERO }, 0), NONE]);
+                w.events.iter().any(|e| matches!(e, Event::Hit { by: 0, .. }))
+            });
+            assert_eq!(hit, gap < 1.2, "{foe:?} at {gap}");
+        }
+    }
 }
 
 /// Nothing to press for it: a landing is as short as it gets.
@@ -1848,6 +2021,32 @@ fn a_light_push_walks_and_a_hard_one_dashes() {
         assert!(stop.fighters[0].action == Action::Idle && flat(stop.fighters[0].pos - at).length() < 0.25);
         w.step([toward(line.x, line.y, 0), NONE]);
         assert_eq!(w.fighters[0].action, Action::Dash);
+    }
+}
+
+/// From standing he picks up speed and leans into it, and nothing jumps on the way into the run.
+#[test]
+fn a_dash_starts_evenly() {
+    for kind in jumpers() {
+        let mut w = World::at(Arena::ring(30.0), [kind, Kind::Third]);
+        w.fighters[1].pos = Vec3::new(0.0, 0.0, -25.0);
+        let line = w.line;
+        let (mut speeds, mut hips) = (vec![0.0], vec![]);
+        for _ in 0..30 {
+            w.step([toward(line.x, line.y, 0), NONE]);
+            let f = &w.fighters[0];
+            speeds.push(flat(f.pos - f.prev).length());
+            hips.push((f.body.now.hips - f.body.last.hips).length());
+        }
+        let top = w.fighters[0].stats().dash;
+        assert!(
+            speeds.windows(2).all(|p| p[1] >= p[0] - 1e-5 && p[1] - p[0] < 0.35 * top),
+            "{kind:?}: {speeds:?}"
+        );
+        assert!(speeds[3] < 0.95 * top && speeds[4] > 0.99 * top, "{kind:?}: {speeds:?}");
+        if kind == Kind::Third {
+            assert!(hips.iter().all(|h| *h < 0.06), "{hips:?}");
+        }
     }
 }
 

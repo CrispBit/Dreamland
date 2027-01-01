@@ -4,7 +4,6 @@ use crate::controls::Held;
 use crate::graphics::Graphics;
 use crate::hud::{self, Art, text};
 use crate::online::Online;
-use crate::pace::Frames;
 use crate::pads::Pads;
 use crate::save::{READY, Slots};
 use crate::select::{Device, Select};
@@ -16,6 +15,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::picking::events::{PointerMove, PointerOut, PointerOver, PointerPress};
 use bevy::prelude::*;
 use dreamland_engine::place::Places;
+use std::borrow::Cow;
 
 pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(Screen::Menu), build)
@@ -289,18 +289,17 @@ pub fn turn(what: &str, step: i32, setup: &mut Setup) {
             setup.music = LOUD[(i - step).rem_euclid(3) as usize].0;
         }
         "Frame limit" => {
-            let i = Frames::ALL.iter().position(|f| *f == setup.frames).unwrap_or(0) as i32;
-            setup.frames = Frames::ALL[(i + step).rem_euclid(Frames::ALL.len() as i32) as usize];
+            setup.frames = setup.frames.turned(step, setup.screen);
         }
         _ => {}
     }
 }
 
 /// How one of them is set.
-pub fn setting(what: &str, setup: &Setup) -> Option<&'static str> {
+pub fn setting(what: &str, setup: &Setup) -> Option<Cow<'static, str>> {
     Some(match what {
-        "Frame limit" => setup.frames.name(),
-        "Music" => LOUD.iter().find(|(l, _)| *l == setup.music).map_or("", |l| l.1),
+        "Frame limit" => setup.frames.name(setup.screen),
+        "Music" => LOUD.iter().find(|(l, _)| *l == setup.music).map_or("", |l| l.1).into(),
         _ => return None,
     })
 }
@@ -393,7 +392,7 @@ fn navigate(
     for (v, mut t) in &mut values {
         let s = match WORDS[v.0] {
             "Story" => format!("{READY}% ready"),
-            word => setting(word, &setup).unwrap_or("").into(),
+            word => setting(word, &setup).unwrap_or_default().into(),
         };
         let s = if s.is_empty() || v.0 != cursor.0 || WORDS[v.0] == "Story" {
             s

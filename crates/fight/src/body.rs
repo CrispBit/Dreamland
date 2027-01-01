@@ -219,7 +219,7 @@ impl Body {
         let moving = matches!(f.action, Action::Walk | Action::Dash | Action::Run)
             || matches!(f.action, Action::RunTurn { to } if flat(f.vel).dot(to) > 0.0);
         if f.action == Action::Dash && f.frame <= 1 && f.kind == Kind::Third {
-            self.phase = pose::push_off(speed * 60.0);
+            self.phase = pose::push_off(f.stats().dash * 60.0);
         }
         let turning = if f.kind == Kind::Ball { ball::turning(f) } else { 0.0 };
         if turning != 0.0 && !self.curled {
@@ -254,6 +254,10 @@ impl Body {
             g.pose.lean.z = self.bank;
             if let Some((_, k)) = clip {
                 g.rate = g.rate.max(k);
+            }
+            // From standing he goes into it evenly, over as many frames as he picks up speed and one more.
+            if f.action == Action::Dash && !f.doubled && f.frame < 4 {
+                g.rate = 1.0 / f32::from(5 - f.frame);
             }
         } else {
             self.bank *= 0.8;

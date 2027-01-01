@@ -720,7 +720,11 @@ impl World {
         o.grounded = high.is_none();
         let frames = high.unwrap_or(80 + (o.percent * 0.9) as u16);
         let f = &mut self.fighters[i];
-        f.set(Action::Holding { frames });
+        f.set(Action::Holding {
+            frames,
+            pummel: 0,
+            pummels: 0,
+        });
         f.fast_fall = false;
         f.vel.y = f.vel.y.max(0.0);
         self.events.push(Event::Grab { by: i, who: 1 - i });
@@ -730,24 +734,15 @@ impl World {
         for i in 0..2 {
             let j = 1 - i;
             match self.fighters[i].action {
-                Action::Holding { frames } if self.fighters[j].action == Action::Held => {
+                Action::Holding { frames, pummel, pummels } if self.fighters[j].action == Action::Held => {
                     self.place_held(i);
                     let f = &self.fighters[i];
-                    let (s, c) = (f.input.stick(), f.input.cstick());
-                    let along = if s.length() > 0.5 { s.normalize().dot(f.facing) } else { 0.0 };
-                    let jump = f.input.held(b::JUMP) && !f.last.held(b::JUMP);
-                    let down = f.input.held(b::DOWN) && !f.last.held(b::DOWN);
-                    let throw = if c.y > 0.6 || jump || f.up > crate::fighter::UP {
-                        Some(Throw::Up)
-                    } else if c.y < -0.6 || down {
-                        Some(Throw::Down)
-                    } else if along < -0.4 {
-                        Some(Throw::Back)
-                    } else if s.length() > 0.5 {
-                        Some(Throw::Forward)
-                    } else {
-                        None
-                    };
+                    if f.hitlag > 0 {
+                        continue;
+                    }
+                    let (throw, way) = f.throw().unzip();
+                    let hitting = pummels > 0 && f.frame < pummel + PUMMEL_TOTAL;
+                    let free = f.frame + self.fighters[j].mash * 7 >= frames;
                     if !f.grounded {
                         // Nobody breaks out of this one: it is over too soon.
                         let t = match throw {
@@ -759,14 +754,29 @@ impl World {
                         };
                         if f.frame > 4 {
                             let f = &mut self.fighters[i];
-                            if t == Throw::AirSide {
-                                f.facing = s.normalize();
+                            if let (Throw::AirSide, Some(way)) = (t, way) {
+                                f.facing = way;
                             }
                             f.set(Action::Throwing { t });
                         }
-                    } else if let Some(t) = throw.filter(|_| f.frame > 4) {
+                    } else if hitting && (pummels == 1 || !free) {
+                        // Nobody gets out of the first one.
+                        if f.frame >= pummel + PUMMEL_HIT && f.hit_groups == 0 {
+                            self.pummel(i, j);
+                        }
+                    } else if !hitting && f.frame > 4 && f.pummels() {
+                        let f = &mut self.fighters[i];
+                        f.eat(b::ATTACK);
+                        f.eat(b::GRAB);
+                        f.hit_groups = 0;
+                        f.action = Action::Holding {
+                            frames,
+                            pummel: f.frame,
+                            pummels: pummels.saturating_add(1),
+                        };
+                    } else if let Some(t) = throw.filter(|_| !hitting && f.frame > 4) {
                         self.fighters[i].set(Action::Throwing { t });
-                    } else if f.frame + self.fighters[j].mash * 7 >= frames {
+                    } else if free {
                         self.fighters[j].grab_proof = GRAB_REST;
                         for k in [i, j] {
                             self.fighters[k].set(Action::Land { lag: 14 });
@@ -812,6 +822,32 @@ impl World {
                 _ => {}
             }
         }
+    }
+
+    /// A blow to somebody held, who stays held.
+    fn pummel(&mut self, by: usize, who: usize) {
+        let o = &mut self.fighters[who];
+        o.percent += PUMMEL_DAMAGE;
+        o.hitlag = PUMMEL_LAG;
+        o.strung = o.strung.saturating_add(1);
+        o.strung_damage += PUMMEL_DAMAGE;
+        let (at, strung) = (o.centre(), o.strung);
+        let f = &mut self.fighters[by];
+        f.hitlag = PUMMEL_LAG;
+        f.hit_groups = 1;
+        f.add_energy(PUMMEL_DAMAGE * 1.3);
+        f.damage_dealt += PUMMEL_DAMAGE;
+        self.events.push(Event::Hit {
+            by,
+            who,
+            at,
+            damage: PUMMEL_DAMAGE,
+            knock: 0.0,
+            away: Vec3::new(f.facing.x, 0.0, f.facing.y),
+            lag: PUMMEL_LAG,
+            electric: false,
+            strung,
+        });
     }
 
     fn place_held(&mut self, by: usize) {

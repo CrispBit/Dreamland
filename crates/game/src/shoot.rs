@@ -377,8 +377,8 @@ const GAITS: [(&str, Action, f32, u32); 7] = [
     ("b-fastwalk", Action::Walk, 3.9, 3),
     ("c-story", Action::Run, 5.6, 4),
     ("d-jog", Action::Run, 6.84, 3),
-    ("e-run", Action::Run, 11.1, 3),
-    ("f-dash", Action::Dash, 10.4, 2),
+    ("e-run", Action::Run, 10.1, 3),
+    ("f-dash", Action::Dash, 9.4, 2),
     ("g-skid", Action::Skid, 5.0, 2),
 ];
 

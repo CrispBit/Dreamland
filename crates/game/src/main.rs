@@ -173,6 +173,8 @@ pub struct Setup {
     /// How loud the music is, 0 to 1.
     pub music: f32,
     pub frames: pace::Frames,
+    /// Thousandths of a picture a second that the screen shows.
+    pub screen: u32,
 }
 
 impl Default for Setup {
@@ -185,6 +187,7 @@ impl Default for Setup {
             watch: false,
             stage: 0,
             music: 1.0,
+            screen: 60_000,
             frames: default(),
         }
     }

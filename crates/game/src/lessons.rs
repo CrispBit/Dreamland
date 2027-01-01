@@ -125,12 +125,29 @@ impl Look<'_> {
 
     /// You hit with this just now.
     fn hit(&self, m: Move) -> bool {
+        self.struck() && matches!(self.me().action, Action::Attack { m: now, .. } if now == m)
+    }
+
+    /// You hit with anything just now.
+    fn struck(&self) -> bool {
         self.w.events.iter().any(|e| matches!(e, Event::Hit { by: 0, .. }))
-            && matches!(self.me().action, Action::Attack { m: now, .. } if now == m)
+    }
+
+    /// Blows to whoever you hold now.
+    fn pummels(&self) -> u8 {
+        if let Action::Holding { pummels, .. } = self.me().action {
+            pummels
+        } else {
+            0
+        }
+    }
+
+    fn holds(&self) -> bool {
+        matches!(self.me().action, Action::Holding { .. } | Action::Throwing { .. })
     }
 
     fn threw(&self, t: Throw) -> bool {
-        self.w.events.iter().any(|e| matches!(e, Event::Hit { by: 0, .. })) && self.me().action == Action::Throwing { t }
+        self.struck() && self.me().action == Action::Throwing { t }
     }
 
     /// The hit you took just now, and the way it launches.
@@ -692,7 +709,7 @@ pub fn all() -> Vec<Lesson> {
                         "Shield_ > HIT Up + Attack",
                         |l, m| {
                             m.flag |= blocked(l, false);
-                            m.flag && l.swing(Move::UpSmash)
+                            m.flag && l.hit(Move::UpSmash)
                         },
                         |l, _| match l.me().action {
                             Action::ShieldStun { frames } if l.me().frame + 6 >= frames => keys(&[Act::Shield, Act::Up, Act::Attack]),
@@ -758,13 +775,32 @@ pub fn all() -> Vec<Lesson> {
             gap: 2.0,
             ..lesson(
                 "Grabs",
-                "A grab goes through a shield. Down and up lead on to more, forward and back send them away.",
+                "A grab goes through a shield. Hit them while you hold them: the first always lands. Down and up lead on, the sides send them away.",
                 vec![
                     step(
                         "Grab",
                         "Grab",
                         |l, _| matches!(l.me().action, Action::Holding { .. }),
                         |l, _| l.hold(NONE),
+                    ),
+                    step(
+                        "Pummel",
+                        "Grab > Attack",
+                        |l, _| l.pummels() > 0 && l.struck(),
+                        |l, _| l.hold(l.tap(Act::Attack)),
+                    ),
+                    step(
+                        "Pummel, and throw out of it",
+                        "Grab > Attack > CDown",
+                        |l, m| {
+                            m.flag |= l.pummels() > 0;
+                            m.flag &= l.holds();
+                            m.flag && l.threw(Throw::Down)
+                        },
+                        |l, _| match l.pummels() {
+                            0 => l.hold(l.tap(Act::Attack)),
+                            _ => keys(&[Act::CDown]),
+                        },
                     ),
                     step(
                         "Down throw",
@@ -1216,7 +1252,7 @@ fn air_grab(l: &Look, then: Held) -> Held {
 
 fn wavedash(l: &Look, _: &Memo) -> Held {
     match l.me().action {
-        Action::Air => l.go(round(l)).and(l.tap(Act::Shield)),
+        Action::JumpSquat { .. } if l.me().frame >= l.me().stats().jump_squat => l.go(round(l)).and(l.tap(Act::Shield)),
         _ if l.free() => l.tap(Act::Jump),
         _ => NONE,
     }
@@ -1225,7 +1261,9 @@ fn wavedash(l: &Look, _: &Memo) -> Held {
 /// Slides that came out of a dodge into the ground.
 fn waved(l: &Look, m: &mut Memo, times: u32) -> bool {
     let f = l.me();
-    if m.flag && f.grounded && flat(f.vel).length() > 0.05 {
+    // A perfect one is on the floor again on the tick it begins.
+    m.flag |= l.cue(|c| *c == Cue::Dodge);
+    if m.flag && matches!(f.action, Action::Land { .. }) && flat(f.vel).length() > 0.05 {
         m.n += 1;
     }
     m.flag = matches!(f.action, Action::AirDodge { .. }) && f.frame < 12;

@@ -33,6 +33,8 @@ const DASH_MOST: u16 = 11;
 pub const DANCE_ENERGY: f32 = 1.0;
 /// How much of its speed a dash back has on its first frames: he plants a foot and pushes off.
 const PUSH_OFF: [f32; 2] = [0.15, 0.6];
+/// The same for one from standing, which is at full speed on its fourth frame.
+const PICK_UP: [f32; 3] = [0.25, 0.55, 0.85];
 /// After a block, the next letting go only parries if it comes this much later.
 const PARRY_REST: u16 = 3;
 /// And a grab out of the shield is this much later.
@@ -59,6 +61,11 @@ const FORESIGHT: u16 = 5;
 const FLAILING: f32 = 2.4;
 /// From here on the stick is a dash. Short of it, it walks.
 pub const GO: f32 = 0.7;
+/// How fast a dodge into the floor starts to slide, which is how far a wavedash goes: with a light push,
+/// with the stick down to the side, and straight to the side.
+const WAVE: [f32; 3] = [1.3 * U, 1.95 * U, 2.4 * U];
+/// How fast it goes down, so that a late one is soon on the floor too.
+const WAVE_DOWN: f32 = 2.2 * U;
 /// How far up the stick asks for what goes up.
 pub const UP: f32 = 0.6;
 /// Ultimate's normal stick sensitivity, counting the frame of the flick.
@@ -153,6 +160,9 @@ pub enum Action {
     Grab,
     Holding {
         frames: u16,
+        /// The frame on which the last blow to whoever is held began, and how many there were.
+        pummel: u16,
+        pummels: u8,
     },
     Held,
     Throwing {
@@ -213,7 +223,7 @@ pub struct Fighter {
     parries: bool,
     /// Frames since the stick was pushed against the dash he is in, and whether that began as a turn itself.
     against: u16,
-    doubled: bool,
+    pub(crate) doubled: bool,
     /// Pick the move and its direction at the press, not when recovery ends.
     attack: Move,
     aim: Vec2,
@@ -257,6 +267,8 @@ pub struct Fighter {
     /// What it meets the stage with.
     pub ecb: Ecb,
     pub mash: u16,
+    /// The way to throw that was asked for last, by the C stick, jump or down, until there is time for it.
+    toss: Vec2,
     /// Frames since the shield press that may still catch a fall.
     tech: u16,
     /// What its last hits were, the newest first.
@@ -392,6 +404,7 @@ impl Fighter {
             ecb: Ecb::standing(kind),
             mash: 0,
             tech: 999,
+            toss: Vec2::ZERO,
             recent: [0; 9],
             fresh: 1.0,
             grab_proof: 0,
@@ -561,6 +574,25 @@ impl Fighter {
         self.vel = Vec3::ZERO;
     }
 
+    /// The throw that is asked for, and for one to the side which way that is.
+    pub fn throw(&self) -> Option<(Throw, Vec2)> {
+        let (c, stick) = (self.toss, self.input.stick());
+        let way = match c {
+            Vec2::ZERO if self.up > UP => return Some((Throw::Up, self.facing)),
+            Vec2::ZERO if stick.length() > 0.5 => stick.normalize(),
+            Vec2::ZERO => return None,
+            _ if c.x.abs() > c.y.abs() => self.right * c.x.signum(),
+            _ => return Some((if c.y > 0.0 { Throw::Up } else { Throw::Down }, self.facing)),
+        };
+        Some((if way.dot(self.facing) < -0.4 { Throw::Back } else { Throw::Forward }, way))
+    }
+
+    /// Asked to hit whoever he holds, as early as the blow before, and not to throw since.
+    pub fn pummels(&self) -> bool {
+        let asked = |btn: u8| self.since[btn.trailing_zeros() as usize] < PUMMEL_TOTAL;
+        self.toss == Vec2::ZERO && (asked(b::ATTACK) || asked(b::GRAB))
+    }
+
     /// Let go of the shield.
     fn lower(&mut self) {
         self.parries = self.braced >= PARRY_REST;
@@ -589,7 +621,8 @@ impl Fighter {
     }
 
     fn pressed(&self, btn: u8) -> bool {
-        self.input.held(btn) && !self.last.held(btn)
+        let fresh = |b: u8| self.input.held(b) && !self.last.held(b);
+        fresh(btn) || btn == b::SHIELD && fresh(b::RESHIELD)
     }
 
     /// Pressed within the last few frames, so a slightly early press still counts.
@@ -597,7 +630,7 @@ impl Fighter {
         self.since[btn.trailing_zeros() as usize] <= BUFFER
     }
 
-    fn eat(&mut self, btn: u8) {
+    pub(crate) fn eat(&mut self, btn: u8) {
         self.since[btn.trailing_zeros() as usize] = 999;
     }
 
@@ -684,6 +717,17 @@ impl Fighter {
                 self.since[b::ATTACK.trailing_zeros() as usize] = 0;
                 (self.attack, self.aim) = (m, aim);
             }
+        }
+        // In a hold the last thing asked for counts, a throw or a blow.
+        let holding = matches!(self.action, Action::Holding { .. });
+        if flicked {
+            self.toss = c;
+        } else if !holding && self.action != Action::Grab || self.pressed(b::ATTACK) || self.pressed(b::GRAB) {
+            self.toss = Vec2::ZERO;
+        } else if holding && self.pressed(b::JUMP) {
+            self.toss = Vec2::Y;
+        } else if holding && self.pressed(b::DOWN) {
+            self.toss = Vec2::NEG_Y;
         }
         if self.pressed(b::SHIELD) && self.tech > TECH_REST {
             self.tech = 0;
@@ -888,6 +932,10 @@ impl Fighter {
                     let ahead = stick.dot(self.facing);
                     self.hop = i8::from(ahead > 0.3) - i8::from(ahead < -0.3);
                     self.events.push(Cue::Jump);
+                    // Asked for in the crouch or right now, it slides before he has left the floor.
+                    if !self.buffered(b::ATTACK) {
+                        self.air_dodge();
+                    }
                 }
             }
             Action::Air => {
@@ -1079,10 +1127,18 @@ impl Fighter {
         self.facing = d;
         self.doubled = self.action == Action::Dash;
         self.against = 999;
-        let v = d * self.stats().dash * if self.doubled { PUSH_OFF[0] } else { 1.0 };
-        (self.vel.x, self.vel.z) = (v.x, v.y);
         self.set(Action::Dash);
+        let v = d * self.dashing();
+        (self.vel.x, self.vel.z) = (v.x, v.y);
         self.events.push(Cue::Dash);
+    }
+
+    /// How fast a dash goes on the frames in which it picks up speed. Whoever was faster stays so.
+    fn dashing(&self) -> f32 {
+        let gain: &[f32] = if self.doubled { &PUSH_OFF } else { &PICK_UP };
+        let top = self.stats().dash;
+        let least = top * gain.get(self.frame as usize).copied().unwrap_or(1.0);
+        flat(self.vel).dot(self.facing).clamp(least, top)
     }
 
     /// Left or right, and nothing in between: whatever comes next would keep him that way. How it looks to
@@ -1258,10 +1314,18 @@ impl Fighter {
         self.eat(b::SHIELD);
         let stick = self.input.stick();
         let mut dir = Vec3::new(stick.x, 0.0, stick.y);
+        let mut wave = None;
         if stick.length() > 0.3 {
             dir = dir.normalize();
             // Close to the ground this angles down on its own, so a jump into air dodge is a wavedash.
             if self.air_time < 9 || self.input.held(b::DOWN) {
+                let [light, low, level] = WAVE;
+                let speed = if stick.length() < GO {
+                    light
+                } else {
+                    level + (low - level) * (-self.up).clamp(0.0, 1.0)
+                };
+                wave = Some(Vec3::new(dir.x * speed, -WAVE_DOWN, dir.z * speed));
                 dir = Vec3::new(dir.x * 0.95, -0.31, dir.z * 0.95);
             } else if self.input.held(b::JUMP) || self.up > UP {
                 dir = Vec3::new(dir.x, 1.0, dir.z).normalize();
@@ -1271,7 +1335,7 @@ impl Fighter {
         } else if self.up > UP {
             dir = Vec3::Y;
         }
-        self.vel = dir * 3.1 * U;
+        self.vel = wave.unwrap_or(dir * 3.1 * U);
         self.knock = Vec3::ZERO;
         self.fast_fall = false;
         self.set(Action::AirDodge { dir });
@@ -1681,8 +1745,8 @@ impl Fighter {
             };
             v = match self.action {
                 Action::Walk => push(v, s.walk * (stick.length() / GO).min(1.0), s.traction * 2.2),
-                Action::Dash if self.doubled && self.frame <= PUSH_OFF.len() as u16 => {
-                    self.facing * s.dash * PUSH_OFF.get(self.frame as usize).copied().unwrap_or(1.0)
+                Action::Dash if self.frame as usize <= if self.doubled { PUSH_OFF.len() } else { PICK_UP.len() } => {
+                    self.facing * self.dashing()
                 }
                 Action::Dash if stick.length() > 0.3 || self.frame < DASH_LEAST => push(v, s.run, s.traction * 2.0),
                 Action::Dash => slide(v, 4.5),

@@ -5,7 +5,7 @@
 //! Points are (right, up, forward) in metres from the ground under the fighter. Angles are
 //! (forward, right turn, right lean) in radians.
 
-use crate::data::{MoveData, THROW_RELEASE, Throw};
+use crate::data::{MoveData, PUMMEL_HIT, PUMMEL_TOTAL, THROW_RELEASE, Throw};
 use crate::fighter::flat;
 use crate::num::Trig;
 use crate::skeleton::{model, tilt};
@@ -717,6 +717,18 @@ pub fn pace(kind: Kind, speed: f32) -> f32 {
         TAU / gait(speed).long
     } else {
         TAU / tread(speed).0
+    }
+}
+
+/// How low he is in a dash. Low for as long as it can still turn back, so that a dash dance never stands
+/// up, and from there up into the run.
+pub fn burst(f: &Fighter) -> f32 {
+    let frame = f32::from(f.frame);
+    match f.action {
+        Action::Dash => ((14.0 - frame) / 6.0).clamp(0.0, 1.0),
+        Action::Run => ((6.0 - frame) / 12.0).max(0.0),
+        Action::RunTurn { .. } => 0.45,
+        _ => 0.0,
     }
 }
 
@@ -1594,16 +1606,8 @@ fn figure(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
         }
         Action::Walk | Action::Dash | Action::Run | Action::RunTurn { .. } if !robot => {
             // From how fast it really goes: a full push of the stick is already a run.
-            let burst = if f.action == Action::Dash {
-                // Low for as long as it can still turn back, so that a dash dance never stands up.
-                ((14.0 - frame) / 6.0).clamp(0.0, 1.0)
-            } else if matches!(f.action, Action::RunTurn { .. }) {
-                0.45
-            } else {
-                0.0
-            };
             let own = if f.kind == Kind::Ball { ball::STEP } else { 1.0 };
-            (travel(flat(f.vel).length() * 60.0 / own, phase, burst), 1.0)
+            (travel(flat(f.vel).length() * 60.0 / own, phase, burst(f)), 1.0)
         }
         Action::Walk | Action::Dash | Action::Run | Action::RunTurn { .. } => (stride(kind, flat(f.vel).length() * 60.0, phase), 1.0),
         Action::Skid if !robot => {
@@ -1779,10 +1783,18 @@ fn figure(f: &Fighter, manner: Manner, phase: f32, t: f32) -> Goal {
             p.fist = 0.2;
             (p, 0.45)
         }
-        Action::Holding { .. } => {
+        Action::Holding { pummel, pummels, .. } => {
             let mut p = if f.grounded { rest } else { air };
             p.hands = [v(-0.18, 1.3, 0.68), v(0.18, 1.3, 0.68)];
             p.chest = v(0.1, 0.0, 0.0);
+            // Draws back, and butts with all of him.
+            let blow = match f.frame.saturating_sub(pummel) + 1 {
+                n if pummels == 0 || n >= PUMMEL_TOTAL => 0.0,
+                n if n < PUMMEL_HIT => -0.5,
+                n => 1.0 - f32::from(n - PUMMEL_HIT) / f32::from(PUMMEL_TOTAL - PUMMEL_HIT),
+            };
+            p.hips.z += 0.16 * blow;
+            p.chest.x += 0.35 * blow;
             (p, 0.4)
         }
         Action::Throwing { t: throw } => {
