@@ -201,6 +201,65 @@ fn spot_dodge_beats_grab() {
 }
 
 #[test]
+fn c_down_spot_dodges_after_a_frame_of_shield() {
+    let c = |buttons| Input::new(Vec2::ZERO, Vec2::NEG_Y, buttons);
+    for kind in Kind::ALL.into_iter().filter(|k| *k != Kind::Flyer) {
+        for tilt in [0, b::TILT] {
+            // Both at once: the shield is there first.
+            let mut w = open([kind, Kind::Third]);
+            w.step([c(b::SHIELD | tilt), NONE]);
+            assert_eq!(w.fighters[0].action, Action::Shield, "{kind:?}");
+            w.step([press(b::SHIELD), NONE]);
+            assert_eq!(w.fighters[0].action, Action::SpotDodge, "{kind:?}");
+
+            // With the shield up already it is at once.
+            let mut w = open([kind, Kind::Third]);
+            run(&mut w, 10, |_| [press(b::SHIELD), NONE]);
+            w.step([c(b::SHIELD | tilt), NONE]);
+            assert_eq!(w.fighters[0].action, Action::SpotDodge, "{kind:?}");
+
+            // Asked for while he still lands, or while a blocked hit holds him.
+            for (busy, early) in [(Action::Land { lag: 12 }, 8), (Action::ShieldStun { frames: 12 }, 8)] {
+                let mut w = open([kind, Kind::Third]);
+                w.fighters[0].set(busy);
+                let mut seen = vec![];
+                for i in 0..20 {
+                    w.step([if i == 12 - early { c(b::SHIELD | tilt) } else { press(b::SHIELD) }, NONE]);
+                    let a = w.fighters[0].action;
+                    if seen.last() != Some(&a) {
+                        seen.push(a);
+                    }
+                }
+                assert_eq!(seen, [busy, Action::Shield, Action::SpotDodge], "{kind:?}");
+            }
+        }
+        // Without a shield it is still an attack.
+        let mut w = open([kind, Kind::Third]);
+        w.step([c(0), NONE]);
+        assert_eq!(
+            w.fighters[0].action,
+            Action::Attack {
+                m: Move::DownSmash,
+                air: false
+            },
+            "{kind:?}"
+        );
+    }
+    // An attack after it takes its place, and is a grab as ever.
+    let mut w = open(T2);
+    w.fighters[0].set(Action::ShieldStun { frames: 12 });
+    run(&mut w, 20, |i| {
+        let now = match i {
+            5 => c(b::SHIELD),
+            9 => press(b::SHIELD | b::ATTACK),
+            _ => press(b::SHIELD),
+        };
+        [now, NONE]
+    });
+    assert_eq!(w.fighters[0].action, Action::Grab);
+}
+
+#[test]
 fn robot_heavy_can_be_shielded_and_grabbed_for() {
     let mut w = close([Kind::Third, Kind::Robot]);
     let smash = Input::new(Vec2::ZERO, w.side(-flat(w.fighters[1].pos)), 0);

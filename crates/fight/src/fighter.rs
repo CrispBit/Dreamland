@@ -226,6 +226,8 @@ pub struct Fighter {
     /// Pick the move and its direction at the press, not when recovery ends.
     attack: Move,
     aim: Vec2,
+    /// That press was the C-stick down, which is a spot dodge once the shield is up.
+    c_low: bool,
     /// To the right along the line, as the camera has it. Set by the world on every frame.
     pub right: Vec2,
     /// Always at its start value for fighters without an energy meter.
@@ -388,6 +390,7 @@ impl Fighter {
             doubled: false,
             attack: Move::Jab1,
             aim: Vec2::ZERO,
+            c_low: false,
             charge: 0,
             hit_groups: 0,
             bounced: false,
@@ -710,11 +713,12 @@ impl Fighter {
             };
         } else if self.pressed(b::ATTACK) || flicked {
             let (m, aim) = self.strike(if flicked { c } else { Vec2::ZERO });
+            let low = flicked && c.y < 0.0 && c.y.abs() >= c.x.abs();
             // A C-stick tilt is not a shield grab.
-            if self.pressed(b::ATTACK) || m == Move::UpSmash || !matches!(self.action, Action::Shield | Action::ShieldStun { .. }) {
+            if self.pressed(b::ATTACK) || low || m == Move::UpSmash || !self.shielding() {
                 self.eat(b::SPECIAL);
                 self.since[b::ATTACK.trailing_zeros() as usize] = 0;
-                (self.attack, self.aim) = (m, aim);
+                (self.attack, self.aim, self.c_low) = (m, aim, low);
             }
         }
         // In a hold the last thing asked for counts, a throw or a blow.
@@ -986,7 +990,11 @@ impl Fighter {
                 if self.out_of_shield() {
                     return;
                 }
-                if s.can_grab && (self.buffered(b::GRAB) || self.buffered(b::ATTACK)) {
+                if self.c_low && self.buffered(b::ATTACK) {
+                    self.eat(b::ATTACK);
+                    self.set(Action::SpotDodge);
+                    self.events.push(Cue::Dodge);
+                } else if s.can_grab && (self.buffered(b::GRAB) || self.buffered(b::ATTACK)) {
                     if self.braced >= BRACED {
                         self.eat(b::GRAB);
                         self.eat(b::ATTACK);
