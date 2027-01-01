@@ -92,6 +92,7 @@ pub struct Soft {
     beads: Vec<Bead>,
     /// Hip and knee, left and right.
     legs: Option<[[usize; 2]; 2]>,
+    folds: [Option<usize>; 2],
     owned: Vec<bool>,
     /// Which way each leg is away from the other.
     out: [f32; 2],
@@ -109,6 +110,7 @@ struct Leg {
     out: f32,
     /// A raised thigh lifts the hem relative to the pelvis, even upside down.
     lift: f32,
+    fold: f32,
 }
 
 impl Leg {
@@ -143,7 +145,7 @@ impl Leg {
         let way = if l > 1e-3 { d / l } else { self.turn * Vec3::NEG_Z };
         let front = (self.turn * Vec3::NEG_Z).dot(way).max(0.0);
         // The knit lies inside the chains at folds, most of all down the front.
-        let clearance = 0.005 + t * front * (0.018 + 0.035 * self.lift);
+        let clearance = 0.005 + t * front * (0.018 + 0.035 * self.lift - 0.12 * self.fold);
         way * ((self.thick(way, t) + clearance) * fit - l).max(0.0)
     }
 }
@@ -164,6 +166,7 @@ impl Soft {
                 turn: Quat::IDENTITY,
                 out: (plan[l[s][0]].pos.x - plan[l[1 - s][0]].pos.x).signum(),
                 lift: 0.0,
+                fold: 0.0,
             })
         });
         let mut beads: Vec<Bead> = vec![];
@@ -222,6 +225,10 @@ impl Soft {
             beads[i].out = ((beads[i].pos - middle) * Vec3::new(1.0, 0.0, 1.0)).normalize_or(Vec3::Z);
         }
         let mut owned = vec![false; plan.len()];
+        let folds = ["fold_l", "fold_r"].map(|name| names.iter().position(|n| n == name));
+        for i in folds.into_iter().flatten() {
+            owned[i] = true;
+        }
         for b in &beads {
             owned[b.bone] = true;
             owned[b.root] = true;
@@ -229,6 +236,7 @@ impl Soft {
         Self {
             beads,
             legs,
+            folds,
             owned,
             out: made.map_or([1.0; 2], |l| l.map(|l| l.out)),
             was: None,
@@ -276,12 +284,27 @@ impl Soft {
         self.left = (self.left + dt).min(0.1);
         let legs = self.legs.map(|l| {
             let up = plan[l[0][0]].parent.map_or(Vec3::Y, |p| posed[p].turn * Vec3::Y);
-            [0, 1].map(|s| Leg {
-                hip: *whole * posed[l[s][0]].pos,
-                knee: *whole * posed[l[s][1]].pos,
-                turn: whole.rotation * posed[l[s][0]].turn,
-                out: self.out[s],
-                lift: up.dot(posed[l[s][0]].turn * Vec3::NEG_Z).max(0.0),
+            [0, 1].map(|s| {
+                let thigh = posed[l[s][0]];
+                let lift = up.dot(thigh.turn * Vec3::NEG_Z).max(0.0);
+                // Where a thigh presses against the belly, the cloth gives on the front of the leg only.
+                let mut fold = 0.0;
+                if let Some(i) = self.folds[s] {
+                    let high = up.dot(thigh.turn * Vec3::NEG_Y);
+                    fold = ((high + 0.4) * 0.5).clamp(0.0, 0.42) * lift;
+                    posed[i] = thigh;
+                    if fold > 0.0 {
+                        posed[i].turn *= Quat::from_rotation_x(-fold);
+                    }
+                }
+                Leg {
+                    hip: *whole * thigh.pos,
+                    knee: *whole * posed[l[s][1]].pos,
+                    turn: whole.rotation * thigh.turn,
+                    out: self.out[s],
+                    lift,
+                    fold,
+                }
             })
         });
         if let Some(legs) = legs {
@@ -466,6 +489,7 @@ mod tests {
             turn: posed[3].turn,
             out: 1.0,
             lift: 1.0,
+            fold: 0.0,
         };
         assert!(
             leg.push(posed[front].pos, 0.9).length() < 0.02,

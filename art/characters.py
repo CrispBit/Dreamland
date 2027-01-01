@@ -779,7 +779,7 @@ def drape_fix(body, top, legs, rig, smooth_legs):
     settle(top, 8, sweater_pin(top, rig), [(flesh, 9), (tree_of(legs), max(v.co.z for v in legs.data.vertices) - .03)], .004)
 
 
-def tuck(legs, top, deep=.016):
+def tuck(legs, top, rig, deep=.016):
     """What the sweater always covers is a little thinner than it would be, so it has room under there when he moves."""
     low = min(v.co.z for v in top.data.vertices if abs(v.co.x) < .12)
     ns = [v.normal.copy() for v in legs.data.vertices]
@@ -794,6 +794,26 @@ def tuck(legs, top, deep=.016):
             out = (v.co - q).dot(n) + .004
             if .004 < out < .05 and abs(n.z) < .8:            # through already, or all but
                 v.co -= n * out * k
+
+    activate(rig)
+    bpy.ops.object.mode_set(mode="EDIT")
+    for side in ("l", "r"):
+        thigh = rig.data.edit_bones["thigh_" + side]
+        fold = rig.data.edit_bones.new("fold_" + side)
+        fold.head, fold.tail, fold.parent = thigh.head, thigh.tail, thigh
+        group = legs.vertex_groups[thigh.name]
+        front = legs.vertex_groups.new(name=fold.name)
+        for v in legs.data.vertices:
+            d = v.co - thigh.head
+            share = ease(-d.y, -.025, .085) * ease(d.z, -.34, -.20)
+            if share > 0:
+                for g in v.groups:
+                    if g.group == group.index:
+                        w = g.weight * share
+                        g.weight -= w
+                        front.add([v.index], w, "REPLACE")
+                        break
+    bpy.ops.object.mode_set(mode="OBJECT")
 
 
 def limb_frame(points, ref):
@@ -1693,7 +1713,7 @@ def third():
     drape(trousers, [collider, boots], lambda c: 1 if c.z > .98 else 0, slack=.02, gap=.003, frames=26)
     drape(top, [collider, trousers], sweater_pin(top, rig), slack=.06)
     drape_fix(body, top, trousers, rig, smooth_legs=3)
-    tuck(trousers, top)
+    tuck(trousers, top, rig)
 
     subdivide(boots)
     set_material(top, cloth_mat("third_sweater", "#333f94", .92, fabric=KNIT, cables=1))
@@ -1935,7 +1955,7 @@ def second():
     drape(shorts, [body], lambda c: 1 if c.z > .98 else 0, slack=.03, gap=.004, frames=26)
     drape(top, [body, shorts], sweater_pin(top, rig), slack=.065)
     drape_fix(body, top, shorts, rig, smooth_legs=3)
-    tuck(shorts, top)
+    tuck(shorts, top, rig)
     subdivide(boots)
     set_material(top, cloth_mat("second_sweater", "#85888c", .92, fabric=KNIT))
     top.data.materials[0]["decal"] = "art/textures/second_lettering.png|back|0|1.45|0.25"

@@ -91,7 +91,7 @@ fn load(file: &str) -> Doll {
         .filter(|&i| share(i, &loose) > 0.5)
         .map(|i| at[i].y)
         .fold(9.0, f32::min);
-    let leg = |b: usize| names[b] == "pelvis" || matches!(plan[b].role, Role::Thigh(_) | Role::Calf(_));
+    let leg = |b: usize| names[b] == "pelvis" || names[b].starts_with("fold_") || matches!(plan[b].role, Role::Thigh(_) | Role::Calf(_));
     let mut knit: Vec<_> = faces.into_iter().filter(|f| f.iter().any(|&i| share(i, &loose) > 0.003)).collect();
     knit.sort_unstable_by_key(|f| {
         let p = at[f[0]];
@@ -255,6 +255,17 @@ fn wear(d: &Doll, ticks: usize, pictures: usize) -> BTreeMap<String, (Look, f32)
 fn the_legs_stay_covered_between_ticks() {
     for (action, (look, _)) in wear(&load("third"), 1500, 2) {
         assert_eq!(look.worst, 0.0, "{action}");
+    }
+}
+
+#[test]
+fn the_legs_stay_covered_in_shorts() {
+    let d = load("second");
+    assert!(!d.legs.is_empty() && !d.knit.is_empty());
+    for pictures in [1, 2] {
+        for (action, (look, _)) in wear(&d, 1500, pictures) {
+            assert_eq!(look.worst, 0.0, "{action}, {pictures} pictures per tick");
+        }
     }
 }
 

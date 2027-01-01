@@ -398,17 +398,9 @@ pub fn solve(bones: &[Rest], hips: Vec3, p: &Pose, x: &Extra, out: &mut [Posed])
                     across = across.normalize_or(b.hinge).lerp(own * b.hinge, x.clip.weight);
                 }
                 let across = (across - line * line.dot(across)).normalize_or(lean * b.hinge);
-                let mut out = across.cross(line) + across * side * 0.2;
+                let out = across.cross(line) + across * side * 0.2;
                 size *= 1.0 - 0.92 * p.tuck;
-                let mut knee = joint(pos, feet[s], b.len, b.next, out);
-                if own.is_some() {
-                    let high = (knee - pos).dot(pt * Vec3::Y) / b.len;
-                    if high > 0.1 {
-                        out += across * side * ((high - 0.1) * 3.5).min(1.2);
-                        knee = joint(pos, feet[s], b.len, b.next, out);
-                    }
-                }
-                middle[1][s] = knee;
+                middle[1][s] = joint(pos, feet[s], b.len, b.next, out);
                 hinges[1][s] = line.cross(out);
                 lay(b.dir, b.hinge, (middle[1][s] - pos).normalize(), hinges[1][s])
             }
