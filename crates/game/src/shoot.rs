@@ -846,13 +846,18 @@ fn run(
                     b.cube = true;
                 });
             }
+            if frame == WARMUP + 735 {
+                let mut page = crate::pads::pose(8, false, None);
+                page.box_page = true;
+                commands.insert_resource(page);
+            }
             if frame == WARMUP + 760 || frame == WARMUP + 800 {
                 commands.remove_resource::<crate::pads::Pads>();
                 let (page, saves) = crate::save::pose(if frame == WARMUP + 760 { 0 } else { 2 }, frame == WARMUP + 800);
                 commands.insert_resource(page);
                 commands.insert_resource(saves);
             }
-            if [300, 600, 640, 680, 730, 790, 830].contains(&(frame - WARMUP.min(frame))) {
+            if [300, 600, 640, 680, 730, 750, 790, 830].contains(&(frame - WARMUP.min(frame))) {
                 shot(&mut commands, format!("menu-{}", frame - WARMUP));
             }
             done = frame > WARMUP + 900;

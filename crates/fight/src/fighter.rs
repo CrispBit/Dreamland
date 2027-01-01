@@ -61,9 +61,8 @@ const FORESIGHT: u16 = 5;
 const FLAILING: f32 = 2.4;
 /// From here on the stick is a dash. Short of it, it walks.
 pub const GO: f32 = 0.7;
-/// How fast a dodge into the floor starts to slide, which is how far a wavedash goes: with a light push,
-/// with the stick down to the side, and straight to the side.
-const WAVE: [f32; 3] = [1.3 * U, 1.95 * U, 2.4 * U];
+const WAVE_DIAGONAL: f32 = 1.8 * U;
+const WAVE_STRAIGHT: f32 = 2.4 * U;
 /// How fast it goes down, so that a late one is soon on the floor too.
 const WAVE_DOWN: f32 = 2.2 * U;
 /// How far up the stick asks for what goes up.
@@ -1320,12 +1319,7 @@ impl Fighter {
             dir = dir.normalize();
             // Close to the ground this angles down on its own, so a jump into air dodge is a wavedash.
             if self.air_time < 9 || self.input.held(b::DOWN) {
-                let [light, low, level] = WAVE;
-                let speed = if stick.length() < GO {
-                    light
-                } else {
-                    level + (low - level) * (-self.up).clamp(0.0, 1.0)
-                };
+                let speed = if self.up < 0.0 { WAVE_DIAGONAL } else { WAVE_STRAIGHT };
                 wave = Some(Vec3::new(dir.x * speed, -WAVE_DOWN, dir.z * speed));
                 dir = Vec3::new(dir.x * 0.95, -0.31, dir.z * 0.95);
             } else if self.input.held(b::JUMP) || self.up > UP {

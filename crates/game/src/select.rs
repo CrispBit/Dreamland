@@ -314,8 +314,9 @@ pub fn title(name: &str) -> String {
         .replace('_', " ")
 }
 
-fn called(d: Device) -> &'static str {
+fn called(d: Device, binds: &crate::binds::Binds) -> &'static str {
     match d {
+        Device::Pad(e) if binds.is_box(e) => binds.connected[&e].detected.unwrap_or("Box"),
         Device::Pad(_) => "Controller",
         _ => "Keyboard",
     }
@@ -348,6 +349,7 @@ fn chip(p: &mut ChildSpawnerCommands, who: usize, bot: bool, sure: bool) {
 fn draw(
     page: Res<Select>,
     setup: Res<Setup>,
+    binds: Res<crate::binds::Binds>,
     stages: Res<Stages>,
     art: Res<Art>,
     assets: Res<AssetServer>,
@@ -488,7 +490,11 @@ fn draw(
                         if cpu && turn {
                             p.spawn((Click::Level, button(format!("Difficulty: {level}    (up / down)"))));
                         } else {
-                            let what = if cpu { level } else { called(Select::owner(&setup, i)).into() };
+                            let what = if cpu {
+                                level
+                            } else {
+                                called(Select::owner(&setup, i), &binds).into()
+                            };
                             p.spawn(text(what, 2.3, SOFT));
                         }
                         if cpu && !setup.watch {

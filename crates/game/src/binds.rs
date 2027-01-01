@@ -119,6 +119,26 @@ pub struct Binds {
     pub key_tilt: bool,
     #[serde(default)]
     pub pad_tilt: [bool; 2],
+    #[serde(default = "box_buttons")]
+    pub box_buttons: BTreeMap<Act, Vec<GamepadButton>>,
+    #[serde(default)]
+    pub box_tilt: bool,
+    #[serde(default)]
+    pub box_swap: bool,
+    /// Only explicit choices. XInput can hide the maker behind a generic Xbox name.
+    #[serde(default)]
+    pub overrides: BTreeMap<String, bool>,
+    #[serde(skip)]
+    pub connected: BTreeMap<Entity, Controller>,
+    #[serde(skip)]
+    pub last_pad: Option<Entity>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Controller {
+    pub key: String,
+    pub name: String,
+    pub detected: Option<&'static str>,
 }
 
 type Of<T> = (Act, &'static [T]);
@@ -148,14 +168,15 @@ const KEYS: [Of<KeyCode>; 14] = {
 
 const MOUSE: [Of<MouseButton>; 2] = [(Act::Attack, &[MouseButton::Left]), (Act::Special, &[MouseButton::Right])];
 
-const PAD: [Of<GamepadButton>; 7] = {
+const PAD: [Of<GamepadButton>; 8] = {
     use GamepadButton as G;
     [
         (Act::Attack, &[G::South]),
         (Act::Special, &[G::East]),
         (Act::Jump, &[G::West, G::North]),
         (Act::Shield, &[G::LeftTrigger2, G::RightTrigger2]),
-        (Act::Grab, &[G::RightTrigger, G::LeftTrigger]),
+        (Act::Grab, &[G::RightTrigger]),
+        (Act::Tilt, &[G::LeftTrigger]),
         (Act::Up, &[G::DPadUp]),
         (Act::Down, &[G::DPadDown]),
     ]
@@ -188,8 +209,13 @@ fn desk() -> BTreeMap<Act, Desk> {
 }
 
 fn controller(cube: bool) -> BTreeMap<Act, Vec<GamepadButton>> {
-    let buttons = if cube { CUBE } else { PAD };
-    buttons.into_iter().map(|(a, g)| (a, g.to_vec())).collect()
+    let buttons = if cube { &CUBE[..] } else { &PAD[..] };
+    buttons.iter().map(|&(a, g)| (a, g.to_vec())).collect()
+}
+
+// XInput uses the Xbox letters, not the positions of GameCube buttons.
+fn box_buttons() -> BTreeMap<Act, Vec<GamepadButton>> {
+    controller(false)
 }
 
 impl Default for Binds {
@@ -201,6 +227,12 @@ impl Default for Binds {
             swap: false,
             key_tilt: false,
             pad_tilt: [false; 2],
+            box_buttons: box_buttons(),
+            box_tilt: false,
+            box_swap: false,
+            overrides: default(),
+            connected: default(),
+            last_pad: None,
         }
     }
 }
@@ -211,6 +243,7 @@ pub enum Press {
     Key(KeyCode),
     Mouse(MouseButton),
     Pad(GamepadButton),
+    Box(GamepadButton),
 }
 
 impl Press {
@@ -220,6 +253,7 @@ impl Press {
             self,
             Self::Key(KeyCode::Escape | KeyCode::F3 | KeyCode::F11 | KeyCode::Unidentified(_))
                 | Self::Pad(GamepadButton::Start | GamepadButton::Mode)
+                | Self::Box(GamepadButton::Start | GamepadButton::Mode)
         )
     }
 
@@ -228,11 +262,47 @@ impl Press {
             Self::Key(k) => key_name(k),
             Self::Mouse(m) => mouse_name(m),
             Self::Pad(g) => pad_name(g),
+            Self::Box(g) => match g {
+                GamepadButton::RightTrigger => "Z".into(),
+                GamepadButton::LeftTrigger2 => "L".into(),
+                GamepadButton::RightTrigger2 => "R".into(),
+                _ => pad_name(g),
+            },
         }
     }
 }
 
 impl Binds {
+    pub fn is_box(&self, e: Entity) -> bool {
+        self.connected
+            .get(&e)
+            .is_some_and(|p| self.overrides.get(&p.key).copied().unwrap_or(p.detected.is_some()))
+    }
+
+    pub fn box_hints(&self) -> bool {
+        self.last_pad
+            .or_else(|| self.connected.keys().next().copied())
+            .is_some_and(|e| self.is_box(e))
+    }
+
+    pub fn reset_box(&mut self) {
+        self.box_buttons = box_buttons();
+        self.box_tilt = false;
+        self.box_swap = false;
+    }
+
+    pub fn box_presses(&self, a: Act) -> impl Iterator<Item = Press> + '_ {
+        self.box_buttons.get(&a).into_iter().flatten().copied().map(Press::Box)
+    }
+
+    pub fn hint_button(&self, a: Act) -> Option<Press> {
+        if self.box_hints() {
+            self.box_presses(a).next()
+        } else {
+            self.pad(a).first().copied().map(Press::Pad)
+        }
+    }
+
     pub fn c_tilt(&self, pad: bool) -> bool {
         if pad { self.pad_tilt[self.cube as usize] } else { self.key_tilt }
     }
@@ -253,7 +323,7 @@ impl Binds {
         fn usual<T>(all: &[Of<T>], a: Act) -> &'static [T] {
             all.iter().find(|(act, _)| *act == a).map_or(&[], |(_, buttons)| *buttons)
         }
-        let buttons = if self.cube { &CUBE } else { &PAD };
+        let buttons = if self.cube { &CUBE[..] } else { &PAD[..] };
         let keys = self.key_tilt
             || KEYS
                 .into_iter()
@@ -286,40 +356,53 @@ impl Binds {
 
     /// What a key or button does.
     pub fn of(&self, p: Press) -> Option<Act> {
-        Act::ALL.into_iter().find(|a| self.all(*a).any(|x| x == p))
+        Act::ALL.into_iter().find(|&a| match p {
+            Press::Key(k) => self.keys(a).contains(&k),
+            Press::Mouse(m) => self.mouse(a).contains(&m),
+            Press::Pad(g) => self.pad(a).contains(&g),
+            Press::Box(_) => self.box_presses(a).any(|x| x == p),
+        })
     }
 
     /// Give `p` to `a`, whoever had it. If that was `a` itself, take it off instead.
     pub fn give(&mut self, a: Act, p: Press) {
         let had = self.of(p);
-        let (desk, pad) = (&mut self.desk, &mut self.pads[self.cube as usize]);
-        for s in desk.values_mut() {
+        if let Press::Pad(g) | Press::Box(g) = p {
+            let pad = if matches!(p, Press::Box(_)) {
+                &mut self.box_buttons
+            } else {
+                &mut self.pads[self.cube as usize]
+            };
+            if let Some(old) = had {
+                pad.get_mut(&old).unwrap().retain(|x| *x != g);
+            }
+            if had != Some(a) {
+                let buttons = pad.entry(a).or_default();
+                if a == Act::Shield && buttons.len() >= SHIELDS {
+                    buttons.remove(0);
+                }
+                buttons.push(g);
+            }
+            return;
+        }
+        if let Some(old) = had {
+            let s = self.desk.get_mut(&old).unwrap();
             s.keys.retain(|x| Press::Key(*x) != p);
             s.mouse.retain(|x| Press::Mouse(*x) != p);
         }
-        pad.values_mut().for_each(|s| s.retain(|x| Press::Pad(*x) != p));
         if had != Some(a) {
-            // There is room for only so many: the new one takes the place of one like it.
-            if a == Act::Shield {
-                if let Some(s) = desk
-                    .get_mut(&a)
-                    .filter(|s| !matches!(p, Press::Pad(_)) && s.keys.len() + s.mouse.len() >= SHIELDS)
-                {
-                    let key = matches!(p, Press::Key(_));
-                    if s.mouse.is_empty() || key && !s.keys.is_empty() {
-                        s.keys.remove(0);
-                    } else {
-                        s.mouse.remove(0);
-                    }
-                }
-                if let Some(s) = pad.get_mut(&a).filter(|s| matches!(p, Press::Pad(_)) && s.len() >= SHIELDS) {
-                    s.remove(0);
+            let s = self.desk.entry(a).or_default();
+            if a == Act::Shield && s.keys.len() + s.mouse.len() >= SHIELDS {
+                if s.mouse.is_empty() || matches!(p, Press::Key(_)) && !s.keys.is_empty() {
+                    s.keys.remove(0);
+                } else {
+                    s.mouse.remove(0);
                 }
             }
             match p {
-                Press::Key(k) => desk.entry(a).or_default().keys.push(k),
-                Press::Mouse(m) => desk.entry(a).or_default().mouse.push(m),
-                Press::Pad(g) => pad.entry(a).or_default().push(g),
+                Press::Key(k) => s.keys.push(k),
+                Press::Mouse(m) => s.mouse.push(m),
+                _ => unreachable!(),
             }
         }
     }
@@ -332,7 +415,7 @@ impl Binds {
     /// The first key and the first button for something.
     pub fn say(&self, a: Act) -> String {
         let key = self.keys(a).first().copied().map(key_name);
-        let pad = self.pad(a).first().map(|g| pad_name(*g));
+        let pad = self.hint_button(a).map(Press::name);
         let all: Vec<_> = key.into_iter().chain(pad).collect();
         if all.is_empty() { "not set".into() } else { all.join(" / ") }
     }
@@ -343,10 +426,14 @@ impl Binds {
             return self.keys(a).first().copied().map_or_else(|| "?".into(), key_name);
         }
         let stick = matches!(a, Act::Up | Act::Down | Act::Left | Act::Right);
-        if let Some(g) = self.pad(a).first().filter(|_| !stick) {
-            return pad_name(*g);
+        if let Some(p) = self.hint_button(a).filter(|_| !stick) {
+            return p.name();
         }
-        let c = if self.swap { "L" } else { "R" };
+        let c = match (self.box_hints(), self.swap) {
+            (true, _) if !self.box_swap => "C",
+            (true, _) | (false, true) => "L",
+            _ => "R",
+        };
         match a {
             Act::Up => "\u{2191}".into(),
             Act::Down => "\u{2193}".into(),
@@ -380,27 +467,38 @@ impl Binds {
                 _ => names.join(" "),
             }
         };
-        let (left, right) = if self.swap { ("right", "left") } else { ("left", "right") };
-        s.replace(
-            "{move}",
-            &format!("{} / {left} stick", four([Act::Up, Act::Left, Act::Down, Act::Right])),
-        )
-        .replace("{look}", &format!("Mouse / {right} stick"))
-        .replace("{use}", &{
-            let pad = self.pad(Act::Attack).first().map(|g| pad_name(*g));
-            let click = self.mouse(Act::Attack).first().map(|m| mouse_name(*m));
-            match (click, pad) {
-                (Some(m), Some(g)) => format!("{m} / {g}"),
-                (Some(m), None) => m,
-                _ => self.say(Act::Attack),
+        let (left, right) = if self.box_hints() {
+            if self.box_swap {
+                ("C buttons", "directions")
+            } else {
+                ("directions", "C buttons")
             }
-        })
+        } else if self.swap {
+            ("right stick", "left stick")
+        } else {
+            ("left stick", "right stick")
+        };
+        s.replace("{move}", &format!("{} / {left}", four([Act::Up, Act::Left, Act::Down, Act::Right])))
+            .replace("{look}", &format!("Mouse / {right}"))
+            .replace("{use}", &{
+                let pad = self.hint_button(Act::Attack).map(Press::name);
+                let click = self.mouse(Act::Attack).first().map(|m| mouse_name(*m));
+                match (click, pad) {
+                    (Some(m), Some(g)) => format!("{m} / {g}"),
+                    (Some(m), None) => m,
+                    _ => self.say(Act::Attack),
+                }
+            })
     }
 
     fn read(text: &str) -> Result<Self, String> {
         let mut b: Self = ron::from_str(text).map_err(|e| e.to_string())?;
         // Something newer than the file: its usual keys, if nothing else has them by now.
         let (cube, usual) = (b.cube, Self::default());
+        use GamepadButton as G;
+        if !b.pads[0].contains_key(&Act::Tilt) && b.pads[0].get(&Act::Grab).map(Vec::as_slice) == Some(&[G::RightTrigger, G::LeftTrigger]) {
+            b.pads[0].insert(Act::Grab, vec![G::RightTrigger]);
+        }
         for i in [false, true] {
             b.cube = i;
             for a in Act::ALL {
@@ -544,6 +642,10 @@ mod tests {
         b.swap = true;
         b.key_tilt = true;
         b.pad_tilt[1] = true;
+        b.box_tilt = true;
+        b.box_swap = true;
+        b.overrides.insert("Xbox/1".into(), true);
+        b.give(Act::Jump, Press::Box(GamepadButton::RightTrigger));
         b.clear(Act::Shield);
         let text = ron::ser::to_string_pretty(&b, default()).unwrap();
         assert_eq!(Binds::read(&text), Ok(b));
@@ -560,6 +662,18 @@ mod tests {
         assert!(read.keys(Act::Grab).is_empty());
         assert_eq!(read.keys(Act::Special), [KeyCode::Semicolon]);
         assert_eq!(read.of(Press::Key(KeyCode::BracketRight)), Some(Act::Jump));
+    }
+
+    #[test]
+    fn old_xbox_defaults_change_but_custom_bumpers_stay() {
+        use GamepadButton as G;
+        let old = "(pads:({Grab:[RightTrigger,LeftTrigger]},{}),cube:false,swap:false)";
+        let b = Binds::read(old).unwrap();
+        assert_eq!(b.pad(Act::Grab), [G::RightTrigger]);
+        assert_eq!(b.pad(Act::Tilt), [G::LeftTrigger]);
+        let b = Binds::read(&old.replace("RightTrigger,LeftTrigger", "LeftTrigger")).unwrap();
+        assert_eq!(b.of(Press::Pad(G::LeftTrigger)), Some(Act::Grab));
+        assert_eq!(b.of(Press::Box(G::LeftTrigger)), Some(Act::Tilt));
     }
 
     #[test]

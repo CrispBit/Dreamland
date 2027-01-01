@@ -4,7 +4,7 @@
 //! alone. The fight times flicks on both devices. The mouse turns the view on foot.
 
 use crate::Match;
-use crate::binds::{Act, Binds, Press};
+use crate::binds::{Act, Binds, Controller, Press};
 use crate::camera::Eye;
 use crate::select::Device;
 use bevy::input::gamepad::{AxisSettings, GamepadSettings};
@@ -117,14 +117,111 @@ fn tilt(raw: Vec2) -> Vec2 {
     raw / far * LEAST.lerp(1.0, k)
 }
 
-/// Bevy rounds small values off on each axis by itself, which bends every angle near up, down, left
-/// and right. [`tilt`] does it by distance instead.
-fn plug(mut pads: Query<&mut GamepadSettings, Added<GamepadSettings>>) {
-    for mut s in &mut pads {
-        if let Ok(raw) = AxisSettings::new(-1.0, 0.0, 0.0, 1.0, 0.0) {
-            s.default_axis_settings = raw;
+fn box_name(name: &str) -> Option<&'static str> {
+    let name = name.to_ascii_lowercase();
+    if name.contains("b0xx") {
+        Some("B0XX")
+    } else if name.contains("haybox") {
+        Some("HayBox")
+    } else if name.contains("smashbox") || name.contains("smash box") || name.contains("frame1") || name.contains("frame 1") {
+        Some("Box")
+    } else {
+        None
+    }
+}
+
+// xpad replaces the USB product string. HayBox shares 0738:4726 with a real Mad Catz pad.
+#[cfg(target_os = "linux")]
+fn usb_box(vid: u16, pid: u16) -> Option<&'static str> {
+    use std::fs;
+    let mut found = None;
+    for dev in fs::read_dir("/sys/bus/usb/devices").ok()?.flatten() {
+        let path = dev.path();
+        let id = |file| u16::from_str_radix(fs::read_to_string(path.join(file)).ok()?.trim(), 16).ok();
+        if id("idVendor") != Some(vid) || id("idProduct") != Some(pid) {
+            continue;
+        }
+        let name = fs::read_to_string(path.join("product")).ok()?;
+        let detected = if (vid, pid) == (0x0738, 0x4726) && name.contains("Pico") {
+            "HayBox"
+        } else {
+            box_name(&name)?
+        };
+        if found.is_some_and(|old| old != detected) {
+            return None;
+        }
+        found = Some(detected);
+    }
+    found
+}
+
+fn plug(
+    mut binds: ResMut<Binds>,
+    mut gone: RemovedComponents<Gamepad>,
+    mut added: Query<(Entity, &Gamepad, Option<&Name>, &mut GamepadSettings), Added<Gamepad>>,
+    pads: Query<(Entity, &Gamepad)>,
+) {
+    for e in gone.read() {
+        binds.connected.remove(&e);
+        if binds.last_pad == Some(e) {
+            binds.last_pad = None;
         }
     }
+    for (e, pad, name, mut s) in &mut added {
+        s.default_axis_settings = AxisSettings::new(-1.0, 0.0, 0.0, 1.0, 0.0).unwrap();
+        let name = name.map_or("Controller", Name::as_str);
+        let (vid, pid) = (pad.vendor_id().unwrap_or(0), pad.product_id().unwrap_or(0));
+        let detected = box_name(name);
+        #[cfg(target_os = "linux")]
+        let detected = detected.or_else(|| if vid != 0 { usb_box(vid, pid) } else { None });
+        let mut slot = 1;
+        let key = loop {
+            let key = format!("{vid:04x}:{pid:04x}/{name}/{slot}");
+            if !binds.connected.values().any(|p| p.key == key) {
+                break key;
+            }
+            slot += 1;
+        };
+        binds.connected.insert(
+            e,
+            Controller {
+                key,
+                name: name.into(),
+                detected,
+            },
+        );
+    }
+    for (e, pad) in &pads {
+        if pad.vendor_id() == Some(0x0738)
+            && pad.product_id() == Some(0x4726)
+            && binds.connected[&e].detected.is_none()
+            && [pad.left_stick(), pad.right_stick()].into_iter().any(haybox_report)
+        {
+            binds.connected.get_mut(&e).unwrap().detected = Some("HayBox");
+        }
+        if pad.get_just_pressed().next().is_some() && binds.last_pad != Some(e) {
+            binds.last_pad = Some(e);
+        }
+    }
+}
+
+fn haybox_report(stick: Vec2) -> bool {
+    let steps = (stick * 32767.0 - Vec2::splat(128.0)) / 257.0;
+    let abs = steps.abs();
+    let near = |n: f32, target: f32| (n - target).abs() < 0.01;
+    near(abs.max_element(), 80.0) && near(abs.min_element(), 0.0) || near(abs.x, 56.0) && near(abs.y, 56.0)
+}
+
+// Melee firmware sends 80 steps from centre to rim, not XInput's full 127.5.
+fn box_stick(raw: Vec2) -> Vec2 {
+    let axis = |v: f32| {
+        if v.abs() < 0.01 {
+            0.0
+        } else {
+            ((v * 32767.0 - 128.0) / 257.0).round() / 80.0
+        }
+    };
+    Vec2::new(axis(raw.x), axis(raw.y)).clamp_length_max(1.0)
 }
 
 /// Which actions are held, as a set.
@@ -253,11 +350,11 @@ pub struct Grip {
 }
 
 /// Everything there is to press.
-struct Things<'a> {
+struct Things<'a, 'w, 's> {
     keys: &'a ButtonInput<KeyCode>,
     mouse: &'a ButtonInput<MouseButton>,
     moved: Vec2,
-    pads: Vec<(Entity, &'a Gamepad)>,
+    pads: &'a Query<'w, 's, (Entity, &'static Gamepad)>,
     binds: &'a Binds,
     eye: &'a Eye,
 }
@@ -270,7 +367,7 @@ pub fn read(
     mouse: Res<ButtonInput<MouseButton>>,
     moved: Res<AccumulatedMouseMotion>,
     m: Option<Res<Match>>,
-    pads: Query<(Entity, &Gamepad)>,
+    pads: Query<(Entity, &'static Gamepad)>,
     binds: Res<Binds>,
     eye: Res<Eye>,
     mut grips: Local<[Grip; 2]>,
@@ -279,7 +376,7 @@ pub fn read(
         keys: &keys,
         mouse: &mouse,
         moved: moved.delta,
-        pads: pads.iter().collect(),
+        pads: &pads,
         binds: &binds,
         eye: &eye,
     };
@@ -305,7 +402,7 @@ fn sit(d: Device, c: &mut Controls, grip: &mut Grip, all: &Things) {
         all.pads
             .iter()
             .filter(move |(e, _)| d == Device::Any || d == Device::Pad(*e))
-            .map(|(_, p)| *p)
+            .map(|(e, p)| (p, binds.is_box(e)))
     };
     if let Device::Pad(_) = d {
         // Its plug came out: that stops the fight, the same as Esc.
@@ -314,7 +411,7 @@ fn sit(d: Device, c: &mut Controls, grip: &mut Grip, all: &Things) {
         grip.there = there;
     }
     let (mut held, mut new, mut clicks) = (Held::default(), Held::default(), Held::default());
-    let mut pad_c = false;
+    let mut c_tilt = binds.key_tilt;
     let mut shielding = false;
     let mut press = |a: Act, on: bool, fresh: bool| {
         shielding |= a == Act::Shield && on && !fresh;
@@ -326,7 +423,7 @@ fn sit(d: Device, c: &mut Controls, grip: &mut Grip, all: &Things) {
         }
     };
     for a in Act::ALL {
-        for p in binds.all(a) {
+        for p in binds.at_desk(a) {
             match p {
                 Press::Key(k) if desk => press(a, keys.pressed(k), keys.just_pressed(k)),
                 Press::Mouse(m) if desk && eye.walk => {
@@ -337,12 +434,23 @@ fn sit(d: Device, c: &mut Controls, grip: &mut Grip, all: &Things) {
                     }
                     press(a, down, fresh);
                 }
-                Press::Pad(g) => {
-                    let (on, fresh) = (pads().any(|p| p.pressed(g)), pads().any(|p| p.just_pressed(g)));
-                    pad_c |= (on || fresh) && matches!(a, Act::CUp | Act::CDown | Act::CLeft | Act::CRight);
-                    press(a, on, fresh);
-                }
                 _ => {}
+            }
+        }
+    }
+    for (pad, is_box) in pads() {
+        for a in Act::ALL {
+            let buttons = if is_box {
+                binds.box_buttons.get(&a).map_or(&[][..], Vec::as_slice)
+            } else {
+                binds.pad(a)
+            };
+            for &g in buttons {
+                let (on, fresh) = (pad.pressed(g), pad.just_pressed(g));
+                if (on || fresh) && matches!(a, Act::CUp | Act::CDown | Act::CLeft | Act::CRight) {
+                    c_tilt = if is_box { binds.box_tilt } else { binds.c_tilt(true) };
+                }
+                press(a, on, fresh);
             }
         }
     }
@@ -361,24 +469,27 @@ fn sit(d: Device, c: &mut Controls, grip: &mut Grip, all: &Things) {
         && Input::c_active(flick)
     {
         c.flicked = Some(flick);
-        if binds.c_tilt(pad_c) {
+        if c_tilt {
             c.tapped |= b::TILT;
         }
     }
     let mut way = tap.map_or(stick, |(way, _)| way);
-    if eye.walk {
-        if held.has(Act::Tilt) {
-            stick = stick.clamp_length_max(WALK);
-        }
-        if down.has(Act::Tilt) {
-            way = way.clamp_length_max(WALK);
-        }
-    }
     let mut off_center = false;
-    for pad in pads() {
-        let (mut left, mut right) = (tilt(pad.left_stick()), tilt(pad.right_stick()));
-        if binds.swap {
+    for (pad, is_box) in pads() {
+        let read = if is_box { box_stick } else { tilt };
+        let (mut left, mut right) = (read(pad.left_stick()), read(pad.right_stick()));
+        let swap = if is_box { binds.box_swap } else { binds.swap };
+        if swap {
             std::mem::swap(&mut left, &mut right);
+        }
+        if is_box && !swap {
+            if left.abs() == Vec2::new(53.0 / 80.0, 0.0) {
+                held = held.with(Act::Tilt);
+                left.x = WALK.copysign(left.x);
+            } else if left.abs() == Vec2::new(0.0, 43.0 / 80.0) {
+                held = held.with(Act::Tilt);
+                left.y = left.y.signum();
+            }
         }
         // Whichever is further, each way by itself, so that the buttons for up and down go with the stick.
         stick = Vec2::select(left.abs().cmpgt(stick.abs()), left, stick);
@@ -386,9 +497,20 @@ fn sit(d: Device, c: &mut Controls, grip: &mut Grip, all: &Things) {
         off_center |= Input::c_active(right);
         if !c.wait_for_center && right.length_squared() > cstick.length_squared() {
             cstick = right;
-            pad_c = true;
+            c_tilt = if is_box { binds.box_tilt } else { binds.c_tilt(true) };
         }
     }
+    let limit = |s: &mut Vec2, buttons: Held| {
+        if buttons.has(Act::Tilt) {
+            if eye.walk {
+                *s = s.clamp_length_max(WALK);
+            } else {
+                s.x = s.x.clamp(-WALK, WALK);
+            }
+        }
+    };
+    limit(&mut stick, held);
+    limit(&mut way, down);
     c.wait_for_center &= off_center;
     c.acts = every;
     c.screen = stick;
@@ -402,18 +524,17 @@ fn sit(d: Device, c: &mut Controls, grip: &mut Grip, all: &Things) {
     if aiming || !pending && way != Vec2::ZERO {
         c.direction = Some(if way == stick { c.stick } else { turned(way, eye.forward) });
     }
-    if new.has(Act::Attack) && down.has(Act::Tilt) {
+    if new.has(Act::Attack) && (down.has(Act::Tilt) || held.has(Act::Tilt)) {
         c.tapped |= b::TILT;
     }
     if Input::c_active(cstick) {
-        let tilt = binds.c_tilt(pad_c);
         if !Input::c_active(c.cstick) {
             c.flicked = Some(cstick);
-            if tilt {
+            if c_tilt {
                 c.tapped |= b::TILT;
             }
         }
-        if tilt && !down.has(Act::Attack) {
+        if c_tilt && !down.has(Act::Attack) {
             c.held |= b::TILT;
         }
     }
@@ -454,6 +575,68 @@ mod tests {
     fn axis(app: &mut App, pad: Entity, a: GamepadAxis, v: f32) {
         app.world_mut()
             .write_message(RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(pad, a, v)));
+    }
+
+    #[test]
+    fn xinput_box_and_controller_play_together() {
+        use GamepadButton as G;
+        let (mut app, xbox) = plugged();
+        let box_pad = app.world_mut().spawn_empty().id();
+        let connect = |app: &mut App, name: &str| {
+            app.world_mut().write_message(GamepadConnectionEvent::new(
+                box_pad,
+                GamepadConnection::Connected {
+                    name: name.into(),
+                    vendor_id: None,
+                    product_id: None,
+                },
+            ));
+            app.update();
+        };
+        connect(&mut app, "20XX B0XX R4");
+        let mut binds = app.world_mut().resource_mut::<Binds>();
+        assert!(binds.is_box(box_pad) && !binds.is_box(xbox));
+        binds.give(Act::Jump, Press::Box(G::South));
+        binds.box_tilt = true;
+        let mut m = Match::new([dreamland_fight::Kind::Third; 2], [None, None]);
+        m.seats = Some([Device::Pad(xbox), Device::Pad(box_pad)]);
+        app.insert_resource(m);
+        for e in [xbox, box_pad] {
+            button(&mut app, e, G::South, 1.0);
+            axis(&mut app, e, GamepadAxis::RightStickX, 80.0 / 127.5);
+        }
+        app.update();
+        assert_eq!(app.world().resource::<Controls>().peek().buttons, b::ATTACK);
+        let second = app.world().resource::<Second>().0.peek();
+        assert_eq!((second.buttons, second.cstick()), (b::JUMP | b::TILT, Vec2::X));
+        app.world_mut()
+            .write_message(GamepadConnectionEvent::new(box_pad, GamepadConnection::Disconnected));
+        app.update();
+        assert!(!app.world().resource::<Binds>().connected.contains_key(&box_pad));
+        connect(&mut app, "HayBox XInput");
+        assert_eq!(app.world().resource::<Binds>().connected[&box_pad].detected, Some("HayBox"));
+        assert_eq!(box_name("Microsoft X-Box 360 pad"), None);
+        assert!(!haybox_report(Vec2::X));
+        assert!(haybox_report(Vec2::new(80.0 * 257.0 + 128.0, 128.0) / 32767.0));
+    }
+
+    #[test]
+    fn mod_x_and_left_bumper_work_like_v() {
+        let (mut app, pad) = plugged();
+        app.world_mut().resource_mut::<Eye>().forward = Vec2::NEG_Y;
+        let keyboard = hold(&mut app, &[KeyCode::KeyF, KeyCode::KeyV, KeyCode::AltRight]);
+        axis(&mut app, pad, GamepadAxis::LeftStickX, 1.0);
+        button(&mut app, pad, GamepadButton::South, 1.0);
+        button(&mut app, pad, GamepadButton::LeftTrigger, 1.0);
+        assert_eq!(hold(&mut app, &[]), keyboard);
+        let mut binds = app.world_mut().resource_mut::<Binds>();
+        let key = binds.connected[&pad].key.clone();
+        binds.overrides.insert(key, true);
+        button(&mut app, pad, GamepadButton::LeftTrigger, 0.0);
+        axis(&mut app, pad, GamepadAxis::LeftStickX, (53.0 * 257.0 + 128.0) / 32767.0);
+        assert_eq!(hold(&mut app, &[]), keyboard);
+        axis(&mut app, pad, GamepadAxis::LeftStickX, (80.0 * 257.0 + 128.0) / 32767.0);
+        assert_eq!(hold(&mut app, &[]), Input::new(Vec2::X, Vec2::ZERO, b::ATTACK));
     }
 
     #[test]

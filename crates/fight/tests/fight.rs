@@ -585,13 +585,14 @@ fn jumpers() -> impl Iterator<Item = Kind> {
 fn a_wavedash_goes_as_far_as_the_stick_says() {
     for kind in jumpers() {
         for at in [5, 6, 7] {
-            let [light, light_low, low, level] =
-                [(0.6, 0.0), (DIAGONAL * 0.6, -DIAGONAL), (DIAGONAL, -DIAGONAL), (1.0, 0.0)].map(|(side, up)| wavedash(kind, side, up, at));
-            println!("{kind:?} on {at}: {} {} {} {}", light.0, light_low.0, low.0, level.0);
-            for (short, _) in [&light, &light_low] {
-                assert!((0.8..1.7).contains(short), "{kind:?} on {at}: short {short}");
-                assert!(short * 1.5 < low.0, "{kind:?} on {at}: {short} and {}", low.0);
-            }
+            let low = wavedash(kind, DIAGONAL, -DIAGONAL, at);
+            let level = wavedash(kind, 1.0, 0.0, at);
+            println!("{kind:?} on {at}: diagonal {} straight {}", low.0, level.0);
+            assert_eq!(wavedash(kind, 0.6, 0.0, at), level);
+            assert_eq!(wavedash(kind, DIAGONAL * 0.6, -DIAGONAL, at), low);
+            assert_eq!(wavedash(kind, 53.0 / 80.0, 0.0, at), level);
+            assert_eq!(wavedash(kind, 51.0 / 80.0, -30.0 / 80.0, at), low);
+            assert!(low.0 > 1.0, "{kind:?} on {at}: {}", low.0);
             assert!(
                 low.0 * 1.2 < level.0 && level.0 < 4.6,
                 "{kind:?} on {at}: {} and {}",

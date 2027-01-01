@@ -25,6 +25,8 @@ pub fn plugin(app: &mut App) {
 #[derive(Resource, Default)]
 pub struct Pads {
     row: usize,
+    pub box_page: bool,
+    device: Option<Entity>,
     /// Waiting for a key for the action in this row.
     listen: bool,
     /// Something was clicked in the drawing.
@@ -62,7 +64,13 @@ const ACROSS: usize = 3;
 /// Put `p` on `act`, or on nothing, and say what that changed.
 fn assign(b: &mut Binds, act: Option<Act>, p: Press) -> String {
     let had = b.of(p);
-    let alone = had.is_some_and(|a| b.all(a).count() == 1);
+    let alone = had.is_some_and(|a| {
+        if matches!(p, Press::Box(_)) {
+            b.box_presses(a).count() == 1
+        } else {
+            b.all(a).count() == 1
+        }
+    });
     match (act.or(had), had) {
         (None, _) => return String::new(),
         // There already.
@@ -84,13 +92,44 @@ enum Row {
     Swap,
     Keys,
     Pad,
+    Device,
+    Profile,
+    ResetBox,
+    Switch,
     Done,
 }
 
-fn rows() -> Vec<Row> {
-    let all = Act::ALL.into_iter().map(Row::Act);
-    all.chain([Row::CStick(false), Row::CStick(true), Row::Swap, Row::Keys, Row::Pad, Row::Done])
-        .collect()
+fn rows(box_page: bool) -> [Row; 21] {
+    let settings = if box_page {
+        [Row::CStick(true), Row::Swap, Row::Device, Row::Profile, Row::ResetBox]
+    } else {
+        [Row::CStick(false), Row::CStick(true), Row::Swap, Row::Keys, Row::Pad]
+    };
+    std::array::from_fn(|i| match i {
+        0..14 => Row::Act(Act::ALL[i]),
+        14..19 => settings[i - 14],
+        19 => Row::Switch,
+        _ => Row::Done,
+    })
+}
+
+impl Pads {
+    fn device(&self, b: &Binds) -> Option<Entity> {
+        self.device
+            .filter(|e| b.connected.contains_key(e))
+            .or(b.last_pad)
+            .or_else(|| b.connected.keys().next().copied())
+    }
+
+    fn clear(&mut self, b: &mut Binds, a: Act) {
+        if self.box_page {
+            b.box_buttons.insert(a, default());
+            self.said = format!("{} has no box button", a.name());
+        } else {
+            b.clear(a);
+            self.said = format!("{} now has nothing", a.name());
+        }
+    }
 }
 
 #[derive(Component)]
@@ -126,22 +165,32 @@ fn work(
     }
     let click = page.bypass_change_detection().clicked.take();
     let before = binds.last_changed();
-    let rows = rows();
-    let at = rows[page.row.min(rows.len() - 1)];
+    let box_page = page.box_page;
+    let rows = rows(box_page);
+    let at = rows[page.row];
     if let (true, Row::Act(act)) = (page.listen, at) {
-        let key = keys.get_just_pressed().map(|k| Press::Key(*k));
-        let button = pads.iter().flat_map(|p| p.get_just_pressed()).map(|g| Press::Pad(*g));
+        let key = keys
+            .get_just_pressed()
+            .filter(|k| !box_page || **k == KeyCode::Escape)
+            .map(|k| Press::Key(*k));
+        let button = binds.connected.keys().filter_map(|&e| {
+            let g = *pads.get(e).ok()?.get_just_pressed().next()?;
+            if g == GamepadButton::Start {
+                return Some(Press::Pad(g));
+            }
+            (binds.is_box(e) == box_page).then(|| if box_page { Press::Box(g) } else { Press::Pad(g) })
+        });
         // The left one is for clicking, so it is given by clicking it in the drawing.
         let other = mouse
             .get_just_pressed()
-            .filter(|m| **m != MouseButton::Left)
+            .filter(|m| !box_page && **m != MouseButton::Left)
             .map(|m| Press::Mouse(*m));
         let hit = key.chain(button).chain(other).next().or(match click {
             Some(Click::Press(p, _)) => Some(p),
             _ => None,
         });
         match hit {
-            Some(Press::Key(KeyCode::Escape) | Press::Pad(GamepadButton::Start)) => {
+            Some(Press::Key(KeyCode::Escape) | Press::Pad(GamepadButton::Start) | Press::Box(GamepadButton::Start)) => {
                 page.listen = false;
                 page.said.clear();
                 sounds.write(Play::new("menu_back"));
@@ -163,8 +212,7 @@ fn work(
                     page.said.clear();
                 } else if click == Some(Click::Clear(page.row)) {
                     page.listen = false;
-                    binds.clear(act);
-                    page.said = format!("{} now has nothing", act.name());
+                    page.clear(&mut binds, act);
                 }
             }
         }
@@ -232,7 +280,7 @@ fn work(
             || keys.any_just_pressed([KeyCode::Backspace, KeyCode::Delete])
             || pads.iter().any(|p| p.just_pressed(GamepadButton::West));
         let at = rows[page.row];
-        go |= x != 0 && matches!(at, Row::CStick(_) | Row::Swap | Row::Pad);
+        go |= x != 0 && matches!(at, Row::CStick(_) | Row::Swap | Row::Pad | Row::Profile | Row::Device);
         if go {
             sounds.write(Play::new("menu_ok"));
             page.said.clear();
@@ -243,12 +291,40 @@ fn work(
                 shown.iter().for_each(|e| commands.entity(e).despawn());
                 commands.remove_resource::<Pads>();
             }
-            Row::Act(a) if clear => {
-                binds.clear(a);
-                page.said = format!("{} now has nothing", a.name());
-            }
+            Row::Act(a) if clear => page.clear(&mut binds, a),
             Row::Act(_) if go => page.listen = true,
             Row::CStick(false) if go => binds.key_tilt = !binds.key_tilt,
+            Row::CStick(true) if go && box_page => binds.box_tilt = !binds.box_tilt,
+            Row::Swap if go && box_page => binds.box_swap = !binds.box_swap,
+            Row::Device if go => {
+                if let Some(e) = page.device(&binds) {
+                    let devices = binds.connected.keys().copied();
+                    page.device = if x < 0 {
+                        devices.rev().cycle().skip_while(|&p| p != e).nth(1)
+                    } else {
+                        devices.cycle().skip_while(|&p| p != e).nth(1)
+                    };
+                }
+            }
+            Row::Profile if go => {
+                if let Some(e) = page.device(&binds) {
+                    let key = binds.connected[&e].key.clone();
+                    let mode = binds.overrides.get(&key).copied();
+                    match crate::select::round(&[None, Some(true), Some(false)], mode, if x < 0 { -1 } else { 1 }) {
+                        Some(on) => binds.overrides.insert(key, on),
+                        None => binds.overrides.remove(&key),
+                    };
+                }
+            }
+            Row::ResetBox if go || clear => {
+                binds.reset_box();
+                page.said = "Box controls restored".into();
+            }
+            Row::Switch if go => {
+                page.box_page = !box_page;
+                page.device = page.device(&binds);
+                page.row = 0;
+            }
             Row::CStick(true) if go => {
                 let i = binds.cube as usize;
                 binds.pad_tilt[i] = !binds.pad_tilt[i];
@@ -503,9 +579,31 @@ fn draw(
                     TextColor(Color::WHITE),
                 ));
                 list(p, pen, &page, &binds);
-                keys(p, pen, &binds);
-                mouse(p, pen, &binds);
-                controller(p, pen, &binds);
+                if page.box_page {
+                    box_panel(p, pen, &page, &binds);
+                } else {
+                    keys(p, pen, &binds);
+                    mouse(p, pen, &binds);
+                    controller(p, pen, &binds);
+                    let status = match page.device(&binds) {
+                        Some(e) => {
+                            let pad = &binds.connected[&e];
+                            let kind = if binds.is_box(e) {
+                                pad.detected.unwrap_or("Box")
+                            } else {
+                                "Controller"
+                            };
+                            format!(
+                                "Connected: {}    /    {kind}    /    Box controls and detection  \u{203a}",
+                                pad.name
+                            )
+                        }
+                        None => "No controller connected    /    Box controls  \u{203a}".into(),
+                    };
+                    p.spawn(pen.at(540.0, 12.0, 1000.0, 30.0))
+                        .with_child(pen.text(status, 18.0, PALE))
+                        .observe(click(Click::Row(19)));
+                }
                 words(p, pen, &page, &binds);
                 if let Some(pick) = page.pick {
                     choices(p, pen, pick);
@@ -521,11 +619,12 @@ fn said(name: &str, changed: bool) -> String {
 
 /// Every action, and what it is on.
 fn list(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
-    let rows = rows();
+    let rows = rows(page.box_page);
     let changed = b.changed();
+    let device = page.device(b);
     for (i, r) in rows.iter().copied().enumerate() {
         let on = i == page.row;
-        let y = 118.0 + i as f32 * 32.4 + if matches!(r, Row::Act(_)) { 0.0 } else { 14.0 };
+        let y = 118.0 + i as f32 * 31.4 + if matches!(r, Row::Act(_)) { 0.0 } else { 14.0 };
         let mut node = pen.block(52.0, y, 440.0, 31.0, 6.0);
         node.align_items = AlignItems::Center;
         node.column_gap = px(12.0 * pen.k);
@@ -533,10 +632,65 @@ fn list(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
         let act = if let Row::Act(a) = r { Some(a) } else { None };
         let (name, value) = match r {
             Row::Act(a) => {
-                let all: Vec<_> = b.all(a).map(Press::name).collect();
-                let has = if all.is_empty() { "nothing".into() } else { all.join("   ") };
+                let all: Vec<_> = if page.box_page {
+                    b.box_presses(a).map(Press::name).collect()
+                } else {
+                    b.all(a).map(Press::name).collect()
+                };
+                let has = if all.is_empty() && page.box_page {
+                    match a {
+                        Act::Up | Act::Down | Act::Left | Act::Right => {
+                            if b.box_swap {
+                                "C buttons"
+                            } else {
+                                "Directions"
+                            }
+                        }
+                        Act::CUp | Act::CDown | Act::CLeft | Act::CRight => {
+                            if b.box_swap {
+                                "Directions"
+                            } else {
+                                "C buttons"
+                            }
+                        }
+                        Act::Tilt => "Mod X",
+                        _ => "nothing",
+                    }
+                    .into()
+                } else if all.is_empty() {
+                    "nothing".into()
+                } else {
+                    all.join("   ")
+                };
                 (a.name(), if on && page.listen { "press something ...".into() } else { has })
             }
+            Row::CStick(_) if page.box_page => ("C buttons", said(if b.box_tilt { "Tilt" } else { "Smash" }, false)),
+            Row::Swap if page.box_page => ("Move with", said(if b.box_swap { "C buttons" } else { "Directions" }, false)),
+            Row::Device => (
+                "Device",
+                device.map_or("Not connected".into(), |e| {
+                    let n = b.connected.keys().position(|&p| p == e).unwrap() + 1;
+                    said(&format!("{n} of {}", b.connected.len()), false)
+                }),
+            ),
+            Row::Profile => (
+                "Use as",
+                device.map_or("-".into(), |e| {
+                    let mode = match b.overrides.get(&b.connected[&e].key) {
+                        Some(true) => "Box",
+                        Some(false) => "Controller",
+                        None if b.is_box(e) => "Auto: Box",
+                        None => "Auto: Controller",
+                    };
+                    said(mode, false)
+                }),
+            ),
+            Row::ResetBox => ("Reset box", "Restore defaults".into()),
+            Row::Switch if page.box_page => ("Keyboard and controller", "Open  \u{203a}".into()),
+            Row::Switch => (
+                "Box controls",
+                format!("{} connected  \u{203a}", b.connected.keys().filter(|&&e| b.is_box(e)).count()),
+            ),
             Row::CStick(pad) => (
                 if pad { "Controller C stick" } else { "Keyboard C keys" },
                 said(if b.c_tilt(pad) { "Tilt" } else { "Smash" }, false),
@@ -578,7 +732,13 @@ fn list(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
                 Pickable::IGNORE,
             ));
             p.spawn(pen.text(name, 19.0, if on { Color::WHITE } else { PALE }));
-            let missing = act.is_some_and(|a| b.keys(a).is_empty());
+            let missing = act.is_some_and(|a| {
+                if page.box_page {
+                    matches!(a, Act::Attack | Act::Jump | Act::Special | Act::Shield | Act::Grab) && b.box_presses(a).next().is_none()
+                } else {
+                    b.keys(a).is_empty()
+                }
+            });
             let tint = match () {
                 _ if on && page.listen => Color::srgb(1.0, 0.86, 0.30),
                 _ if missing => Color::srgb(1.0, 0.45, 0.38),
@@ -757,6 +917,101 @@ fn mouse(p: &mut ChildSpawnerCommands, pen: Pen, b: &Binds) {
     }
 }
 
+fn box_panel(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
+    use GamepadButton as G;
+    let label = |p: &mut ChildSpawnerCommands, y, s: &str, size, color| {
+        p.spawn(pen.at(550.0, y, 980.0, 42.0)).with_child(pen.text(s, size, color));
+    };
+    label(p, 42.0, "BOX    /    XInput", 34.0, Color::WHITE);
+    if let Some(e) = page.device(b) {
+        let pad = &b.connected[&e];
+        let name: String = pad.name.chars().take(60).collect();
+        let detected = pad.detected.unwrap_or("Controller");
+        let profile = if b.is_box(e) { "Box" } else { "Controller" };
+        label(p, 112.0, &format!("Connected: {name}"), 23.0, PALE);
+        label(p, 150.0, &format!("Detected: {detected}      Playing as: {profile}"), 20.0, SOFT);
+    } else {
+        label(p, 112.0, "No controller connected", 23.0, PALE);
+        label(p, 150.0, "You can still change the box buttons below.", 20.0, SOFT);
+    }
+    label(
+        p,
+        197.0,
+        "If your box appears as an Xbox controller, select its device and set Use as to Box.",
+        19.0,
+        SOFT,
+    );
+    p.spawn((
+        pen.block(532.0, 254.0, 1004.0, 344.0, 32.0),
+        BackgroundColor(SHELL),
+        BorderColor::all(EDGE),
+    ));
+    for (i, (g, xbox)) in [
+        (G::South, "A"),
+        (G::East, "B"),
+        (G::West, "X"),
+        (G::North, "Y"),
+        (G::RightTrigger, "RB"),
+        (G::LeftTrigger2, "LT"),
+        (G::RightTrigger2, "RT"),
+        (G::LeftTrigger, "LB"),
+        (G::DPadLeft, "Left"),
+        (G::DPadDown, "Down"),
+        (G::DPadRight, "Right"),
+        (G::DPadUp, "Up"),
+        (G::LeftThumb, "L3"),
+        (G::RightThumb, "R3"),
+        (G::Select, "Back"),
+        (G::Start, "Start"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = 550.0 + (i % 8) as f32 * 122.0;
+        let y = 278.0 + (i / 8) as f32 * 159.0;
+        let press = Press::Box(g);
+        let act = b.of(press);
+        let mut node = pen.block(x + 12.0, y, 88.0, 88.0, 44.0);
+        node.align_items = AlignItems::Center;
+        node.justify_content = JustifyContent::Center;
+        let name = if i < 8 { press.name() } else { xbox.to_string() };
+        let place = pen.place(&node);
+        p.spawn((node, pen.paint(press, act, DARK)))
+            .with_child(pen.text(name, 22.0, Color::WHITE))
+            .observe(click(Click::Press(press, place)));
+        let does = if g == G::Start { "Pause" } else { act.map_or("-", Act::short) };
+        for (dy, text, size, color) in [(93.0, does, 18.0, PALE), (117.0, xbox, 15.0, SOFT)] {
+            if dy > 100.0 && !matches!(i, 4..=6) {
+                continue;
+            }
+            let mut line = pen.at(x, y + dy, 112.0, 23.0);
+            line.justify_content = JustifyContent::Center;
+            p.spawn(line).with_child(pen.text(text, size, color));
+        }
+    }
+    label(
+        p,
+        626.0,
+        "B0XX / HayBox     Directions and C buttons come through as the two sticks.",
+        19.0,
+        PALE,
+    );
+    label(
+        p,
+        661.0,
+        "Mod X changes stick strength in firmware. It has no separate XInput button.",
+        19.0,
+        SOFT,
+    );
+    label(
+        p,
+        696.0,
+        &format!("Walk and tilt on keyboard: {}.  Xbox default: LB.", b.mark(Act::Tilt, false)),
+        19.0,
+        SOFT,
+    );
+}
+
 fn controller(p: &mut ChildSpawnerCommands, pen: Pen, b: &Binds) {
     use GamepadButton as G;
     // The middle of the controller.
@@ -897,13 +1152,17 @@ fn words(p: &mut ChildSpawnerCommands, pen: Pen, page: &Pads, b: &Binds) {
             "Click what {} should do, here or in the list      Esc / B: never mind",
             pick.press.name()
         )
+    } else if page.listen && page.box_page {
+        format!("Press a box button for \u{201c}{act}\u{201d}, or click one. Press again to remove.    Esc / Start: cancel")
     } else if page.listen {
         format!(
             "Press a key or button for \u{201c}{act}\u{201d}, or click one. Press one it has to take it off.    Esc / Start: never mind"
         )
-    } else if rows()[page.row] == Row::Keys {
+    } else if page.box_page {
+        "Click a button to remap it      Enter / A: change this line      Backspace / X: clear buttons      Esc / B: back".into()
+    } else if rows(false)[page.row] == Row::Keys {
         "Enter / A: restore recommended keyboard and mouse controls      Esc / B: back".into()
-    } else if rows()[page.row] == Row::Pad {
+    } else if rows(false)[page.row] == Row::Pad {
         "Enter / A: switch layout      Backspace / X: reset this layout      Esc / B: back".into()
     } else {
         "Click a key to change it      Enter / A: change this line      Backspace / X: take all off      Esc / B: back".into()
@@ -968,7 +1227,7 @@ mod tests {
                 .add_message::<Play>();
             app.world_mut().resource_mut::<NextState<Screen>>().set(Screen::Menu);
             app.update();
-            let find = |r: Row| rows().iter().position(|x| *x == r).unwrap();
+            let find = |r: Row| rows(false).iter().position(|x| *x == r).unwrap();
             app.world_mut().resource_mut::<Binds>().give(Act::Jump, Press::Key(KeyCode::KeyG));
             app.insert_resource(Pads {
                 row: find(Row::Keys),
@@ -1044,7 +1303,7 @@ mod tests {
         click(&mut app, Click::Off);
         assert!(app.world().resource::<Pads>().pick.is_none());
         assert_eq!(of(&app, KeyCode::Space), Some(Act::CDown));
-        let row = |r| Click::Row(rows().iter().position(|x| *x == r).unwrap());
+        let row = |r| Click::Row(rows(false).iter().position(|x| *x == r).unwrap());
         click(&mut app, row(Row::CStick(true)));
         click(&mut app, row(Row::Pad));
         assert!(!app.world().resource::<Binds>().c_tilt(true));
@@ -1062,5 +1321,30 @@ mod tests {
         click(&mut app, Click::Row(i));
         click(&mut app, key(KeyCode::KeyT));
         assert_eq!(of(&app, KeyCode::KeyT), Some(Act::Shield));
+        let e = app.world_mut().spawn_empty().id();
+        app.world_mut().resource_mut::<Binds>().connected.insert(
+            e,
+            crate::binds::Controller {
+                key: "xbox/1".into(),
+                name: "Xbox".into(),
+                detected: None,
+            },
+        );
+        click(&mut app, row(Row::Switch));
+        let profile = Click::Row(rows(true).iter().position(|r| *r == Row::Profile).unwrap());
+        click(&mut app, profile);
+        assert!(app.world().resource::<Binds>().is_box(e));
+        let z = Press::Box(GamepadButton::RightTrigger);
+        click(&mut app, Click::Press(z, Vec2::ZERO));
+        click(&mut app, Click::Choice(nth(Act::Attack)));
+        let b = app.world().resource::<Binds>();
+        assert_eq!(b.of(z), Some(Act::Attack));
+        assert_eq!(b.of(Press::Pad(GamepadButton::RightTrigger)), Some(Act::Grab));
+        click(&mut app, Click::Clear(nth(Act::Attack)));
+        let b = app.world().resource::<Binds>();
+        assert_eq!(b.of(z), None);
+        assert_eq!(b.of(Press::Key(KeyCode::AltRight)), Some(Act::Attack));
+        click(&mut app, Click::Row(rows(true).iter().position(|r| *r == Row::ResetBox).unwrap()));
+        assert_eq!(app.world().resource::<Binds>().of(z), Some(Act::Grab));
     }
 }

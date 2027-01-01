@@ -653,7 +653,7 @@ fn symbol(p: &mut ChildSpawnerCommands, pen: Pen, binds: &Binds, pad: bool, x: S
     match x {
         Symbol::Press(a, held) => {
             let fill = a.color().mix(&DARK, dim);
-            let round = if pad && !binds.pad(a).is_empty() { 16.0 } else { 6.0 };
+            let round = if pad && binds.hint_button(a).is_some() { 16.0 } else { 6.0 };
             let mut e = p.spawn((
                 cap(round, 9.0),
                 BackgroundColor(fill),
@@ -832,7 +832,7 @@ fn buttons(p: &mut ChildSpawnerCommands, pen: Pen, b: &Binds, need: Held, left: 
     (node.column_gap, node.row_gap) = (px(8.0 * pen.k), px(8.0 * pen.k));
     p.spawn(node).with_children(|p| {
         for a in Act::ALL {
-            let Some(g) = b.pad(a).first() else { continue };
+            let Some(button) = b.hint_button(a) else { continue };
             p.spawn((
                 Cap(Some(a), need.has(a)),
                 Node {
@@ -844,7 +844,7 @@ fn buttons(p: &mut ChildSpawnerCommands, pen: Pen, b: &Binds, need: Held, left: 
                 BackgroundColor(DARK),
                 BorderColor::all(EDGE),
             ))
-            .with_child(pen.text(format!("{}  {}", Press::Pad(*g).name(), a.short()), 17.0, Color::WHITE));
+            .with_child(pen.text(format!("{}  {}", button.name(), a.short()), 17.0, Color::WHITE));
         }
     });
 }
